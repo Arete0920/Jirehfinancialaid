@@ -13,6 +13,7 @@ from django.db import IntegrityError, connection, transaction
 from django.http import Http404
 from django.test import Client, TransactionTestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from jireh.financial_aid.models import (
     AidApplication, FictionalNeedDecision, FinancialDocument, SyntheticAidSubmission, SyntheticApplicationReview,
@@ -273,10 +274,23 @@ class CustomerFinancialPortalTests(TransactionTestCase):
         self.assertFalse(SyntheticAidSubmission.objects.exists())
 
     def test_separate_prepayment_handoff_tracks_the_exact_review(self):
-        from .submission_contract import SubmissionContractError
+        from .submission_contract import ACCURACY_VERSION, USE_CONSENT_VERSION, SubmissionContractError
+        from .synthetic_consent import record_collection_consent, record_review_consent, withdraw_consent
         from .synthetic_pending_payment import (
             prepare_pending_payment, refresh_pending_payment, withdraw_pending_payment,
         )
+        scope = dict(user=self.parent, school_id=self.school.pk, household_id=self.household.pk,
+                     academic_year_id=self.year.pk)
+        collection = record_collection_consent(**scope, action_id=uuid4(), use_affirmed=True,
+                                               use_version=USE_CONSENT_VERSION)
+
+        def affirm_review(digest):
+            return record_review_consent(
+                **scope, action_id=uuid4(), collection_id=collection.pk, expected_digest=digest,
+                use_affirmed=True, use_version=USE_CONSENT_VERSION,
+                accuracy_affirmed=True, accuracy_version=ACCURACY_VERSION,
+            )
+
         child = Student.objects.create(school=self.school, first_name="Fictional", last_name="Child")
         link_student_to_household(school_id=self.school.pk, household_id=self.household.pk, student_id=child.pk)
         self.assertEqual(self.post(self.client, self.url("select", child.pk), {}, self.csrf()).status_code, 200)
@@ -314,14 +328,23 @@ class CustomerFinancialPortalTests(TransactionTestCase):
         self.assertTrue(self.get(director, case).json()["financial_evidence"]["prepayment_handoff_current"])
         recorded = SyntheticPrepaymentHandoff.objects.get()
         self.assertEqual(recorded.notice_version, "fictional-handoff-v1")
-        scope = dict(user=self.parent, school_id=self.school.pk, household_id=self.household.pk,
-                     academic_year_id=self.year.pk)
         prepare = dict(scope, handoff_id=recorded.pk, disclosure_version="fictional-review-v1")
         with self.assertRaises(SubmissionContractError):
             prepare_pending_payment(**(prepare | {"disclosure_version": "unapproved"}))
         with self.assertRaises(Http404):
             refresh_pending_payment(**(scope | {"school_id": self.other_school.pk}))
+        with self.assertRaisesRegex(SubmissionContractError, "consent_review_required"):
+            prepare_pending_payment(**prepare)
+        self.assertFalse(SyntheticPendingPayment.objects.exists())
+        consent = affirm_review(digest)
         if connection.vendor == "postgresql":
+            for invalid_consent in (None, collection):
+                with self.assertRaises(IntegrityError), transaction.atomic():
+                    SyntheticPendingPayment.objects.bulk_create([SyntheticPendingPayment(
+                        application=self.draft, handoff=recorded, consent_receipt=invalid_consent,
+                        disclosure_version="fictional-review-v1", fee_amount_cents=5500,
+                        fee_currency="USD", fee_obligation_key=f"jireh:household-application-fee:v1:{self.draft.pk}",
+                    )])
             barrier = Barrier(2)
 
             def prepare_concurrently():
@@ -349,9 +372,14 @@ class CustomerFinancialPortalTests(TransactionTestCase):
         self.assertEqual(prepare_pending_payment(**prepare).pk, attempt.pk)
         self.assertEqual(refresh_pending_payment(**scope).pk, attempt.pk)
         self.assertEqual((attempt.fee_amount_cents, attempt.fee_currency), (5500, "USD"))
+        self.assertEqual(attempt.consent_receipt_id, consent.pk)
         if connection.vendor == "postgresql":
             with self.assertRaises(IntegrityError), transaction.atomic():
                 SyntheticPendingPayment.objects.filter(pk=attempt.pk).update(fee_amount_cents=1)
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                SyntheticPendingPayment.objects.filter(pk=attempt.pk).update(
+                    consent_receipt=collection, invalidated_at=timezone.now(),
+                )
             with self.assertRaises(IntegrityError), transaction.atomic():
                 SyntheticPendingPayment.objects.filter(pk=attempt.pk).delete()
             with self.assertRaises(IntegrityError), transaction.atomic():
@@ -377,9 +405,15 @@ class CustomerFinancialPortalTests(TransactionTestCase):
         self.assertEqual(self.form("prepayment_handoff", new_payload).status_code, 302)
         self.assertEqual(SyntheticPrepaymentHandoff.objects.count(), 2)
         next_handoff = SyntheticPrepaymentHandoff.objects.exclude(pk=recorded.pk).get()
+        next_consent = affirm_review(new_digest)
         next_attempt = prepare_pending_payment(**(prepare | {"handoff_id": next_handoff.pk}))
+        self.assertEqual(next_attempt.consent_receipt_id, next_consent.pk)
         withdraw_pending_payment(**scope, attempt_id=attempt.pk)
         self.assertEqual(refresh_pending_payment(**scope).pk, next_attempt.pk)
+        # Collection withdrawal invalidates the exact active payment attempt.
+        withdraw_consent(**scope, receipt_id=collection.pk)
+        next_attempt.refresh_from_db()
+        self.assertIsNotNone(next_attempt.invalidated_at)
         withdrawn = withdraw_pending_payment(**scope, attempt_id=next_attempt.pk)
         self.assertEqual(withdraw_pending_payment(**scope, attempt_id=next_attempt.pk).pk, withdrawn.pk)
         with self.assertRaisesRegex(SubmissionContractError, "submission_pending_attempt_invalidated"):
@@ -398,6 +432,96 @@ class CustomerFinancialPortalTests(TransactionTestCase):
         self.draft.refresh_from_db()
         self.assertEqual(self.draft.status, AidApplication.STATUS_DRAFT)
         self.assertFalse(SyntheticAidSubmission.objects.exists())
+
+    def test_durable_consent_receipts_are_review_bound_and_replay_safe(self):
+        from .models import SyntheticConsentReceipt
+        from .submission_contract import ACCURACY_VERSION, USE_CONSENT_VERSION, SubmissionContractError
+        from .synthetic_consent import record_collection_consent, record_review_consent, read_current_consent, withdraw_consent
+        scope = dict(user=self.parent, school_id=self.school.pk, household_id=self.household.pk,
+                     academic_year_id=self.year.pk)
+        collection_inputs = dict(scope, action_id=uuid4(), use_affirmed=True, use_version=USE_CONSENT_VERSION)
+        with self.assertRaisesRegex(SubmissionContractError, "consent_affirmation_required"):
+            record_collection_consent(**(collection_inputs | {"use_affirmed": 1}))
+        with self.assertRaises(Http404):
+            record_collection_consent(**(collection_inputs | {"school_id": self.other_school.pk}))
+        collection = record_collection_consent(**collection_inputs)
+        self.assertEqual(record_collection_consent(**collection_inputs).pk, collection.pk)
+        with self.assertRaisesRegex(SubmissionContractError, "consent_action_conflict"):
+            record_collection_consent(**(collection_inputs | {"action_id": uuid4()}))
+        child = Student.objects.create(school=self.school, first_name="Fictional", last_name="Child")
+        link_student_to_household(school_id=self.school.pk, household_id=self.household.pk, student_id=child.pk)
+        self.assertEqual(self.post(self.client, self.url("select", child.pk), {}, self.csrf()).status_code, 200)
+        self.assertEqual(self.form("questionnaire", self.rows()).status_code, 302)
+        self.assertEqual(self.upload(_ALLOWED_FIXTURES[0]).status_code, 200)
+        digest = self.get(self.client, self.url("review")).context["review"]["digest"]
+        review_inputs = dict(scope, action_id=uuid4(), collection_id=collection.pk, expected_digest=digest,
+                             use_affirmed=True, use_version=USE_CONSENT_VERSION,
+                             accuracy_affirmed=True, accuracy_version=ACCURACY_VERSION)
+        with self.assertRaisesRegex(SubmissionContractError, "submission_review_changed"):
+            record_review_consent(**review_inputs)
+        self.assertEqual(self.form("review", {"state_digest": digest, "reviewed": "yes"}).status_code, 302)
+        with self.assertRaisesRegex(SubmissionContractError, "submission_attestation_required"):
+            record_review_consent(**(review_inputs | {"accuracy_affirmed": False}))
+        with self.assertRaisesRegex(SubmissionContractError, "consent_collection_required"):
+            record_review_consent(**(review_inputs | {"collection_id": uuid4()}))
+        receipt = record_review_consent(**review_inputs)
+        self.assertEqual(record_review_consent(**review_inputs).pk, receipt.pk)
+        self.assertEqual(SyntheticConsentReceipt.objects.count(), 2)
+        records = read_current_consent(**scope, expected_digest=digest)
+        self.assertEqual(tuple(r.purpose.value for r in records), ("COLLECTION", "REVIEW_USE", "REVIEW_ACCURACY"))
+        self.assertEqual(tuple(r.review_digest for r in records), (None, digest, digest))
+        self.assertEqual(tuple(r.scope.actor_user_id for r in records), (self.parent.pk,) * 3)
+        if connection.vendor == "postgresql":
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                SyntheticConsentReceipt.objects.filter(pk=receipt.pk).update(action_id=uuid4())
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                SyntheticConsentReceipt.objects.filter(pk=receipt.pk).delete()
+        withdrawn = withdraw_consent(**scope, receipt_id=receipt.pk)
+        self.assertEqual(withdraw_consent(**scope, receipt_id=receipt.pk).withdrawn_at, withdrawn.withdrawn_at)
+        with self.assertRaisesRegex(SubmissionContractError, "consent_review_required"):
+            read_current_consent(**scope, expected_digest=digest)
+        with self.assertRaisesRegex(SubmissionContractError, "consent_action_conflict"):
+            record_review_consent(**review_inputs)
+        new_receipt = record_review_consent(**(review_inputs | {"action_id": uuid4()}))
+        self.assertNotEqual(new_receipt.pk, receipt.pk)
+        self.assertEqual(self.form("questionnaire", self.rows(1, "800.00")).status_code, 302)
+        with self.assertRaisesRegex(SubmissionContractError, "submission_review_changed"):
+            read_current_consent(**scope, expected_digest=digest)
+        withdraw_consent(**scope, receipt_id=collection.pk)
+        with self.assertRaisesRegex(SubmissionContractError, "consent_action_conflict"):
+            record_collection_consent(**collection_inputs)
+        renewed = record_collection_consent(**(collection_inputs | {"action_id": uuid4()}))
+        self.assertNotEqual(renewed.pk, collection.pk)
+        self.draft.refresh_from_db()
+        self.assertEqual(self.draft.status, AidApplication.STATUS_DRAFT)
+        self.assertFalse(SyntheticAidSubmission.objects.exists())
+
+    def test_collection_consent_denies_disabled_profile_revocation_and_cross_scope(self):
+        from .models import SyntheticConsentReceipt
+        from .submission_contract import USE_CONSENT_VERSION, SubmissionContractError
+        from .synthetic_consent import record_collection_consent, withdraw_consent
+        from jireh.schools.grant_admin import revoke_household_access
+        scope = dict(user=self.parent, school_id=self.school.pk, household_id=self.household.pk,
+                     academic_year_id=self.year.pk)
+        inputs = dict(scope, action_id=uuid4(), use_affirmed=True, use_version=USE_CONSENT_VERSION)
+        with self.settings(JIREH_CUSTOMER_FINANCIAL_ACCEPTANCE=False), self.assertRaises(Http404):
+            record_collection_consent(**inputs)
+        receipt = record_collection_consent(**inputs)
+        if connection.vendor == "postgresql":
+            wrong_grant = HouseholdAccess.objects.get(household=self.other_household, user=self.parent)
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                SyntheticConsentReceipt.objects.bulk_create([SyntheticConsentReceipt(
+                    application=self.draft, grant=wrong_grant, grant_epoch=wrong_grant.updated_at,
+                    action_id=uuid4(), use_version=receipt.use_version, use_digest=receipt.use_digest,
+                )])
+        revoke_household_access(actor=self.actor, school_id=self.school.pk,
+                                household_id=self.household.pk, subject_user_id=self.parent.pk)
+        with self.assertRaises(Http404):
+            record_collection_consent(**inputs)
+        with self.assertRaises(Http404):
+            withdraw_consent(**scope, receipt_id=receipt.pk)
+        self.assertEqual(SyntheticConsentReceipt.objects.count(), 1)
+        self.assertIsNone(SyntheticConsentReceipt.objects.get(pk=receipt.pk).withdrawn_at)
 
     def test_signed_director_can_resolve_contributor_hold_and_family_can_handoff(self):
         child = Student.objects.create(school=self.school, first_name="Fictional", last_name="Child")

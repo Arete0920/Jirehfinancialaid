@@ -743,6 +743,7 @@ class SyntheticPendingPayment(UUIDStampedModel):
 
     application = models.ForeignKey(AidApplication, on_delete=models.PROTECT)
     handoff = models.OneToOneField(SyntheticPrepaymentHandoff, on_delete=models.PROTECT)
+    consent_receipt = models.ForeignKey("SyntheticConsentReceipt", on_delete=models.PROTECT, null=True, blank=True)
     disclosure_version = models.CharField(max_length=32)
     fee_amount_cents = models.PositiveIntegerField()
     fee_currency = models.CharField(max_length=3)
@@ -751,8 +752,79 @@ class SyntheticPendingPayment(UUIDStampedModel):
 
     class Meta:
         constraints = [
+            models.CheckConstraint(
+                condition=Q(invalidated_at__isnull=False) | Q(consent_receipt__isnull=False),
+                name="jireh_syn_active_payment_consent",
+            ),
             models.UniqueConstraint(
                 fields=["application"], condition=Q(invalidated_at__isnull=True),
                 name="jireh_one_current_pending_payment",
             ),
         ]
+
+
+class SyntheticConsentReceipt(UUIDStampedModel):
+    """Fixture-only affirmative evidence; no legal consent or live intake."""
+
+    application = models.ForeignKey(AidApplication, on_delete=models.PROTECT)
+    grant = models.ForeignKey("schools.HouseholdAccess", on_delete=models.PROTECT)
+    grant_epoch = models.DateTimeField()
+    action_id = models.UUIDField()
+    collection = models.ForeignKey("self", on_delete=models.PROTECT, null=True, blank=True)
+    review = models.ForeignKey(SyntheticApplicationReview, on_delete=models.PROTECT, null=True, blank=True)
+    use_version = models.CharField(max_length=64)
+    use_digest = models.CharField(max_length=64)
+    accuracy_version = models.CharField(max_length=64, blank=True)
+    accuracy_digest = models.CharField(max_length=64, blank=True)
+    withdrawn_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["application", "grant", "action_id"], name="jireh_syn_consent_action"),
+            models.UniqueConstraint(fields=["application", "grant", "grant_epoch"],
+                condition=Q(review__isnull=True, withdrawn_at__isnull=True), name="jireh_syn_consent_current"),
+            models.UniqueConstraint(fields=["collection", "review"],
+                condition=Q(review__isnull=False, withdrawn_at__isnull=True), name="jireh_syn_review_consent_current"),
+            models.CheckConstraint(condition=(
+                Q(collection__isnull=True, review__isnull=True, accuracy_version="", accuracy_digest="")
+                | Q(collection__isnull=False, review__isnull=False,
+                    accuracy_version="jireh-accuracy-attestation-v1",
+                    accuracy_digest="429e0891b0a08dc33d54a8edf2c8aa47fe4fcc954f8d4ea948109d581c20a6e2")
+            ) & Q(use_version="jireh-financial-aid-consent-v1",
+                  use_digest="098edcffb11db892939ff61b48f0c951eca976f35562a815f4b6604b302ddeff"),
+                name="jireh_syn_consent_clause_shape"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if not self.application_id or not self.grant_id:
+            return
+        from jireh.runtime.customer_family_sessions import nonprivileged_family_account
+
+        application, grant = self.application, self.grant
+        if (self.action_id is None or self.action_id.int == 0
+                or application.status != AidApplication.STATUS_DRAFT
+                or grant.household_id != application.household_id
+                or application.household.school_id != application.school_id
+                or application.academic_year.school_id != application.school_id
+                or not application.school.is_active or not application.household.is_active
+                or not grant.is_active or grant.updated_at != self.grant_epoch
+                or not nonprivileged_family_account(grant.user)):
+            raise ValidationError("Invalid fictional consent scope.")
+        if self.review_id and self.collection_id:
+            review, collection = self.review, self.collection
+            if (review.questionnaire.application_id != application.pk
+                    or review.actor_user_id != grant.user_id
+                    or review.questionnaire_revision != review.questionnaire.revision
+                    or collection.application_id != application.pk or collection.grant_id != grant.pk
+                    or collection.grant_epoch != self.grant_epoch or collection.review_id is not None
+                    or collection.withdrawn_at is not None):
+                raise ValidationError("Invalid fictional consent scope.")
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding or self.withdrawn_at is not None:
+            raise ValidationError("Fictional consent evidence is immutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Fictional consent evidence is immutable.")

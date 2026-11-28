@@ -18,6 +18,7 @@ from .models import (
 )
 from .submission_contract import SubmissionContractError, validate_pending_payment_intent
 from .synthetic_application_review import read_fictional_application_review
+from .synthetic_consent import current_review_receipt
 from .synthetic_prepayment_handoff import current_prepayment_handoff
 from .synthetic_questionnaire_storage import _locked_draft
 
@@ -45,7 +46,8 @@ def _refresh(draft):
     handoff = current_prepayment_handoff(
         draft, revision, handoff_id=active.handoff_id, propagate_evidence_errors=True,
     )
-    if handoff is None:
+    consent = current_review_receipt(draft, handoff.confirmation) if handoff is not None else None
+    if consent is None or consent.pk != active.consent_receipt_id:
         _invalidate(active)
         return None
     return active
@@ -100,9 +102,13 @@ def _prepare_from_review(review, active, handoff_id, disclosure_version):
         return prior
     if active is not None:
         raise SubmissionContractError("submission_pending_attempt_conflict")
+    consent = current_review_receipt(draft, review["confirmation"])
+    if consent is None:
+        raise SubmissionContractError("consent_review_required")
     fee = proposal.fee_obligation
     return SyntheticPendingPayment.objects.create(
-        application=draft, handoff_id=proposal.handoff_id, disclosure_version=proposal.consent_version,
+        application=draft, handoff_id=proposal.handoff_id, consent_receipt=consent,
+        disclosure_version=proposal.consent_version,
         fee_amount_cents=fee.amount_cents, fee_currency=fee.currency, fee_obligation_key=fee.obligation_key,
     )
 
