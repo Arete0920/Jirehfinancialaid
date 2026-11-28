@@ -113,6 +113,13 @@ class CustomerFinancialPortalTests(TransactionTestCase):
         self.assertContains(page, "Open financial questionnaire")
         self.assertContains(page, "Manage supporting documents")
         self.assertContains(page, "Review fictional application")
+        self.assertContains(page, "School-specific questions appear when configured.")
+        self.assertNotContains(page, "school questions and consent are not yet included")
+        incomplete = self.get(self.client, self.url("review"))
+        self.assertContains(incomplete, "Incomplete rehearsal")
+        self.assertContains(incomplete, f'href="{self.family()}#children-included"')
+        for action in ("questionnaire", "documents"):
+            self.assertContains(incomplete, f'href="{self.url(action)}"')
         child = Student.objects.create(school=self.school, first_name="Fictional", last_name="Child")
         link_student_to_household(school_id=self.school.pk, household_id=self.household.pk, student_id=child.pk)
         selected = self.post(self.client, self.url("select", child.pk), {}, self.csrf())
