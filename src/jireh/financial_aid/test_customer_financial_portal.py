@@ -109,6 +109,13 @@ class CustomerFinancialPortalTests(TransactionTestCase):
         return client.post(self.url("document_upload", scope=scope), data=data,
                            content_type="application/pdf", secure=True, **headers)
 
+    def collect_consent(self):
+        from .submission_contract import USE_CONSENT_VERSION
+        payload = {"action": "collection", "action_id": str(uuid4()), "use_version": USE_CONSENT_VERSION,
+                   "use_affirmed": "yes"}
+        self.assertEqual(self.form("consent", payload).status_code, 302)
+        return payload
+
     def test_authenticated_encrypted_financial_journey_stays_draft(self):
         page = self.get(self.client, self.family())
         self.assertContains(page, "Open financial questionnaire")
@@ -127,6 +134,14 @@ class CustomerFinancialPortalTests(TransactionTestCase):
         self.assertEqual(selected.status_code, 200)
         self.assertContains(self.get(self.client, self.url("questionnaire")), "Income")
         self.assertEqual(self.form("questionnaire", self.rows(), csrf=False).status_code, 403)
+        self.assertEqual(self.form("questionnaire", self.rows()).status_code, 409)
+        self.assertEqual(self.upload(_ALLOWED_FIXTURES[0]).status_code, 409)
+        self.assertFalse(SyntheticQuestionnaireDraft.objects.exists())
+        self.assertFalse(FinancialDocument.objects.exists())
+        collection_payload = self.collect_consent()
+        self.assertEqual(self.form("consent", collection_payload).status_code, 302)
+        self.assertEqual(self.form("consent", collection_payload, csrf=False).status_code, 403)
+        self.assertContains(self.get(self.client, self.family()), "Fictional collection consent recorded")
         result = self.form("questionnaire", self.rows())
         self.assertEqual(result.status_code, 302, result.content)
         row = SyntheticQuestionnaireDraft.objects.get(application=self.draft)
@@ -151,7 +166,26 @@ class CustomerFinancialPortalTests(TransactionTestCase):
         self.assertEqual(self.form("review", {"state_digest": digest, "reviewed": "yes"}).status_code, 302)
         self.assertContains(self.get(self.client, self.url("review")), "Current fictional review confirmed")
         self.assertEqual(SyntheticApplicationReview.objects.count(), 1)
+        from .models import SyntheticConsentReceipt
+        from .submission_contract import ACCURACY_VERSION, USE_CONSENT_VERSION
+        collection = SyntheticConsentReceipt.objects.get(review__isnull=True)
+        review_payload = {"action": "review", "action_id": str(uuid4()), "collection_id": str(collection.pk),
+                          "state_digest": digest, "use_version": USE_CONSENT_VERSION, "use_affirmed": "yes",
+                          "accuracy_version": ACCURACY_VERSION, "accuracy_affirmed": "yes"}
+        self.assertEqual(self.form("consent", review_payload | {"accuracy_affirmed": "no"}).status_code, 409)
+        self.assertEqual(self.form("consent", review_payload).status_code, 302)
+        self.assertEqual(self.form("consent", review_payload).status_code, 302)
+        self.assertContains(self.get(self.client, self.url("review")), "Current fictional consent and accuracy recorded")
+        self.assertEqual(self.form("prepayment_handoff", {"state_digest": digest, "handed_off": "yes", "notice_version": "fictional-handoff-v1"}).status_code, 302)
+        prepare = {"action": "prepare", "handoff_id": str(SyntheticPrepaymentHandoff.objects.get().pk), "confirmed": "yes"}
+        self.assertEqual(self.form("consent", prepare).status_code, 302)
+        self.assertEqual(self.form("consent", prepare).status_code, 302)
+        self.assertEqual(SyntheticPendingPayment.objects.count(), 1)
+        self.assertContains(self.get(self.client, self.url("review")), "Fictional payment readiness recorded — unpaid")
         self.assertEqual(self.form("questionnaire", self.rows(1, "800.00")).status_code, 302)
+        self.assertNotContains(self.get(self.client, self.url("review")), "Fictional payment readiness recorded — unpaid")
+        self.assertEqual(self.form("consent", prepare).status_code, 409)
+        self.assertIsNotNone(SyntheticPendingPayment.objects.get().invalidated_at)
         self.assertEqual(self.form("review", {"state_digest": digest, "reviewed": "yes"}).status_code, 409)
         self.assertContains(self.get(self.client, self.url("review")), "Review required")
         for _ in range(2):
@@ -164,6 +198,7 @@ class CustomerFinancialPortalTests(TransactionTestCase):
         self.assertEqual(self.get(self.client, self.url("review") + "rehearsal-receipt/").status_code, 404)
 
     def test_signed_decision_uses_current_handoff_and_preserves_draft(self):
+        self.collect_consent()
         self.school.code = DEMO_SCHOOL_A_CODE
         self.school.save(update_fields=["code", "updated_at"])
         grades = []
@@ -524,6 +559,7 @@ class CustomerFinancialPortalTests(TransactionTestCase):
         self.assertIsNone(SyntheticConsentReceipt.objects.get(pk=receipt.pk).withdrawn_at)
 
     def test_signed_director_can_resolve_contributor_hold_and_family_can_handoff(self):
+        self.collect_consent()
         child = Student.objects.create(school=self.school, first_name="Fictional", last_name="Child")
         link_student_to_household(school_id=self.school.pk, household_id=self.household.pk, student_id=child.pk)
         self.assertEqual(self.post(self.client, self.url("select", child.pk), {}, self.csrf()).status_code, 200)

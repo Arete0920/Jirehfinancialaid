@@ -143,6 +143,13 @@ def save_fictional_questionnaire(
     """Replace a synthetic snapshot atomically; stale writes never overwrite it."""
     _guard(key)
     draft = _locked_draft(user, school_id, household_id, academic_year_id)
+    from .submission_contract import SubmissionContractError
+    from .synthetic_consent import require_collection_for_intake
+
+    try:
+        require_collection_for_intake(draft, user)
+    except SubmissionContractError as exc:
+        raise QuestionnaireValidationError(str(exc)) from None
     if type(expected_revision) is not int or not 0 <= expected_revision < _MAX_REVISION:
         raise QuestionnaireValidationError("questionnaire_revision_invalid")
     row = SyntheticQuestionnaireDraft.objects.filter(application=draft).first()

@@ -25,6 +25,7 @@ from .workspace_contributor_exception import contributor_review_pending
 @ensure_csrf_cookie
 @csrf_protect
 @require_http_methods(["GET", "HEAD", "POST"])
+@transaction.atomic
 def workspace_review(request, school_id, household_id, academic_year_id):
     # Keep the optional crypto dependency out of the basic workspace imports.
     try:
@@ -72,7 +73,11 @@ def workspace_review(request, school_id, household_id, academic_year_id):
                          and not contributor_review_pending(draft.pk),
         }
     handoff = None
+    consent = None
     if financial_scope_allowed(school_id, household_id, academic_year_id):
+        from .workspace_consent import consent_context
+
+        consent = consent_context(review=state, **{name: value for name, value in scope.items() if name != "key"})
         available = (
             state["confirmation"] is not None and preflight.contributor_review_status != "pending"
         )
@@ -85,7 +90,7 @@ def workspace_review(request, school_id, household_id, academic_year_id):
         }
     response = _page(request, "review", household=draft.household,
                      year=draft.academic_year, review=state,
-                     submission_preflight=preflight, rehearsal_receipt=rehearsal_receipt, handoff=handoff)
+                     submission_preflight=preflight, rehearsal_receipt=rehearsal_receipt, handoff=handoff, consent=consent)
     response["Referrer-Policy"] = "same-origin"
     return response
 

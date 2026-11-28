@@ -326,6 +326,8 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
         code = str(exc)
         if code == "questionnaire_revision_conflict":
             return HttpResponse("Saved draft changed. Return to the questionnaire and reload.", status=409)
+        if code == "consent_collection_required":
+            return HttpResponse("Record fictional collection consent on the annual application before saving answers.", status=409)
         error = "Fictional rows do not satisfy the reviewed test policy."
         if code == "school_question_binding_invalid":
             error = "School question versions do not match. Reload the questionnaire and try again."
