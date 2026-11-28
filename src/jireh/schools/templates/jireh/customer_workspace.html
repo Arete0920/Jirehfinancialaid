@@ -90,7 +90,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p>Save, resume and correct four sections of fictional financial information. School-specific questions appear when configured.</p>
 <a class="button" href="{% url 'jireh_workspace_questionnaire' household.school_id household.pk year.pk %}">Open financial questionnaire</a>
 {% else %}<p>Financial entry is unavailable until a draft and the disposable acceptance gate are present.</p>{% endif %}
-<p class="muted">This workspace supports draft review. Final submission and payments are unavailable.</p>
+<p class="muted">Final submission and payments are unavailable.</p>
 </section>
 {% if draft and documents_enabled %}
 <section class="panel"><h2>Supporting documents</h2><p>Practice with the two generated fictional PDFs. No real document uploads are accepted.</p>
