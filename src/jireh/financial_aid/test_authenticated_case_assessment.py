@@ -32,6 +32,7 @@ class AuthenticatedCaseAssessmentTests(TransactionTestCase):
     form = financial.CustomerFinancialPortalTests.form
     rows = financial.CustomerFinancialPortalTests.rows
     upload = financial.CustomerFinancialPortalTests.upload
+    collect_consent = financial.CustomerFinancialPortalTests.collect_consent
 
     def case_url(self, application=None):
         row = application or self.draft
@@ -60,6 +61,7 @@ class AuthenticatedCaseAssessmentTests(TransactionTestCase):
         self.assertContains(self.get(director, self.case_page_url()), "Saved evidence is insufficient for a need estimate.")
         self.assertEqual(self.get(self.client, self.case_page_url()).status_code, 403)
         self.assertEqual(self.get(self.client, self.case_url()).status_code, 403)
+        self.collect_consent()
         self.assertEqual(self.form("questionnaire", self.rows()).status_code, 302)
         after = self.evidence(director)
         self.assertEqual(after["questionnaire_revision"], 1)
@@ -97,6 +99,7 @@ class AuthenticatedCaseAssessmentTests(TransactionTestCase):
         answers = self.rows(value="0.00")
         answers.update({"income-0-value": "40000.00", "income-0-period_end": "2026-12-31",
                         "assets-0-as_of_date": "2026-06-30", "liabilities-0-as_of_date": "2026-06-30"})
+        self.collect_consent()
         self.assertEqual(self.form("questionnaire", answers).status_code, 302)
         director = Client(enforce_csrf_checks=True)
         self.verified(director)

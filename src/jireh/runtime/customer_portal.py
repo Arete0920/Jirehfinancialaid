@@ -189,9 +189,14 @@ def portal_family(request, school_id, household_id, academic_year_id):
         from jireh.schools.workspace_consent import consent_context
 
         consent = consent_context(user=request.user, **scope)
-    return _page(request, "family", household=household, year=year, draft=draft, family_decision=family_decision,
-                 children=children, selected_count=len(ids), questionnaire_enabled=financial,
-                 documents_enabled=financial, review_enabled=financial, consent=consent)
+    response = _page(request, "family", household=household, year=year, draft=draft, family_decision=family_decision,
+                     children=children, selected_count=len(ids), questionnaire_enabled=financial,
+                     documents_enabled=financial, review_enabled=financial, consent=consent)
+    if consent is not None:
+        # Native HTTPS consent forms need a same-origin Origin or Referer for CSRF.
+        # Never send the household URL as a referrer to another origin.
+        response["Referrer-Policy"] = "same-origin"
+    return response
 
 
 @ensure_csrf_cookie

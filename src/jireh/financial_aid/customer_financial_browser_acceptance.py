@@ -119,12 +119,18 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
 
     def _review_family(self, page, expect, family_url, case_url):
         self._family_login(page, expect)
-        self.assertEqual(page.goto(family_url).status, 200)
+        family_response = page.goto(family_url)
+        self.assertEqual(family_response.status, 200)
+        self.assertEqual(family_response.header_value("referrer-policy"), "same-origin")
         for grade in ("Elementary", "Middle"):
             page.get_by_role("button", name=f"Include {grade}").click()
             expect(page.get_by_text(f"{1 if grade == 'Elementary' else 2} selected", exact=True)).to_be_visible()
         page.get_by_role("checkbox", name="Affirm this collection clause for the fictional rehearsal.").check()
-        page.get_by_role("button", name="Record fictional collection consent").click()
+        consent_url = fixtures.ORIGIN + reverse("jireh_workspace_consent", args=self.scope)
+        with page.expect_response(lambda response: response.url == consent_url and response.request.method == "POST") as recorded:
+            page.get_by_role("button", name="Record fictional collection consent").click()
+        self.assertEqual(recorded.value.status, 302)
+        self.assertEqual(recorded.value.request.header_value("origin"), fixtures.ORIGIN)
         expect(page.locator("#collection-consent-status")).to_have_text("Fictional collection consent recorded")
         page.get_by_role("link", name="Open financial questionnaire").click()
         self._save_answers(page, expect)

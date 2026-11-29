@@ -116,6 +116,32 @@ class CustomerFinancialPortalTests(TransactionTestCase):
         self.assertEqual(self.form("consent", payload).status_code, 302)
         return payload
 
+    def test_native_collection_consent_requires_same_origin_and_csrf(self):
+        from .models import SyntheticConsentReceipt
+        page = self.get(self.client, self.family())
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page["Referrer-Policy"], "same-origin")
+        consent = page.context["consent"]
+        fields = {"action": "collection", "action_id": str(consent["action_id"]),
+                  "use_version": consent["use_version"], "use_affirmed": "yes"}
+        token = str(page.context["csrf_token"])
+        headers = {"HTTP_HOST": fixtures.RP, "HTTP_REFERER": fixtures.ORIGIN + self.family()}
+
+        def native_post(origin, with_token=True):
+            payload = {**fields, "csrfmiddlewaretoken": token} if with_token else fields
+            return self.client.post(
+                self.url("consent"), urlencode(payload), secure=True,
+                content_type="application/x-www-form-urlencoded", HTTP_ORIGIN=origin, **headers,
+            )
+
+        self.assertEqual(native_post("null").status_code, 403)
+        self.assertEqual(native_post("https://untrusted.example").status_code, 403)
+        self.assertEqual(native_post(fixtures.ORIGIN, with_token=False).status_code, 403)
+        self.assertFalse(SyntheticConsentReceipt.objects.exists())
+        self.assertEqual(native_post(fixtures.ORIGIN).status_code, 302)
+        self.assertEqual(SyntheticConsentReceipt.objects.filter(application=self.draft).count(), 1)
+        self.assertContains(self.get(self.client, self.family()), "Fictional collection consent recorded")
+
     def test_authenticated_encrypted_financial_journey_stays_draft(self):
         page = self.get(self.client, self.family())
         self.assertContains(page, "Open financial questionnaire")
