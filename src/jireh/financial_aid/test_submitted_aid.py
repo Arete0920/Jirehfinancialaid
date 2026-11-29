@@ -43,6 +43,8 @@ from .synthetic_amendments import (
     save_correction_proposal,
 )
 from .submission_contract import ACCURACY_VERSION, USE_CONSENT_VERSION
+from .questionnaire_validation import QuestionnaireValidationError
+from .synthetic_questionnaire_storage import _encode, _policy_fingerprint
 
 
 _SETTINGS = submission_fixture._FINAL_SETTINGS | {
@@ -367,6 +369,45 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 _questionnaire_policy_for_revision(**(args | {field: value}))
         with self.assertRaisesRegex(SubmittedAidError, "^submitted_aid_questionnaire_policy_binding_mismatch$"):
             _questionnaire_policy_for_revision(**(args | {"expected_digest": "0" * 64}))
+
+    def test_revision_bound_questionnaire_validation_rejects_forged_provenance(self):
+        record = self.policy_record
+        policy, _ = _questionnaire_policy_for_revision(
+            policy_id=record.pk, school_id=self.draft.school_id,
+            year_id=self.draft.academic_year_id, expected_digest=record.policy_sha256,
+            member_ids=self.aid_fixture.authorized_member_ids)
+        self.assertEqual(json.loads(_encode({}, self.catalog, policy,
+                                           draft=self.draft, previous={})), {})
+        for changed, code in (
+            (replace(policy, revision_id=str(uuid4())), "questionnaire_policy_invalid"),
+            (replace(policy, revision_sha256="0" * 64), "questionnaire_policy_invalid"),
+            (replace(policy, revision_id=None), "questionnaire_policy_invalid"),
+            (replace(policy, max_cents=policy.max_cents + 1), "questionnaire_policy_binding_mismatch"),
+            (replace(policy, balance_date="2026-07-01"), "questionnaire_policy_binding_mismatch"),
+        ):
+            with self.subTest(code=code), self.assertRaisesRegex(QuestionnaireValidationError, "^" + code + "$"):
+                _encode({}, self.catalog, changed, draft=self.draft, previous={})
+        projected, _ = project_questionnaire_policy(self.payload, member_ids=policy.member_ids)
+        self.assertNotEqual(_policy_fingerprint(policy), _policy_fingerprint(projected))
+
+    def test_revision_bound_questionnaire_enforces_valuation_date(self):
+        record = self.policy_record
+        policy, _ = _questionnaire_policy_for_revision(
+            policy_id=record.pk, school_id=self.draft.school_id,
+            year_id=self.draft.academic_year_id, expected_digest=record.policy_sha256,
+            member_ids=self.aid_fixture.authorized_member_ids)
+        for section, category, member_field in (
+            ("assets", "CASH", "owner_member_id"),
+            ("liabilities", "MORTGAGE", "responsible_member_id"),
+        ):
+            row = {"category": category, "balance": 100,
+                   "as_of_date": policy.balance_date, member_field: policy.member_ids[0]}
+            self.assertEqual(json.loads(_encode({section: [row]}, self.catalog, policy,
+                                               draft=self.draft, previous={})), {section: [row]})
+            with self.subTest(section=section), self.assertRaisesRegex(
+                    QuestionnaireValidationError, "^questionnaire_balance_date_mismatch$"):
+                _encode({section: [row | {"as_of_date": "2026-07-01"}]}, self.catalog,
+                        policy, draft=self.draft, previous={})
 
     def test_need_grade_and_sibling_allocations_are_checked_against_submitted_answers(self):
         initial = self.aid_fixture
