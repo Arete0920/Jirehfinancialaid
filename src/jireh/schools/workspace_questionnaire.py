@@ -15,7 +15,7 @@ from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import transaction
-from django.forms import formset_factory
+from django.forms import BaseFormSet, formset_factory
 from django.http import HttpResponse
 from django.shortcuts import redirect
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
@@ -24,12 +24,16 @@ from django.views.decorators.http import require_http_methods
 from jireh.financial_aid.fictional_school_questions import (
     fictional_question_label, school_questions_for_draft,
 )
+from jireh.financial_aid.household_declarations import (
+    household_declaration_rows, household_member_choices,
+)
 from jireh.financial_aid.questionnaire_candidate import V1_ENUM_CHOICES
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
 from jireh.financial_aid.models import AidApplication
 from jireh.financial_aid.services import _require_existing_application
 from jireh.financial_aid.submission_contract import SubmissionContractError
 from .customer_workspace import _page
+from .models import HouseholdStudent
 
 _SECTIONS = (
     ("income", "Income"),
@@ -136,6 +140,127 @@ class RevisionForm(forms.Form):
 
 
 _BOOLEAN_INPUTS = {"yes": True, "no": False}
+
+
+def _household_boolean(value):
+    if value == "yes":
+        return True
+    if value == "no":
+        return False
+    raise ValueError("An explicit yes or no is required.")
+
+
+class HouseholdMemberForm(forms.Form):
+    member_id = forms.CharField(max_length=36, strip=False, widget=forms.HiddenInput())
+
+    def __init__(self, *args, member_id, student_links, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.member_id = member_id
+        for name, label in (("role", "Household role"), ("relationship", "Relationship")):
+            self.fields[name] = forms.ChoiceField(
+                label=label, required=False,
+                choices=(("", "Choose an answer"), *((value, value.replace("_", " ").title())
+                         for value in V1_ENUM_CHOICES[f"household.members[].{name}"])),
+            )
+        for name, label in (("resides_in_household", "Resides in this household"),
+                            ("financial_contributor", "Financial contributor")):
+            self.fields[name] = forms.TypedChoiceField(
+                label=label, required=False,
+                choices=(("", "Choose Yes or No"), ("yes", "Yes"), ("no", "No")),
+                coerce=_household_boolean, empty_value=None,
+            )
+        self.fields["student_link_id"] = forms.ChoiceField(
+            label="Linked student", required=False,
+            choices=(("", "No linked student"), *student_links),
+        )
+
+    def clean_member_id(self):
+        value = self.cleaned_data["member_id"]
+        if value != self.member_id:
+            raise forms.ValidationError("The household member identity changed. Reload this page.")
+        return value
+
+
+class _HouseholdMemberFormSet(BaseFormSet):
+    def __init__(self, *args, member_ids, saved_student_links, has_saved_declarations, **kwargs):
+        self.member_ids = tuple(member_ids)
+        self.saved_student_links = saved_student_links
+        self.has_saved_declarations = has_saved_declarations
+        self.declaration_rows = None
+        super().__init__(*args, **kwargs)
+
+    def get_form_kwargs(self, index):
+        kwargs = super().get_form_kwargs(index)
+        kwargs["member_id"] = self.member_ids[index] if index is not None and index < len(self.member_ids) else ""
+        saved_link = self.saved_student_links.get(kwargs["member_id"])
+        if saved_link:
+            # Preserve only this member's authenticated historical link. A
+            # current name or another member's history grants no new choice.
+            choices = dict(kwargs["student_links"])
+            choices[saved_link] = f"Saved student link: {saved_link}"
+            kwargs["student_links"] = tuple(choices.items())
+        return kwargs
+
+    def clean(self):
+        super().clean()
+        if self.initial_form_count() != len(self.member_ids) or self.total_form_count() != len(self.member_ids):
+            raise forms.ValidationError("The household member list changed. Reload this page.")
+        if any(self.errors):
+            return
+        for form in self.forms:
+            for name in form.fields:
+                if len(self.data.getlist(form.add_prefix(name))) != 1:
+                    form.add_error(name, "Submit each household declaration field once.")
+        if any(self.errors):
+            return
+        declarations_present = self.has_saved_declarations or any(
+            value is not None and value != ""
+            for form in self.forms for name, value in form.cleaned_data.items() if name != "member_id"
+        )
+        if not declarations_present:
+            return
+        for form in self.forms:
+            for name in ("role", "relationship", "resides_in_household", "financial_contributor"):
+                if form.cleaned_data[name] is None or form.cleaned_data[name] == "":
+                    form.add_error(name, "Choose an explicit answer for every household member.")
+        if any(self.errors):
+            return
+        self.declaration_rows = [
+            {**form.cleaned_data, "student_link_id": form.cleaned_data["student_link_id"] or None}
+            for form in self.forms
+        ]
+
+
+def _household_formset(saved, member_ids, draft, data=None):
+    members = saved.get("household", {}).get("members", [])
+    saved_members = {row["member_id"]: row for row in members}
+    initial = []
+    for member_id in member_ids:
+        row = dict(saved_members.get(member_id, {}))
+        row["member_id"] = member_id
+        for name in ("resides_in_household", "financial_contributor"):
+            value = row.get(name)
+            row[name] = "yes" if value is True else "no" if value is False else ""
+        row["student_link_id"] = row.get("student_link_id") or ""
+        initial.append(row)
+    links = HouseholdStudent.objects.for_school(draft.school_id).filter(
+        household_id=draft.household_id,
+    ).select_related("student").order_by("pk")
+    student_links = tuple((str(link.pk), str(link.student)) for link in links)
+    formset_class = formset_factory(
+        HouseholdMemberForm, formset=_HouseholdMemberFormSet, extra=0,
+        min_num=len(member_ids), max_num=len(member_ids),
+        validate_min=True, validate_max=True, absolute_max=len(member_ids),
+    )
+    return formset_class(
+        data=data, prefix="household", initial=initial, member_ids=member_ids,
+        saved_student_links={member_id: row.get("student_link_id") for member_id, row in saved_members.items()},
+        has_saved_declarations=bool(members), form_kwargs={"student_links": student_links},
+    )
+
+
+def _household_field_names(formset):
+    return {field.html_name for form in (formset.management_form, *formset.forms) for field in form}
 
 
 class SchoolQuestionForm(forms.Form):
@@ -252,11 +377,11 @@ def _rows(groups):
     return answers
 
 
-def _render(request, draft, groups, revision_form, revision, *, school_form, policy, error="", status=200):
+def _render(request, draft, groups, revision_form, revision, *, school_form, household_formset, policy, error="", status=200):
     response = _page(
         request, "questionnaire", household=draft.household, year=draft.academic_year,
         questionnaire_groups=groups, revision_form=revision_form, saved_revision=revision,
-        school_question_form=school_form,
+        school_question_form=school_form, household_formset=household_formset,
         questionnaire_error=error, max_questionnaire_rows=_MAX_ROWS,
         reporting_year=policy.reporting_year,
     )
@@ -303,6 +428,7 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
             effective_version=evidence["version"], submission_withdrawn=evidence["withdrawn"],
             saved_revision=snapshot.questionnaire_revision,
             submitted_sections=_proposal_sections(evidence["answers"], draft),
+            submitted_household_members=household_declaration_rows(evidence["answers"]),
             submitted_school_questions=evidence["school_questions"],
         )
     # This optional dependency must not break the existing basic local demo.
@@ -323,6 +449,7 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
         revision, saved = read_fictional_questionnaire(**scope, key=key)
         fixture_policy, contributors = fictional_questionnaire_policy(draft)
         policy = _policy_for_draft(draft, key, fixture_policy)
+        contributors = household_member_choices(saved, contributors)
         fingerprint = _policy_fingerprint(policy)
         questions = school_questions_for_draft(draft, saved.get("school_questions", []))
         catalog = json.loads(_CATALOG.read_text(encoding="utf-8"))
@@ -336,7 +463,8 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
     if request.method != "POST":
         return _render(request, draft, _formsets(saved, contributors, policy=policy),
                        RevisionForm(initial={"revision": revision, "policy_sha256": fingerprint}), revision,
-                       school_form=SchoolQuestionForm(questions), policy=policy)
+                       school_form=SchoolQuestionForm(questions),
+                       household_formset=_household_formset(saved, policy.member_ids, draft), policy=policy)
     if request.content_type != "application/x-www-form-urlencoded":
         return HttpResponse("Invalid fictional form.", status=400)
     revision_form = RevisionForm(request.POST)
@@ -351,29 +479,38 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
             and not compare_digest(posted_policy, fingerprint)):
         return HttpResponse("School policy changed. Reload the questionnaire before saving.", status=409)
     groups = _formsets(saved, contributors, request.POST, policy=policy)
+    household_formset = _household_formset(saved, policy.member_ids, draft)
+    household_fields = _household_field_names(household_formset)
     school_form = SchoolQuestionForm(questions)
     expected_school_fields = {school_form.add_prefix(name) for name in school_form.fields}
     posted_fields = set(request.POST)
-    allowed_fields = set(revision_form.fields) | {"csrfmiddlewaretoken"} | expected_school_fields | _financial_field_names(groups)
+    allowed_fields = (set(revision_form.fields) | {"csrfmiddlewaretoken"} | expected_school_fields
+                      | _financial_field_names(groups) | household_fields)
     if posted_fields - allowed_fields or any(len(request.POST.getlist(name)) != 1 for name in posted_fields):
         return HttpResponse("Invalid fictional form.", status=400)
     school_fields = posted_fields & expected_school_fields
+    posted_household_fields = posted_fields & household_fields
+    if posted_household_fields:
+        household_formset = _household_formset(saved, policy.member_ids, draft, request.POST)
+    household_valid = not posted_household_fields or household_formset.is_valid()
     if school_fields:
         school_form = SchoolQuestionForm(questions, request.POST)
     school_valid = not school_fields or (school_fields == expected_school_fields and school_form.is_valid())
     valid = [group["formset"].is_valid() for group in groups]
     # Management fields are client-controlled. A truncated formset must never
     # silently remove existing financial rows; explicit DELETE is required.
-    if not school_valid or not all(valid) or any(
+    if not household_valid or not school_valid or not all(valid) or any(
         group["formset"].initial_form_count() != group["count"]
         or group["formset"].total_form_count() < group["count"]
         for group in groups
     ):
         return _render(request, draft, groups, revision_form, revision,
-                       school_form=school_form, policy=policy,
+                       school_form=school_form, household_formset=household_formset, policy=policy,
                        error="Correct the highlighted fictional rows.", status=400)
     try:
         answers = _rows(groups)
+        if posted_household_fields and household_formset.declaration_rows is not None:
+            answers["household"] = {"members": household_formset.declaration_rows}
         if school_fields:
             answers["school_questions"] = school_form.rows()
         save_fictional_questionnaire(
@@ -390,6 +527,7 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
         if code == "school_question_binding_invalid":
             error = "School question versions do not match. Reload the questionnaire and try again."
         return _render(request, draft, groups, revision_form, revision,
-                       school_form=school_form, policy=policy, error=error, status=400)
+                       school_form=school_form, household_formset=household_formset,
+                       policy=policy, error=error, status=400)
     # Never render uncommitted form input as success. GET reloads encrypted DB state.
     return redirect("jireh_workspace_questionnaire", school_id, household_id, academic_year_id)

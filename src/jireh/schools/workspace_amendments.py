@@ -13,6 +13,9 @@ from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_POST, require_http_methods, require_safe
 
 from jireh.financial_aid.fictional_school_questions import school_questions_for_draft
+from jireh.financial_aid.household_declarations import (
+    household_declaration_rows, household_member_choices,
+)
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
 from jireh.financial_aid.submission_contract import ACCURACY_VERSION, SubmissionContractError, USE_CONSENT_VERSION
 from jireh.financial_aid.synthetic_application_review import _financial_sections, _money
@@ -23,7 +26,8 @@ from .customer_workspace import _page
 from .workspace_consent import ACCURACY_CLAUSE, USE_CLAUSE
 from .workspace_questionnaire import (
     SchoolQuestionForm, _CATALOG, _MAX_ROWS, _MEMBER_FIELD,
-    _financial_field_names, _formsets, _rows, fictional_questionnaire_policy,
+    _financial_field_names, _formsets, _household_field_names, _household_formset,
+    _rows, fictional_questionnaire_policy,
 )
 
 
@@ -74,7 +78,7 @@ def _failure(exc, *, reading=False):
 
 def _proposal_sections(answers, application):
     _, contributors = fictional_questionnaire_policy(application)
-    labels = dict(contributors)
+    labels = dict(household_member_choices(answers, contributors))
     sections = _financial_sections(answers)
     for section in sections:
         member_field = _MEMBER_FIELD.get(section["name"].lower())
@@ -234,6 +238,7 @@ def workspace_amendment_editor(request, school_id, household_id, academic_year_i
                                  ciphertext=original.questionnaire_ciphertext)
         policy = _policy_for_snapshot(frozen, application, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY,
                                       fixture_policy)
+        contributors = household_member_choices(saved, contributors)
         questions = school_questions_for_draft(application, saved.get("school_questions", []))
         catalog = json.loads(_CATALOG.read_text(encoding="utf-8"))
         if any(row.get(field) not in policy.member_ids for section, field in _MEMBER_FIELD.items()
@@ -243,28 +248,37 @@ def workspace_amendment_editor(request, school_id, household_id, academic_year_i
         return _failure(exc, reading=True)
     posted = request.POST if request.method == "POST" else None
     groups = _formsets(saved, contributors, posted, policy=policy)
+    household_formset = _household_formset(saved, policy.member_ids, application)
     form = _ProposalForm(posted, initial={"action_id": uuid4(), "base_version": effective["version"],
                                          "collection_id": collection.pk})
     school_form = SchoolQuestionForm(questions)
     if request.method == "POST":
         school_fields = {school_form.add_prefix(name) for name in school_form.fields}
-        allowed = set(form.fields) | {"csrfmiddlewaretoken"} | school_fields | _financial_field_names(groups)
+        household_fields = _household_field_names(household_formset)
+        allowed = (set(form.fields) | {"csrfmiddlewaretoken"} | school_fields
+                   | _financial_field_names(groups) | household_fields)
         if (request.content_type != "application/x-www-form-urlencoded" or set(request.POST) - allowed
                 or any(len(request.POST.getlist(name)) != 1 for name in request.POST) or not form.is_valid()):
             return HttpResponse("Invalid correction proposal.", status=400)
         if form.cleaned_data["base_version"] != effective["version"]:
             return HttpResponse("The effective version changed. Reload before saving a new proposal.", status=409)
         submitted_school_fields = set(request.POST) & school_fields
+        submitted_household_fields = set(request.POST) & household_fields
+        if submitted_household_fields:
+            household_formset = _household_formset(saved, policy.member_ids, application, request.POST)
+        household_valid = not submitted_household_fields or household_formset.is_valid()
         if submitted_school_fields:
             school_form = SchoolQuestionForm(questions, request.POST)
         school_valid = not submitted_school_fields or (submitted_school_fields == school_fields and school_form.is_valid())
         valid = [group["formset"].is_valid() for group in groups]
-        if school_valid and all(valid) and all(
+        if household_valid and school_valid and all(valid) and all(
             group["formset"].initial_form_count() == group["count"]
             and group["formset"].total_form_count() >= group["count"] for group in groups
         ):
             try:
                 answers = _rows(groups)
+                if submitted_household_fields and household_formset.declaration_rows is not None:
+                    answers["household"] = {"members": household_formset.declaration_rows}
                 answers["school_questions"] = school_form.rows() if submitted_school_fields else saved.get("school_questions", [])
                 proposal = service.save_correction_proposal(
                     **scope, action_id=form.cleaned_data["action_id"],
@@ -276,6 +290,7 @@ def workspace_amendment_editor(request, school_id, household_id, academic_year_i
             return redirect("jireh_workspace_amendment_proposal", school_id, household_id, academic_year_id, proposal.pk)
     return _render(request, "questionnaire", **_context(effective), amendment_editor=True,
                    correction_form=form, questionnaire_groups=groups, school_question_form=school_form,
+                   household_formset=household_formset,
                    max_questionnaire_rows=_MAX_ROWS, reporting_year=policy.reporting_year,
                    questionnaire_error="Correct the highlighted fictional rows." if posted is not None else "",
                    status=400 if posted is not None else 200)
@@ -318,6 +333,7 @@ def workspace_amendment_proposal(request, school_id, household_id, academic_year
     return _render(request, "amendment_proposal", **_context(effective), proposal=evidence["proposal"],
                    proposal_base_version=evidence["base_version"],
                    proposal_sections=_proposal_sections(evidence["answers"], effective["original_submission"].application),
+                   proposal_household_members=household_declaration_rows(evidence["answers"]),
                    proposal_school_questions=evidence["school_questions"], proposal_sent=sent,
                    proposal_children=evidence["children"], proposal_documents=evidence["documents"],
                    request_form=form, amendment_actions_available=can_request,
@@ -359,6 +375,7 @@ def workspace_submission_version(request, school_id, household_id, academic_year
                    original_version=version == 1,
                    review={"revision": original.questionnaire_revision, "children": evidence["children"],
                            "sections": _proposal_sections(evidence["answers"], original.application),
+                           "household_members": household_declaration_rows(evidence["answers"]),
                            "documents": evidence["documents"],
                            "school_questions": evidence["school_questions"], "fee": _money(original.settlement.amount_cents)})
 
@@ -420,6 +437,7 @@ def workspace_amendment_request(request, school_id, academic_year_id, applicatio
     return _render(request, "amendment_request", school=original.application.school,
                    year=original.application.academic_year, application_id=application_id,
                    amendment_detail=detail, request_sections=_proposal_sections(detail["evidence"]["answers"], original.application),
+                   request_household_members=household_declaration_rows(detail["evidence"]["answers"]),
                    amendment_consent_withdrawn=consent_withdrawn,
                    request_school_questions=detail["evidence"]["school_questions"], decision_form=form,
                    amendment_actions_available=can_review, submitted=True,

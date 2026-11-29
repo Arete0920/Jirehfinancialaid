@@ -304,7 +304,7 @@ questionnaire or audit record. When no policy has been published, the existing
 explicit fictional fixture remains available within its existing runtime gates.
 An invalid published policy fails closed rather than selecting fixture defaults.
 
-New referenced snapshots use the authenticated encrypted
+New referenced snapshots without household declarations use the authenticated encrypted
 `fictional-questionnaire-policy-v2` envelope. It retains the exact revision ID,
 policy digest and validation fingerprint. Resuming, clearing or editing answers
 retains that binding. Final submission preserves the encrypted snapshot, and
@@ -320,3 +320,52 @@ assessment unavailable while questionnaire and submitted history remain readable
 Commercial policy values, retention/key operations, hosted acceptance and live
 activation remain separate release requirements. The frozen development catalog
 and runtime activation controls are unchanged.
+
+## Versioned household declarations in the fictional workflow
+
+The bounded household increment records explicit declarations about the existing
+server-issued member identities. It does not create, remove, reorder or merge
+members. The original two application-scoped contributor IDs remain unchanged,
+including the IDs used by saved income, assets and liabilities. Adding or
+removing members requires a separate identity transition.
+
+Each declaration contains the existing catalog's member ID, role, relationship,
+residence flag, financial-contributor flag and optional household-student link.
+The fictional form starts unanswered. Leaving the entire new declaration section
+blank records no declarations; entering any answer requires the complete roster
+and explicit Yes/No responses. False is preserved as an answer. No role,
+relationship, residence or contributor status is inferred from a student record.
+These declarations do not grant access, attest for another adult, establish
+eligibility or combine financial records across households.
+
+Declaration-bearing draft snapshots use the encrypted
+`fictional-questionnaire-policy-v3` envelope. Its authenticated `member_ids`
+manifest freezes the complete ordered member roster independently of current
+fixture labels or live household links. The financial policy fingerprint
+algorithm is unchanged. A v1 upgrade retains its fingerprint, and a v2 upgrade
+retains both its fingerprint and published revision. An explicitly edited raw
+legacy snapshot retains unknown policy provenance as `policy_sha256: null`
+without a revision reference. Later edits cannot silently remove these bindings
+or the declared roster. Raw/v1/v2 snapshots without declarations remain readable
+in their original formats.
+
+`student_link_id` identifies a `HouseholdStudent` link, not a student UUID.
+New or changed links must belong to the exact authorized household and school.
+An unchanged saved link may remain as historical evidence when the live link
+disappears; it cannot be assigned to another member through that exception.
+Historical views display the saved link identifier without resolving another
+household's current student details.
+
+Financial-only submissions preserve saved declarations. Declaration edits use
+the existing encrypted questionnaire transaction, revision and metadata-only
+audit event, so an earlier review confirmation becomes stale. Review and
+correction screens display the saved declarations before attestation. Final
+submission retains its original ciphertext; approved corrections expose new
+effective answers while the original version remains available. An exact retry
+of an accepted correction preserves that proposal's evidence even if a live
+student link has since disappeared. A new action cannot borrow a pending
+proposal's link evidence; newly assigned links must pass current scope checks.
+
+This increment adds no database migration, dependency or runtime activation.
+Commercial household membership management, identity proofing and live intake
+remain outside this fictional workflow.

@@ -418,17 +418,23 @@ def save_correction_proposal(*, action_id, expected_base_version, collection_id,
                              ciphertext=original.questionnaire_ciphertext)
     _, binding = _decode_snapshot(frozen, app, key)
     _require_bound_policy(binding, policy)
-    payload = _encode(answers, catalog, policy, draft=app, previous=base["answers"])
-    normalized = json.loads(payload)
-    if any(not normalized.get(section) for section in _SECTIONS):
-        _error("review_required")
     prior = SyntheticAmendmentProposal.objects.filter(action_id=action_id).select_related(
         "submission__application", "collection",
     ).first()
+    previous = base["answers"]
     if prior is not None:
         if (prior.submission_id != original.pk or prior.collection_id != collection.pk
-                or prior.base_version != expected_base_version
-                or _proposal_evidence(prior, key)["answers"] != normalized):
+                or prior.base_version != expected_base_version):
+            _error("action_conflict")
+        # An exact accepted retry retains its own links if live relationships
+        # subsequently change; this evidence cannot authorize a new action.
+        previous = _proposal_evidence(prior, key)["answers"]
+    payload = _encode(answers, catalog, policy, draft=app, previous=previous)
+    normalized = json.loads(payload)
+    if any(not normalized.get(section) for section in _SECTIONS):
+        _error("review_required")
+    if prior is not None:
+        if previous != normalized:
             _error("action_conflict")
         return prior
     base = _current_base(original, expected_base_version, key)

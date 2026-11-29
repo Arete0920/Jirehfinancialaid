@@ -11,6 +11,7 @@ from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_POST, require_http_methods
 
 from jireh.financial_aid.document_lifecycle import DocumentLifecycleError
+from jireh.financial_aid.household_declarations import household_declaration_rows
 from jireh.financial_aid.models import (
     AidApplication, SYNTHETIC_HANDOFF_NOTICE_VERSION, SyntheticAidSubmission, SyntheticPrepaymentHandoff,
 )
@@ -67,6 +68,7 @@ def workspace_review(request, school_id, household_id, academic_year_id):
             effective_version=evidence["version"], submission_withdrawn=evidence["withdrawn"],
             review={"revision": snapshot.questionnaire_revision, "children": evidence["children"],
                     "sections": _proposal_sections(evidence["answers"], application), "documents": evidence["documents"],
+                    "household_members": household_declaration_rows(evidence["answers"]),
                     "school_questions": evidence["school_questions"], "fee": _money(snapshot.settlement.amount_cents)},
         )
     try:

@@ -13,6 +13,7 @@ from jireh.schools.models import HouseholdAccess
 from .document_lifecycle import read_synthetic_document
 from .fees import quote_application_submission_fee
 from .fictional_school_questions import fictional_question_label, school_questions_for_draft
+from .household_declarations import household_declaration_rows, household_member_choices
 from .models import (
     AidApplicationStudent, FinancialDocument, SyntheticApplicationReview,
     SyntheticQuestionnaireDraft, SYNTHETIC_REVIEW_VERSION,
@@ -32,6 +33,8 @@ def _money(cents):
 
 
 def _financial_sections(answers):
+    labels = dict(household_member_choices(answers, ()))
+    member_fields = {"income": "contributor_id", "assets": "owner_member_id", "liabilities": "responsible_member_id"}
     return [
         {
             "name": section.title(),
@@ -41,6 +44,7 @@ def _financial_sections(answers):
                     "amount": _money(row["amount"] if section in ("income", "expenses") else row["balance"]),
                     "period": (row["period_start"] + " to " + row["period_end"]
                                if section in ("income", "expenses") else row["as_of_date"]),
+                    "member": labels.get(row.get(member_fields.get(section)), ""),
                 }
                 for row in answers.get(section, [])
             ],
@@ -112,6 +116,7 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         "draft": draft, "snapshot": snapshot, "digest": digest,
         "revision": snapshot.revision if snapshot else 0,
         "children": children, "sections": sections, "documents": active,
+        "household_members": household_declaration_rows(answers),
         "school_questions": [
             {"label": fictional_question_label(answer.definition), "version": answer.definition.version,
              "value": ("Yes" if answer.value else "No") if type(answer.value) is bool else answer.value}
