@@ -33,7 +33,7 @@ from .submitted_aid_policy import (
 )
 from .submission_contract import SubmissionContractError
 from .synthetic_amendments import _effective as _read_effective
-from .synthetic_final_submission import _locked_case, _read_snapshot
+from .synthetic_final_submission import _locked_case, _read_snapshot, _reload_restricted, _restricted_client
 from .synthetic_questionnaire_storage import _guard
 
 
@@ -49,6 +49,7 @@ def _effective(original, key, version=None):
 
 
 def _enabled():
+    _restricted_client()
     if getattr(settings, "JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE", False) is not True:
         raise Http404()
 
@@ -110,13 +111,21 @@ def aid_authorized(user, school_id, permission):
 def _actor(user, school_id, permission=None):
     if not getattr(user, "is_authenticated", False):
         raise PermissionDenied()
+    transitions = _restricted_client()
+    if transitions is not None and permission is not None:
+        authority = {PERMISSIONS["configure"]: "CONFIGURE_POLICY", PERMISSIONS["assess"]: "ASSESS_SUBMITTED",
+                     PERMISSIONS["decide"]: "DECIDE_STUDENT"}.get(permission)
+        if authority is None or not transitions.lock_authority(
+                actor_id=user.pk, school_id=school_id, authority=authority):
+            raise PermissionDenied()
     school = School.objects.select_for_update().filter(pk=school_id, is_active=True).first()
     if school is None:
         raise Http404()
     grant = SchoolStaffAccess.objects.select_for_update(of=("self",)).filter(school=school, user_id=user.pk,
         is_active=True, role=SchoolStaffAccess.ROLE_AID_DIRECTOR).first()
     current = get_user_model().objects.select_for_update().filter(pk=user.pk, is_active=True, is_superuser=False).first()
-    if grant is None or current is None or (permission is not None and not _permission(current, permission, lock=True)):
+    if grant is None or current is None or (permission is not None
+            and not _permission(current, permission, lock=transitions is None)):
         raise PermissionDenied()
     return school, current, grant
 
@@ -563,6 +572,13 @@ def record_synthetic_aid_policy(*, user, school_id, academic_year_id, plan_id, a
     row = SyntheticAidPolicyRevision(school_id=school_id, academic_year_id=academic_year_id, plan_id=plan_id,
         revision=expected_revision + 1, version=version, created_by=current, actor_grant=grant, action_id=action_id,
         policy_payload=payload, policy_sha256=digest)
+    transitions = _restricted_client()
+    if transitions is not None:
+        row.full_clean()
+        identity = transitions.policy_publish(policy_id=row.pk, action_id=row.action_id, actor_id=row.created_by_id,
+            school_id=row.school_id, academic_year_id=row.academic_year_id, plan_id=row.plan_id,
+            expected_revision=expected_revision, version=row.version, policy_payload=row.policy_payload)
+        return _reload_restricted(row, identity)
     row.save()
     return row
 
@@ -619,6 +635,14 @@ def record_submitted_assessment(*, user, school_id, academic_year_id, applicatio
         fail("evidence_too_large")
     row.evidence_ciphertext = _encrypt(plain, key, _assessment_aad(row))
     row.evidence_sha256 = sha256(row.evidence_ciphertext).hexdigest()
+    transitions = _restricted_client()
+    if transitions is not None:
+        row.full_clean()
+        identity = transitions.assessment_append(assessment_id=row.pk, action_id=row.action_id, actor_id=row.actor_user_id,
+            submission_id=row.submission_id, expected_source_version=row.source_version, policy_id=row.policy_id,
+            fixture_id=row.fixture_id, fixture_revision=row.fixture_revision, assessed_at=row.assessed_at,
+            valid_until=row.valid_until, evidence_ciphertext=bytes(row.evidence_ciphertext), result_payload=row.result_payload)
+        return _reload_restricted(row, identity)
     row.save()
     return row
 
@@ -661,6 +685,19 @@ def record_student_bucket_decision(*, user, school_id, academic_year_id, applica
         actor_grant=grant, action_id=action_id)
     row.reason_ciphertext = _encrypt(plain_reason, key, _reason_aad(row))
     metadata = _decision_checks(row, key)
+    transitions = _restricted_client()
+    if transitions is not None:
+        row.full_clean()
+        identity = transitions.student_decide(decision_id=row.pk, action_id=row.action_id, actor_id=row.actor_user_id,
+            submission_id=row.submission_id, assessment_id=row.assessment_id, selection_id=row.selection_id,
+            bucket=row.bucket, expected_revision=expected_revision, amount_cents=row.amount_cents,
+            reason_ciphertext=bytes(row.reason_ciphertext))
+        saved = _reload_restricted(row, identity)
+        audit = SyntheticStudentAidDecisionAudit.objects.filter(decision=saved).first()
+        if (audit is None or audit.actor_user_id != saved.actor_user_id or audit.action_id != saved.action_id
+                or canonical(audit.metadata) != canonical(metadata)):
+            raise transitions.RestrictedTransitionUnavailable("Restricted decision audit readback mismatch")
+        return saved
     row._save_with_audit(metadata)
     return row
 

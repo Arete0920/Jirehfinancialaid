@@ -42,9 +42,13 @@ def disposable_identity_context():
 
 
 def director_session_available(request):
+    from .restricted_admission import restricted_profile_available, restricted_profile_requested
+
+    context = (restricted_profile_available("customer") if restricted_profile_requested()
+               else disposable_identity_context())
     rp = getattr(settings, "JIREH_DIRECTOR_WEBAUTHN_RP_ID", None)
     return (
-        disposable_identity_context()
+        context
         and getattr(settings, "JIREH_CUSTOMER_DIRECTOR_SESSION_ACCEPTANCE", False) is True
         and getattr(settings, "JIREH_DIRECTOR_WEBAUTHN_ACCEPTANCE", False) is True
         and isinstance(rp, str) and request.is_secure() and request.get_host() == rp

@@ -1,0 +1,263 @@
+"""Bounded external fictional fixtures, frozen before Django model imports."""
+from dataclasses import dataclass
+from functools import lru_cache
+from hashlib import sha256
+from hmac import compare_digest
+import json
+import os
+from pathlib import Path
+import re
+import stat
+from uuid import UUID
+
+from .config import RuntimeConfigurationError
+
+
+MANIFEST_SCHEMA = "jireh-restricted-fixtures-v1"
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+MAX_FIXTURE_BYTES = 262144
+MAX_FIXTURES = 100
+_ERROR = "JIREH_RESTRICTED_FIXTURES_FILE requires a valid private scoped fictional fixture manifest"
+
+
+def _invalid():
+    raise RuntimeConfigurationError(_ERROR)
+
+
+def _object(pairs):
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            _invalid()
+        result[name] = value
+    return result
+
+
+def _constant(value):
+    _invalid()
+
+
+def _exact(value, names):
+    if type(value) is not dict or set(value) != set(names):
+        _invalid()
+
+
+def _identifier(value):
+    if type(value) is not str:
+        _invalid()
+    identifier = UUID(value)
+    if not identifier.int or str(identifier) != value:
+        _invalid()
+    return identifier
+
+
+def _scope(value, scopes):
+    result = tuple(_identifier(value[name]) for name in ("school_id", "household_id", "academic_year_id"))
+    if result not in scopes:
+        _invalid()
+    return result
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def _saved_need(value, scopes):
+    if value is None:
+        return None
+    _exact(value, ("school_id", "academic_year_id", "household_id", "grades", "enrollment_plan_id"))
+    school, household, year = _scope(value, scopes)
+    grades = value["grades"]
+    if type(grades) is not list or not 1 <= len(grades) <= 2:
+        _invalid()
+    parsed = []
+    for row in grades:
+        if (type(row) is not list or len(row) != 2 or type(row[1]) is not str or not row[1].strip()):
+            _invalid()
+        parsed.append((_identifier(row[0]), row[1]))
+    if len({row[0] for row in parsed}) != len(parsed):
+        _invalid()
+    plan = None if value["enrollment_plan_id"] is None else _identifier(value["enrollment_plan_id"])
+    return school, year, household, tuple(parsed), plan
+
+
+def _manifest(raw, scopes):
+    try:
+        if type(raw) is not bytes or not 0 < len(raw) <= MAX_MANIFEST_BYTES:
+            _invalid()
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=_object, parse_constant=_constant)
+        _exact(value, ("schema", "submitted_aid", "saved_need", "legacy_income_review"))
+        if (value["schema"] != MANIFEST_SCHEMA or type(value["submitted_aid"]) is not list
+                or len(value["submitted_aid"]) > MAX_FIXTURES
+                or type(value["legacy_income_review"]) is not bool):
+            _invalid()
+        saved = _saved_need(value["saved_need"], scopes)
+        if value["legacy_income_review"] and saved is None:
+            _invalid()
+        identifiers = set()
+        for row in value["submitted_aid"]:
+            _exact(row, ("fixture", "sha256"))
+            fixture = row["fixture"]
+            if type(fixture) is not dict:
+                _invalid()
+            _scope(fixture, scopes)
+            identifier = _identifier(fixture["fixture_id"])
+            if identifier in identifiers:
+                _invalid()
+            identifiers.add(identifier)
+            encoded = _canonical(fixture)
+            if (len(encoded) > MAX_FIXTURE_BYTES or type(row["sha256"]) is not str
+                    or re.fullmatch(r"[0-9a-f]{64}", row["sha256"]) is None
+                    or not compare_digest(sha256(encoded).hexdigest(), row["sha256"])):
+                _invalid()
+        return value, saved
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError, UnicodeError):
+        raise RuntimeConfigurationError(_ERROR) from None
+
+
+def read_fixture_manifest(path: Path, *, scopes):
+    """Read once; later file replacement cannot change a running process."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "rb") as stream:
+            metadata = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.geteuid()
+                    or stat.S_IMODE(metadata.st_mode) not in (0o400, 0o600)
+                    or not 0 < metadata.st_size <= MAX_MANIFEST_BYTES):
+                _invalid()
+            raw = stream.read(MAX_MANIFEST_BYTES + 1)
+        _manifest(raw, scopes)
+        return raw
+    except OSError:
+        raise RuntimeConfigurationError(_ERROR) from None
+
+
+def _validate_fixture(fixture):
+    """Validate structure only; saved policy, evidence and authority stay service-owned."""
+    from jireh.financial_aid.submitted_aid_policy import BUCKETS, digest_value, instant, integer, uuid_string, version
+
+    for name in ("fixture_revision", "source_version", "context_source_revision", "context_verified_by_user_id", "adults"):
+        integer(getattr(fixture, name), 1)
+    integer(fixture.children)
+    if (not fixture.authorized_member_ids
+            or len(set(fixture.authorized_member_ids)) != len(fixture.authorized_member_ids)):
+        _invalid()
+    for member in fixture.authorized_member_ids:
+        uuid_string(member)
+    if instant(fixture.context_observed_at) > instant(fixture.context_verified_at):
+        _invalid()
+    if (not 1 <= len(fixture.students) <= 2 or len(fixture.students) > fixture.children
+            or len({row.selection_id for row in fixture.students}) != len(fixture.students)):
+        _invalid()
+    for student in fixture.students:
+        if type(student.grade_band_code) is not str or not student.grade_band_code.strip():
+            _invalid()
+        integer(student.allocated_sibling_discount_cents)
+        integer(student.allocated_need_cents)
+        if len(student.buckets) != len(BUCKETS) or {row.bucket for row in student.buckets} != set(BUCKETS):
+            _invalid()
+        for row in student.buckets:
+            version(row.criterion_version)
+            if row.state not in ("ready", "missing", "unverified", "ineligible") or len(set(row.document_ids)) != len(row.document_ids):
+                _invalid()
+            if row.state == "missing":
+                if row.document_ids or any(getattr(row, name) is not None for name in (
+                        "source_id", "source_revision", "source_sha256", "bound_submission_version", "observed_at",
+                        "verified_at", "verified_by_user_id", "basis_cents")):
+                    _invalid()
+                continue
+            if row.source_id is None:
+                _invalid()
+            integer(row.source_revision, 1)
+            digest_value(row.source_sha256)
+            integer(row.bound_submission_version, 1, fixture.source_version)
+            observed = instant(row.observed_at)
+            if row.state == "unverified":
+                if any(item is not None for item in (row.verified_at, row.verified_by_user_id, row.basis_cents)):
+                    _invalid()
+            else:
+                if observed > instant(row.verified_at):
+                    _invalid()
+                integer(row.verified_by_user_id, 1)
+                if row.state == "ineligible" or row.bucket == "need":
+                    if row.basis_cents is not None:
+                        _invalid()
+                else:
+                    integer(row.basis_cents)
+    geography = fixture.geography
+    if (type(geography.county_fips) is not str or re.fullmatch(r"[0-9]{5}", geography.county_fips) is None
+            or type(geography.address_verified) is not bool):
+        _invalid()
+    if geography.hud_geography_code is not None and (type(geography.hud_geography_code) is not str
+            or re.fullmatch(r"[0-9]{10}", geography.hud_geography_code) is None
+            or not geography.hud_geography_code.startswith(geography.county_fips)):
+        _invalid()
+    integer(fixture.crosswalk.hud_fiscal_year, 1, 9999)
+    if not fixture.crosswalk.rows or len({row.geography_code for row in fixture.crosswalk.rows}) != len(fixture.crosswalk.rows):
+        _invalid()
+    for row in fixture.crosswalk.rows:
+        if type(row.geography_code) is not str or re.fullmatch(r"[0-9]{10}", row.geography_code) is None:
+            _invalid()
+        version(row.area_code)
+    table = fixture.allowance_table
+    version(table.dataset_version)
+    integer(table.dataset_year, 1, 9999)
+    if not table.allowances or len({(row.region_code, row.adults, row.children) for row in table.allowances}) != len(table.allowances):
+        _invalid()
+    for row in table.allowances:
+        version(row.region_code)
+        integer(row.adults, 1)
+        integer(row.children)
+        integer(row.annual_cents)
+
+
+@dataclass(frozen=True, slots=True)
+class _LoadedFixtures:
+    submitted_aid: tuple
+    saved_need: object
+    legacy_income_review: bool
+
+
+@lru_cache(maxsize=4)
+def _typed_manifest(raw, scopes):
+    # This function is called only after Django has imported every model.
+    from jireh.financial_aid.submitted_aid_policy import fixture_digest, fixture_from_json
+    from jireh.schools.saved_need_workspace import SavedNeedFixture
+
+    value, saved = _manifest(raw, scopes)
+    try:
+        fixtures = []
+        for row in value["submitted_aid"]:
+            fixture = fixture_from_json(row["fixture"])
+            _validate_fixture(fixture)
+            if not compare_digest(fixture_digest(fixture), row["sha256"]):
+                _invalid()
+            fixtures.append(fixture)
+        return _LoadedFixtures(tuple(fixtures), None if saved is None else SavedNeedFixture(*saved), value["legacy_income_review"])
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError, UnicodeError):
+        raise RuntimeConfigurationError(_ERROR) from None
+
+
+def fixture_settings(config):
+    from django.apps import apps
+
+    if not apps.models_ready:
+        raise RuntimeConfigurationError("Restricted typed fixtures require loaded Django models")
+    loaded = _typed_manifest(config.fixture_manifest, config.fixture_scopes)
+    # Always return a fresh registry: mutating live settings cannot alter the
+    # immutable expected profile retained by the configuration guard.
+    return {
+        "JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES": {fixture.fixture_id: fixture for fixture in loaded.submitted_aid},
+        "JIREH_SAVED_NEED_FIXTURE": loaded.saved_need,
+        "JIREH_RESTRICTED_LEGACY_INCOME_REVIEW": loaded.legacy_income_review,
+    }
+
+
+def install_restricted_fixtures():
+    from django.conf import settings
+    from .restricted_config import RestrictedRuntimeConfig
+
+    config = getattr(settings, "JIREH_RESTRICTED_CONFIG", None)
+    if type(config) is RestrictedRuntimeConfig and config.surface == "customer":
+        for name, value in fixture_settings(config).items():
+            setattr(settings, name, value)

@@ -1,0 +1,108 @@
+{
+  "guards": [
+    {
+      "name": "jireh_operator_webauthn_challenge_protect",
+      "body": "\nBEGIN\n    IF TG_OP = 'DELETE' THEN\n        RAISE EXCEPTION USING ERRCODE = '23514',\n            MESSAGE = 'Operator WebAuthn challenge history cannot be deleted';\n    END IF;\n    IF TG_OP = 'UPDATE' THEN\n        IF ROW(NEW.operator_id, NEW.rp_id, NEW.origin,\n               NEW.credential_id_digest, NEW.challenge,\n               NEW.expires_at, NEW.created_at)\n          IS DISTINCT FROM\n           ROW(OLD.operator_id, OLD.rp_id, OLD.origin,\n               OLD.credential_id_digest, OLD.challenge,\n               OLD.expires_at, OLD.created_at)\n           OR OLD.closed_at IS NOT NULL THEN\n            RAISE EXCEPTION USING ERRCODE = '23514',\n                MESSAGE = 'Operator WebAuthn challenge identity is immutable';\n        END IF;\n        IF NEW.closed_at IS NULL\n           OR (NEW.verified_at IS NOT NULL\n               AND NEW.verified_at IS DISTINCT FROM NEW.closed_at)\n           OR (NEW.verified_at IS NOT NULL\n               AND NEW.verified_at > NEW.expires_at) THEN\n            RAISE EXCEPTION USING ERRCODE = '23514',\n                MESSAGE = 'Invalid operator WebAuthn challenge transition';\n        END IF;\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "source_file": "src/jireh/schools/migrations/0015_operator_webauthn_challenge.py",
+      "source_file_sha256": "db45a504adb22ef7112c0ab4098217e03c9d23b514b8b46959c24d67185b240d",
+      "owner_role": "migration",
+      "search_path": null,
+      "public_execute": true,
+      "trigger": {
+        "table": "schools_operatorwebauthnchallenge",
+        "name": "jireh_operator_webauthn_challenge_protect_trigger",
+        "routine_signature": "public.jireh_operator_webauthn_challenge_protect()",
+        "trigger_type": 27,
+        "deferred": false,
+        "update_columns": []
+      }
+    },
+    {
+      "name": "jireh_operator_webauthn_credential_protect",
+      "body": "\nBEGIN\n    IF TG_OP = 'DELETE' THEN\n        RAISE EXCEPTION USING ERRCODE = '23514',\n            MESSAGE = 'Operator credential history cannot be deleted';\n    END IF;\n    IF TG_OP = 'UPDATE' THEN\n        IF ROW(NEW.operator_id, NEW.credential_id_digest, NEW.credential_data,\n               NEW.rp_id, NEW.origin, NEW.created_at)\n           IS DISTINCT FROM\n           ROW(OLD.operator_id, OLD.credential_id_digest, OLD.credential_data,\n               OLD.rp_id, OLD.origin, OLD.created_at) THEN\n            RAISE EXCEPTION USING ERRCODE = '23514',\n                MESSAGE = 'Operator WebAuthn credential identity is immutable';\n        END IF;\n        IF (OLD.enrollment_verified_at IS NOT NULL AND\n            NEW.enrollment_verified_at IS DISTINCT FROM OLD.enrollment_verified_at)\n           OR (OLD.revoked_at IS NOT NULL AND\n               NEW.revoked_at IS DISTINCT FROM OLD.revoked_at)\n           OR NEW.sign_count < OLD.sign_count THEN\n            RAISE EXCEPTION USING ERRCODE = '23514',\n                MESSAGE = 'Operator credential verification or counter cannot regress';\n        END IF;\n    END IF;\n    IF NEW.sign_count > 4294967295\n        OR (NEW.revoked_at IS NOT NULL AND\n            NEW.enrollment_verified_at IS NOT NULL AND\n            NEW.revoked_at < NEW.enrollment_verified_at) THEN\n        RAISE EXCEPTION USING ERRCODE = '23514',\n            MESSAGE = 'Invalid operator WebAuthn credential state';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "source_file": "src/jireh/schools/migrations/0016_operator_webauthn_credential.py",
+      "source_file_sha256": "c032ffbfe3376e5057f930da00e0dcc39b99af3ed8728da4a1fe33b53d7b26d3",
+      "owner_role": "migration",
+      "search_path": null,
+      "public_execute": true,
+      "trigger": {
+        "table": "schools_operatorwebauthncredential",
+        "name": "jireh_operator_webauthn_credential_protect_trigger",
+        "routine_signature": "public.jireh_operator_webauthn_credential_protect()",
+        "trigger_type": 31,
+        "deferred": false,
+        "update_columns": []
+      }
+    },
+    {
+      "name": "jireh_web_authn_activation_evidence_protect",
+      "body": "\nBEGIN\n    IF TG_OP = 'INSERT' THEN\n        IF NEW.enrollment_verified_at IS NOT NULL THEN\n            RAISE EXCEPTION USING ERRCODE = '23514',\n                MESSAGE = 'Operator credential must be registered pending';\n        END IF;\n        RETURN NEW;\n    END IF;\n\n    IF OLD.enrollment_verified_at IS NULL\n       AND NEW.enrollment_verified_at IS NOT NULL THEN\n        IF NOT EXISTS (\n            SELECT 1 FROM schools_operatorwebauthnenrollmentapproval AS a\n            WHERE a.credential_id = NEW.id\n              AND a.operator_id = NEW.operator_id\n              AND a.approved_at = NEW.enrollment_verified_at\n              AND a.approver_id <> NEW.operator_id\n              AND a.approver_role IN ('OWNER', 'INTEGRATION_MANAGER')\n        ) THEN\n            RAISE EXCEPTION USING ERRCODE = '23514',\n                MESSAGE = 'Operator activation requires independent approval evidence';\n        END IF;\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "source_file": "src/jireh/schools/migrations/0020_operator_credential_activation_guard.py",
+      "source_file_sha256": "2285ba12fedcd307dc54f7bb3601faade850c5a1e54871629dbde02a0dc9a8dc",
+      "owner_role": "migration",
+      "search_path": null,
+      "public_execute": true,
+      "trigger": {
+        "table": "schools_operatorwebauthncredential",
+        "name": "jireh_operator_activation_evidence_protect_trigger",
+        "routine_signature": "public.jireh_web_authn_activation_evidence_protect()",
+        "trigger_type": 23,
+        "deferred": false,
+        "update_columns": [
+          "enrollment_verified_at"
+        ]
+      }
+    },
+    {
+      "name": "jireh_operator_action_intent_protect",
+      "body": "\nBEGIN\n    IF TG_OP = 'DELETE' THEN\n        RAISE EXCEPTION USING ERRCODE = '23514',\n            MESSAGE = 'Operator action evidence cannot be deleted';\n    END IF;\n    IF TG_OP = 'INSERT' THEN\n        IF NOT EXISTS (\n            SELECT 1 FROM schools_operatorwebauthnchallenge AS c\n            WHERE c.id = NEW.challenge_id AND c.operator_id = NEW.operator_id\n              AND c.expires_at = NEW.expires_at\n              AND c.closed_at IS NULL AND c.verified_at IS NULL\n        ) THEN\n            RAISE EXCEPTION USING ERRCODE = '23514',\n                MESSAGE = 'Unbound or completed WebAuthn challenge';\n        END IF;\n    END IF;\n    IF TG_OP = 'UPDATE' THEN\n        IF ROW(NEW.operator_id, NEW.challenge_id, NEW.action,\n               NEW.payload_digest, NEW.expires_at, NEW.created_at)\n           IS DISTINCT FROM\n           ROW(OLD.operator_id, OLD.challenge_id, OLD.action,\n               OLD.payload_digest, OLD.expires_at, OLD.created_at)\n           OR OLD.consumed_at IS NOT NULL OR NEW.consumed_at IS NULL\n           OR NEW.consumed_at > NEW.expires_at\n           OR NOT EXISTS (\n                SELECT 1 FROM schools_operatorwebauthnchallenge AS c\n                WHERE c.id = NEW.challenge_id\n                  AND c.operator_id = NEW.operator_id\n                  AND c.verified_at IS NOT NULL\n                  AND c.verified_at <= NEW.consumed_at\n                  AND c.verified_at <= c.expires_at\n           ) THEN\n            RAISE EXCEPTION USING ERRCODE = '23514',\n                MESSAGE = 'Invalid operator action evidence transition';\n        END IF;\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "source_file": "src/jireh/schools/migrations/0021_operator_action_mfa_intent.py",
+      "source_file_sha256": "ae15090c37c935171aa653d7d96b5dec75ede0091f3403d1744a165cbb25cf0f",
+      "owner_role": "migration",
+      "search_path": null,
+      "public_execute": true,
+      "trigger": {
+        "table": "schools_operatorwebauthnactionintent",
+        "name": "jireh_operator_action_intent_protect_trigger",
+        "routine_signature": "public.jireh_operator_action_intent_protect()",
+        "trigger_type": 31,
+        "deferred": false,
+        "update_columns": []
+      }
+    },
+    {
+      "name": "jireh_school_preparation_immutable",
+      "body": "\n            BEGIN\n                RAISE EXCEPTION USING ERRCODE = '23514',\n                    MESSAGE = 'School preparation evidence is immutable';\n            END;\n            ",
+      "source_file": "src/jireh/schools/migrations/0024_school_preparation_event.py",
+      "source_file_sha256": "d5ddace299084e8f44a1a5a8c8b922c68cce7be780691216616415473e35906a",
+      "owner_role": "migration",
+      "search_path": null,
+      "public_execute": true,
+      "trigger": {
+        "table": "schools_schoolpreparationevent",
+        "name": "jireh_school_preparation_protect",
+        "routine_signature": "public.jireh_school_preparation_immutable()",
+        "trigger_type": 27,
+        "deferred": false,
+        "update_columns": []
+      }
+    },
+    {
+      "name": "jireh_synth_provisioning_protect",
+      "body": "\n            BEGIN\n                IF TG_OP <> 'INSERT' THEN\n                    RAISE EXCEPTION USING ERRCODE = '23514',\n                        MESSAGE = 'Synthetic provisioning evidence is immutable';\n                END IF;\n                IF NOT EXISTS (\n                    SELECT 1 FROM schools_schoolsetupintent i\n                    JOIN schools_schoolpreparationevent e ON e.id = NEW.preparation_id\n                    JOIN schools_school s ON s.id = NEW.school_id\n                    JOIN schools_operatorwebauthnactionintent p\n                        ON p.id = NEW.proposal_proof_id\n                    JOIN schools_operatorwebauthnactionintent a\n                        ON a.id = NEW.approval_proof_id\n                    WHERE i.id = NEW.setup_id AND e.intent_id = i.id\n                        AND e.actor_id = i.proposed_by_id AND e.action = 'PREPARED'\n                        AND NOT EXISTS (\n                            SELECT 1 FROM schools_schoolpreparationevent later\n                            WHERE later.intent_id = i.id AND later.sequence > e.sequence\n                        )\n                        AND NOT s.is_active AND s.code LIKE 'synthetic-%'\n                        AND p.operator_id = i.proposed_by_id\n                        AND a.operator_id <> p.operator_id\n                        AND p.action = 'SCHOOL_SETUP_PROPOSE'\n                        AND a.action = 'SCHOOL_SETUP_APPROVE'\n                        AND p.consumed_at IS NOT NULL AND a.consumed_at IS NOT NULL\n                ) THEN\n                    RAISE EXCEPTION USING ERRCODE = '23514',\n                        MESSAGE = 'Invalid synthetic provisioning evidence';\n                END IF;\n                RETURN NEW;\n            END;\n            ",
+      "source_file": "src/jireh/schools/migrations/0026_synthetic_provisioning_receipt.py",
+      "source_file_sha256": "b6d512a86b00a290408c0616efcc3e1e1281c62347221f531e3ca0a5863465aa",
+      "owner_role": "migration",
+      "search_path": null,
+      "public_execute": true,
+      "trigger": {
+        "table": "schools_syntheticschoolprovisioningreceipt",
+        "name": "jireh_synth_provisioning_guard",
+        "routine_signature": "public.jireh_synth_provisioning_protect()",
+        "trigger_type": 31,
+        "deferred": false,
+        "update_columns": []
+      }
+    }
+  ]
+}

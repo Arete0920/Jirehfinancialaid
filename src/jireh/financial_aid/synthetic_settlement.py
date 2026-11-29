@@ -1,4 +1,4 @@
-"""Durable provider-independent settlement evidence for disposable acceptance.
+"""Durable provider-independent settlement evidence for fictional acceptance.
 
 No provider calls, client-supplied settlement assertions, legal submission or
 live payment authorization. Late and incorrect events are retained, not fixed
@@ -14,6 +14,7 @@ from django.db import IntegrityError, transaction
 from django.http import Http404
 
 from jireh.runtime.customer_financial_policy import financial_scope_allowed
+from jireh.runtime.fixture_worker_policy import payment_event_scope_allowed
 from jireh.schools.models import School
 from jireh.schools.workspace_contributor_exception import contributor_review_pending
 
@@ -50,7 +51,8 @@ def record_fictional_payment_event(*, attempt_id, event_key, kind, amount_cents,
     if attempt is None or attempt.consent_receipt_id is None:
         raise Http404()
     app = attempt.application
-    _require_fixture(app.school_id, app.household_id, app.academic_year_id)
+    if not payment_event_scope_allowed(app.school_id, app.household_id, app.academic_year_id):
+        raise Http404()
     # Record late evidence even after grant revocation or attempt invalidation.
     # The school/draft locks also serialize with new attempt creation.
     School.objects.select_for_update().get(pk=app.school_id)

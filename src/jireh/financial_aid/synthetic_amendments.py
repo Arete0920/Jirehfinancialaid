@@ -28,7 +28,8 @@ from .submission_contract import (
     ACCURACY_SHA256, ACCURACY_VERSION, USE_CONSENT_SHA256, USE_CONSENT_VERSION, SubmissionContractError,
 )
 from .synthetic_final_submission import (
-    _locked_case, _read_snapshot, read_director_final_submission, snapshot_evidence,
+    _locked_case, _read_snapshot, _reload_restricted, _restricted_client,
+    read_director_final_submission, snapshot_evidence,
 )
 from .synthetic_questionnaire_storage import _encode, _guard
 
@@ -58,6 +59,7 @@ def _version(value):
 
 
 def _enabled():
+    _restricted_client()
     if getattr(settings, "JIREH_SYNTHETIC_AMENDMENT_ACCEPTANCE", False) is not True:
         raise Http404()
 
@@ -70,7 +72,38 @@ def _family(scope):
 def _save(row):
     try:
         with transaction.atomic():
-            row.save()
+            transitions = _restricted_client()
+            if transitions is None:
+                row.save()
+            else:
+                row.full_clean()
+                if isinstance(row, SyntheticAmendmentProposal):
+                    identity = transitions.amend_propose(proposal_id=row.pk, action_id=row.action_id,
+                        submission_id=row.submission_id, actor_id=row.collection.actor_user_id,
+                        collection_id=row.collection_id, expected_base_version=row.base_version,
+                        expected_base_decision_id=row.base_decision_id, review_digest=row.review_digest,
+                        answers_ciphertext=bytes(row.answers_ciphertext), evidence_ciphertext=bytes(row.evidence_ciphertext))
+                elif isinstance(row, SyntheticAmendmentDecision):
+                    identity = transitions.amend_decide(decision_id=row.pk, action_id=row.action_id,
+                        request_id=row.request_id, reviewer_id=row.reviewer_user_id,
+                        reviewer_grant_id=row.reviewer_grant_id, expected_base_version=row.request.base_version,
+                        outcome=row.outcome, reason_ciphertext=bytes(row.reason_ciphertext))
+                elif isinstance(row, SyntheticAmendmentReceipt):
+                    values = dict(receipt_id=row.pk, action_id=row.action_id, submission_id=row.submission_id,
+                        actor_id=row.actor_user_id, grant_id=row.grant_id, expected_grant_epoch=row.grant_epoch)
+                    if row.purpose == SyntheticAmendmentReceipt.PURPOSE_COLLECTION:
+                        identity = transitions.amend_collect(**values)
+                    elif row.purpose == SyntheticAmendmentReceipt.CORRECTION_REQUEST:
+                        identity = transitions.amend_correct(**values, proposal_id=row.proposal_id,
+                            expected_review_digest=row.review_digest, reason_ciphertext=bytes(row.reason_ciphertext))
+                    elif row.purpose == SyntheticAmendmentReceipt.WITHDRAWAL_REQUEST:
+                        identity = transitions.amend_request_withdraw(**values, expected_base_version=row.base_version,
+                            reason_ciphertext=bytes(row.reason_ciphertext))
+                    else:
+                        raise transitions.RestrictedTransitionUnavailable("Restricted amendment operation unavailable")
+                else:
+                    raise transitions.RestrictedTransitionUnavailable("Restricted amendment operation unavailable")
+                row = _reload_restricted(row, identity)
     except (IntegrityError, ValidationError):
         if type(row).objects.filter(action_id=row.action_id).exists():
             _error("action_conflict")
@@ -120,6 +153,10 @@ def amendment_review_authorized(user, school_id=None):
 def _review_authority(reviewer, school_id):
     if not getattr(reviewer, "is_authenticated", False):
         raise PermissionDenied()
+    transitions = _restricted_client()
+    if transitions is not None and not transitions.lock_authority(
+            actor_id=reviewer.pk, school_id=school_id, authority="AMENDMENT_REVIEW"):
+        raise PermissionDenied()
     school = School.objects.select_for_update().filter(pk=school_id, is_active=True).first()
     if school is None:
         raise Http404()
@@ -129,7 +166,7 @@ def _review_authority(reviewer, school_id):
     user = get_user_model().objects.select_for_update().filter(
         pk=reviewer.pk, is_active=True, is_superuser=False,
     ).first()
-    if grant is None or user is None or not _permission(user, lock=True):
+    if grant is None or user is None or not _permission(user, lock=transitions is None):
         raise PermissionDenied()
     return user, grant
 
@@ -620,6 +657,11 @@ def withdraw_amendment_receipt(*, receipt_id, **scope):
     if SyntheticAmendmentDecision.objects.filter(request=row).exists():
         _error("request_conflict")
     if row.withdrawn_at is None:
+        transitions = _restricted_client()
+        if transitions is not None:
+            identity = transitions.amend_revoke(receipt_id=row.pk, actor_id=grant.user_id,
+                expected_grant_epoch=grant.updated_at)
+            return _reload_restricted(row, identity, withdrawal=True)
         now = timezone.now()
         SyntheticAmendmentReceipt.objects.filter(pk=row.pk, withdrawn_at__isnull=True).update(
             withdrawn_at=now, updated_at=now,

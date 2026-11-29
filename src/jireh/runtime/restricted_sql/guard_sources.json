@@ -1,0 +1,1074 @@
+{
+  "source_head": "dcd0c3b6f3180d4a327a46d6f4c9966186a431f2",
+  "source_files": {
+    "src/jireh/financial_aid/migrations/0011_fictional_need_decision.py": "e244aa6934e769d4fc911ca813ad5d4ffae2367e5c3ba320bdd5c83ac4ebf3cf",
+    "src/jireh/financial_aid/migrations/0012_fictional_income_evidence_review.py": "17e6311be6821b4faba90da5f7234622dabd220305c14a15230463cef3093a95",
+    "src/jireh/financial_aid/migrations/0014_need_decision_handoff_evidence.py": "d5468eca89ca60dc1b4fe59b5a9889602100c8f9b0492517023766cc8968792b",
+    "src/jireh/financial_aid/migrations/0020_synthetic_payment_events.py": "506a5bb1e0e90b765510dc55af59af5e3ff18c0bf1093bc73e057134ccd063ae",
+    "src/jireh/financial_aid/migrations/0021_synthetic_final_submission.py": "33fcba46656f7edb667db511e6b54d852d81052d2a2135339fa9152c4a69c0d9",
+    "src/jireh/financial_aid/migrations/0022_synthetic_amendments.py": "bd76789985584101d05f91b87456fc202a0ef61df6efbdcda36055899dfb8f9b",
+    "src/jireh/financial_aid/migrations/0023_synthetic_submitted_aid.py": "4fae4e91863a806895d6fe67a9406193016de5333a603342ce24fc5f2e18f533",
+    "src/jireh/schools/migrations/0004_pg_grant_guards.py": "d1ad96517fd995d4d65600dbba5720b4ebe882f675807b454224e85a46ac3a75",
+    "src/jireh/schools/migrations/0005_grant_transition_events.py": "27987e35a4af8bab49ddb849cf0b125df26b38791f84335fb5b1f57fb4c6808f",
+    "src/jireh/schools/migrations/0023_school_setup_intent.py": "93bfbb6a206b9b64cfc2a1013ad6fe353ace624c5857bc15ad5b408c8d70899f",
+    "src/jireh/schools/migrations/0028_fictional_contributor_decision.py": "e49cc58b438b36d499016d8666bf1393734be7cadc2fabcf29cc8027bac0c087",
+    "src/jireh/financial_aid/migrations/0004_pg_tenant_triggers.py": "e1167e35cd4eebdd144c475777daaee07a6d5a12484a42d1d9ed74cc6817ac6d",
+    "src/jireh/financial_aid/migrations/0019_child_selection_history.py": "f5980dbe4024a93f8ac3c9ddd8ec05e94e17ee02d8faeb3d1a2ce38a3e1d2235",
+    "src/jireh/financial_aid/migrations/0005_syntheticaidsubmission.py": "44289778860b3fb7d1f7986c156cbb54b0e4e00d6362de88332389fe5a02a013",
+    "src/jireh/financial_aid/migrations/0007_financialdocument_lifecycle.py": "a8d08730f253b244bd71dc3c8025ad720803ac122d67b9008e79022c13ae9e8f",
+    "src/jireh/financial_aid/migrations/0017_synthetic_consent_receipts.py": "282a89068c7634d1b826a156ff92fa6af4a93774858e96b9f83332064de53a4a",
+    "src/jireh/financial_aid/migrations/0018_bind_pending_payment_consent.py": "40d386f0f539b07cfa83f282831338f6c9a3a62f81fcab2f4204da660dc7530a",
+    "src/jireh/financial_aid/migrations/0016_synthetic_pending_payment.py": "a8702fe5cdc3ad9c8166598e6065b6adc67b6eeba91e67a721de89441092777a",
+    "src/jireh/financial_aid/migrations/0008_synthetic_questionnaire.py": "8fc2f668f003066e03f55497135a7b6e67ff3a4ae8d3c3bad1b1b7219f64b918"
+  },
+  "guards": [
+    {
+      "name": "jireh_need_decision_protect",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nDECLARE\n    target_school uuid;\n    target_year uuid;\n    budget numeric;\n    other_amount numeric;\n    last_revision integer;\nBEGIN\n    IF TG_OP <> 'INSERT' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Fictional need decisions are immutable';\n    END IF;\n    SELECT school_id, academic_year_id INTO target_school, target_year\n        FROM public.financial_aid_aidapplication WHERE id=NEW.application_id;\n    -- Same school-first locking order as authorized rehearsal services.\n    PERFORM 1 FROM public.schools_school WHERE id=target_school FOR UPDATE;\n    PERFORM 1 FROM public.schools_schoolstaffaccess WHERE school_id=target_school AND user_id=NEW.actor_user_id FOR UPDATE;\n    PERFORM 1 FROM public.auth_user WHERE id=NEW.actor_user_id FOR UPDATE;\n    PERFORM 1 FROM public.auth_user_user_permissions up\n        JOIN public.auth_permission p ON p.id=up.permission_id\n        JOIN public.django_content_type t ON t.id=p.content_type_id\n        WHERE up.user_id=NEW.actor_user_id AND t.app_label='financial_aid'\n          AND t.model='fictionalneeddecision' AND p.codename='add_fictionalneeddecision'\n        FOR UPDATE OF up;\n    PERFORM 1 FROM public.schools_academicyear WHERE id=target_year FOR UPDATE;\n    PERFORM 1 FROM public.financial_aid_aidapplication WHERE id=NEW.application_id FOR UPDATE;\n    IF NOT EXISTS (\n        SELECT 1 FROM public.financial_aid_aidapplication a\n        JOIN public.schools_school s ON s.id=a.school_id\n        JOIN public.schools_academicyear y ON y.id=a.academic_year_id AND y.school_id=s.id\n        JOIN public.schools_household h ON h.id=a.household_id AND h.school_id=s.id\n        JOIN public.financial_aid_syntheticquestionnairedraft q ON q.application_id=a.id\n        JOIN LATERAL (\n            SELECT r.actor_user_id\n            FROM public.financial_aid_syntheticaidsubmission r\n            WHERE r.id=NEW.receipt_id AND r.application_id=a.id\n              AND r.accuracy_attested AND r.consent_version='synthetic-demo-v1'\n            UNION ALL\n            SELECT v.actor_user_id\n            FROM public.financial_aid_syntheticprepaymenthandoff e\n            JOIN public.financial_aid_syntheticapplicationreview v ON v.id=e.confirmation_id\n            WHERE e.id=NEW.handoff_id AND v.questionnaire_id=q.id\n              AND v.questionnaire_revision=NEW.questionnaire_revision\n        ) evidence ON TRUE\n        JOIN public.financial_aid_fictionalschoolplanrevision p ON p.school_id=s.id AND p.academic_year_id=y.id\n        JOIN public.schools_schoolstaffaccess g ON g.school_id=s.id AND g.user_id=NEW.actor_user_id\n        JOIN public.auth_user u ON u.id=g.user_id\n        JOIN public.auth_user_user_permissions up ON up.user_id=u.id\n        JOIN public.auth_permission ap ON ap.id=up.permission_id\n        JOIN public.django_content_type ct ON ct.id=ap.content_type_id\n        JOIN public.schools_householdaccess hg ON hg.household_id=h.id AND hg.user_id=evidence.actor_user_id\n        JOIN public.auth_user hu ON hu.id=hg.user_id\n        WHERE a.id=NEW.application_id AND a.status='DRAFT'\n          AND s.code='local-jireh-school-a' AND s.is_active AND h.is_active\n          AND q.id=NEW.questionnaire_id AND q.revision=NEW.questionnaire_revision\n          AND hg.is_active AND hu.is_active\n          AND p.id=NEW.plan_id AND p.revision=(SELECT MAX(x.revision)\n            FROM public.financial_aid_fictionalschoolplanrevision x WHERE x.academic_year_id=y.id)\n          AND u.is_active AND g.is_active AND g.role='AID_DIRECTOR'\n          AND ct.app_label='financial_aid' AND ct.model='fictionalneeddecision'\n          AND ap.codename='add_fictionalneeddecision'\n          AND NOT EXISTS (SELECT 1 FROM public.schools_fictionalcontributorexception m\n            WHERE m.application_id=a.id AND NOT EXISTS\n              (SELECT 1 FROM public.schools_fictionalcontributordecision d WHERE d.marker_id=m.id))\n    ) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid fictional need decision scope';\n    END IF;\n    SELECT COALESCE(MAX(revision),0) INTO last_revision\n        FROM public.financial_aid_fictionalneeddecision WHERE application_id=NEW.application_id;\n    IF NEW.revision <> last_revision+1 THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid fictional decision revision';\n    END IF;\n    SELECT (plan_payload->>'annual_aid_budget_cents')::numeric INTO budget\n        FROM public.financial_aid_fictionalschoolplanrevision WHERE id=NEW.plan_id;\n    SELECT COALESCE(SUM(v.amount_cents),0) INTO other_amount FROM (\n        SELECT DISTINCT ON (d.application_id) d.amount_cents\n        FROM public.financial_aid_fictionalneeddecision d JOIN public.financial_aid_aidapplication a ON a.id=d.application_id\n        WHERE a.school_id=target_school AND a.academic_year_id=target_year AND a.id<>NEW.application_id\n        ORDER BY d.application_id,d.revision DESC\n    ) v;\n    IF budget IS NULL OR NEW.amount_cents+other_amount>budget\n        OR NEW.remaining_budget_cents<>budget-NEW.amount_cents-other_amount\n        OR NEW.dataset_sha256<>'10dc4f12ec5be0757c04de8237e9bb4c96d3a136ade0be55add75f2418d71fae' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid fictional budget or dataset';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "65b89d731ed4e2e04d4b9f606718f544e621aba1f9a3d8bb128443b7dad78559",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0014_need_decision_handoff_evidence.py"
+    },
+    {
+      "name": "jireh_income_evidence_review_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nBEGIN\n    IF TG_OP <> 'INSERT' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Fictional income evidence reviews are immutable';\n    END IF;\n    IF NOT EXISTS (\n        SELECT 1 FROM public.financial_aid_syntheticquestionnairedraft q\n        JOIN public.financial_aid_aidapplication a ON a.id=q.application_id\n        JOIN public.financial_aid_fictionalschoolplanrevision p\n          ON p.school_id=a.school_id AND p.academic_year_id=a.academic_year_id\n        JOIN public.schools_school s ON s.id=a.school_id\n        JOIN public.schools_academicyear y ON y.id=a.academic_year_id AND y.school_id=s.id\n        JOIN public.schools_household h ON h.id=a.household_id AND h.school_id=s.id\n        JOIN public.schools_schoolstaffaccess g ON g.school_id=s.id\n        JOIN public.auth_user u ON u.id=g.user_id\n        JOIN public.auth_user_user_permissions ug ON ug.user_id=u.id\n        JOIN public.auth_permission perm ON perm.id=ug.permission_id\n        JOIN public.django_content_type ct ON ct.id=perm.content_type_id\n        WHERE q.id=NEW.questionnaire_id AND q.revision=NEW.questionnaire_revision\n          AND p.id=NEW.plan_id AND p.revision=(SELECT MAX(x.revision)\n            FROM public.financial_aid_fictionalschoolplanrevision x WHERE x.academic_year_id=y.id)\n          AND a.status='DRAFT' AND s.code='local-jireh-school-a' AND s.is_active AND h.is_active\n          AND NOT EXISTS (SELECT 1 FROM public.schools_fictionalcontributorexception m\n            WHERE m.application_id=a.id AND NOT EXISTS\n              (SELECT 1 FROM public.schools_fictionalcontributordecision d WHERE d.marker_id=m.id))\n          AND u.id=NEW.actor_user_id AND u.is_active AND g.is_active AND g.role='AID_DIRECTOR'\n          AND ct.app_label='financial_aid' AND ct.model='fictionalneeddecision'\n          AND perm.codename='add_fictionalneeddecision'\n    ) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid fictional income evidence review scope';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "5b61339a7cf20076a959bc47fad3929839b8b73a5eaacb6dddb1dfb137d9f5ac",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0012_fictional_income_evidence_review.py"
+    },
+    {
+      "name": "jireh_fixture_payment_event_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nBEGIN\n    IF TG_OP <> 'INSERT' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Payment event history is immutable';\n    END IF;\n    PERFORM 1 FROM public.financial_aid_syntheticpendingpayment p\n    JOIN public.financial_aid_aidapplication a ON a.id=p.application_id\n    JOIN public.financial_aid_syntheticconsentreceipt c ON c.id=p.consent_receipt_id AND c.application_id=a.id\n    JOIN public.financial_aid_syntheticprepaymenthandoff h ON h.id=p.handoff_id AND h.confirmation_id=c.review_id\n    WHERE p.id=NEW.attempt_id AND NEW.created_at >= p.created_at\n    FOR UPDATE OF a;\n    IF NOT FOUND OR NEW.event_key='00000000-0000-0000-0000-000000000000'::uuid\n        OR NEW.currency !~ '^[A-Z]{3}$' OR NEW.created_at > clock_timestamp()\n        OR NEW.updated_at < NEW.created_at THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid fictional payment event';\n    END IF;\n    IF NEW.kind='REVERSED' AND NOT EXISTS (\n        SELECT 1 FROM public.financial_aid_syntheticpaymentevent e\n        WHERE e.id=NEW.original_id AND e.kind='SETTLED' AND e.attempt_id=NEW.attempt_id\n          AND e.amount_cents=NEW.amount_cents AND e.currency=NEW.currency AND e.created_at<=NEW.created_at\n    ) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid fictional reversal';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "0eaa59def4b607bd09843df0de53da03d71acefb6fc1fbc81fb9710c8f980a7f",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0020_synthetic_payment_events.py"
+    },
+    {
+      "name": "jireh_fixture_settlement_retry_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nBEGIN\n    PERFORM 1 FROM public.financial_aid_aidapplication WHERE id=NEW.application_id FOR UPDATE;\n    IF EXISTS (\n        SELECT 1 FROM public.financial_aid_syntheticpaymentevent e\n        JOIN public.financial_aid_syntheticpendingpayment p ON p.id=e.attempt_id\n        WHERE p.application_id=NEW.application_id AND e.kind='SETTLED'\n    ) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Prior fictional settlement requires reconciliation';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "00133ed460c3cb6af98cf09afa8e10e110b8927bd7a8c7745882f75bf7e48842",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0020_synthetic_payment_events.py"
+    },
+    {
+      "name": "jireh_household_consent_epoch",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nBEGIN\n    IF NEW.is_active IS DISTINCT FROM OLD.is_active THEN\n        NEW.updated_at := GREATEST(clock_timestamp(), OLD.updated_at + interval '1 microsecond');\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "adb213074551f3d73790ceb3aabe3a514d2e08de2a74294cbabec3e2b4db842c",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0021_synthetic_final_submission.py"
+    },
+    {
+      "name": "jireh_final_intake_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nDECLARE previous_version integer;\nBEGIN\n    IF TG_OP <> 'INSERT' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Intake episodes are immutable';\n    END IF;\n    PERFORM 1 FROM public.schools_academicyear y JOIN public.schools_school s ON s.id=y.school_id\n    WHERE y.id=NEW.academic_year_id AND s.is_active FOR UPDATE OF s;\n    IF NOT FOUND THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Intake school unavailable';\n    END IF;\n    SELECT COALESCE(MAX(version), 0) INTO previous_version\n    FROM public.financial_aid_syntheticintakewindow WHERE academic_year_id=NEW.academic_year_id;\n    IF NEW.version <> previous_version + 1 OR NEW.closes_at <= NEW.opens_at THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid intake episode';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "50e9d96f7be5f84c46f667c131bf8e31e58ba5f4bb000ba6fd4f1797842d8546",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0021_synthetic_final_submission.py"
+    },
+    {
+      "name": "jireh_final_evidence_lock",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nDECLARE case_id uuid; case_state text;\nBEGIN\n    case_id := CASE WHEN TG_OP='DELETE' THEN OLD.application_id ELSE NEW.application_id END;\n    SELECT status INTO case_state FROM public.financial_aid_aidapplication WHERE id=case_id FOR UPDATE;\n    IF case_state IS DISTINCT FROM 'DRAFT' OR EXISTS (\n        SELECT 1 FROM public.financial_aid_syntheticfinalsubmission WHERE application_id=case_id\n    ) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Submitted evidence cannot be changed';\n    END IF;\n    -- A document mutation also invalidates the exact metadata review bound to\n    -- an attempt, including direct SQL inserts not seen by a browser refresh.\n    IF TG_TABLE_NAME='financial_aid_financialdocument' THEN\n        UPDATE public.financial_aid_syntheticpendingpayment\n           SET invalidated_at=clock_timestamp(), updated_at=clock_timestamp()\n         WHERE application_id=case_id AND invalidated_at IS NULL;\n    END IF;\n    IF TG_OP='DELETE' THEN RETURN OLD; END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "27a31f9f9febb6fca6bb85328cce75b02874df7a7f2164a2bd98e7421e9718ab",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0021_synthetic_final_submission.py"
+    },
+    {
+      "name": "jireh_final_attempt_window_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nBEGIN\n    IF TG_OP='UPDATE' THEN\n        IF NEW.intake_window_id IS DISTINCT FROM OLD.intake_window_id THEN\n            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Attempt intake binding is immutable';\n        END IF;\n    ELSIF NEW.intake_window_id IS NOT NULL AND NOT EXISTS (\n        SELECT 1 FROM public.financial_aid_syntheticintakewindow w\n        JOIN public.financial_aid_aidapplication a ON a.academic_year_id=w.academic_year_id\n        WHERE w.id=NEW.intake_window_id AND a.id=NEW.application_id\n          AND w.opens_at<=NEW.created_at AND NEW.created_at<w.closes_at\n          AND w.opens_at<=clock_timestamp() AND clock_timestamp()<w.closes_at\n          AND w.version=(SELECT MAX(version) FROM public.financial_aid_syntheticintakewindow\n                         WHERE academic_year_id=w.academic_year_id)\n    ) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Attempt intake window unavailable';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "2429fbf881737796c66f5cc4c9dd6ffa7eae7f287eddec11207dbb4bf33452d7",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0021_synthetic_final_submission.py"
+    },
+    {
+      "name": "jireh_validate_final_snapshot",
+      "arguments": [
+        [
+          "snapshot",
+          "public.financial_aid_syntheticfinalsubmission"
+        ]
+      ],
+      "result_type": "void",
+      "body": "\nDECLARE selected jsonb; documents jsonb; current_plan uuid;\nBEGIN\n    PERFORM 1 FROM public.financial_aid_aidapplication a\n    JOIN public.schools_school s ON s.id=a.school_id\n    JOIN public.schools_household h ON h.id=a.household_id AND h.school_id=s.id\n    JOIN public.schools_academicyear y ON y.id=a.academic_year_id AND y.school_id=s.id\n    JOIN public.financial_aid_syntheticquestionnairedraft q ON q.application_id=a.id\n    JOIN public.financial_aid_syntheticconsentreceipt c ON c.application_id=a.id\n    JOIN public.financial_aid_syntheticconsentreceipt cc ON cc.id=c.collection_id\n    JOIN public.financial_aid_syntheticapplicationreview r ON r.id=c.review_id AND r.questionnaire_id=q.id\n    JOIN public.schools_householdaccess g ON g.id=c.grant_id AND g.household_id=a.household_id\n    JOIN public.auth_user u ON u.id=g.user_id\n    JOIN public.financial_aid_syntheticpendingpayment p ON p.application_id=a.id AND p.consent_receipt_id=c.id\n    JOIN public.financial_aid_syntheticprepaymenthandoff ph ON ph.id=p.handoff_id AND ph.confirmation_id=r.id\n    JOIN public.financial_aid_syntheticintakewindow w ON w.id=p.intake_window_id AND w.academic_year_id=a.academic_year_id\n    JOIN public.financial_aid_syntheticpaymentevent e ON e.attempt_id=p.id\n    WHERE a.id=snapshot.application_id AND s.is_active AND h.is_active\n      AND q.id=snapshot.questionnaire_id AND q.revision=snapshot.questionnaire_revision\n      AND q.ciphertext=snapshot.questionnaire_ciphertext\n      AND c.id=snapshot.consent_id AND c.withdrawn_at IS NULL AND c.grant_epoch=g.updated_at\n      AND cc.application_id=a.id AND cc.grant_id=g.id AND cc.grant_epoch=g.updated_at\n      AND cc.review_id IS NULL AND cc.withdrawn_at IS NULL\n      AND NOT EXISTS (SELECT 1 FROM public.schools_granttransitionevent ge\n                      WHERE ge.grant_kind='HOUSEHOLD' AND ge.grant_id=g.id AND ge.created_at>cc.created_at)\n      AND c.created_at<=snapshot.created_at AND cc.created_at<=c.created_at\n      AND r.questionnaire_revision=q.revision AND r.state_digest=snapshot.review_digest\n      AND r.actor_user_id=snapshot.actor_user_id AND r.disclosure_version='fictional-review-v1'\n      AND g.user_id=snapshot.actor_user_id AND g.is_active AND u.is_active\n      AND NOT u.is_staff AND NOT u.is_superuser\n      AND NOT EXISTS (SELECT 1 FROM public.auth_user_groups ug WHERE ug.user_id=u.id)\n      AND NOT EXISTS (SELECT 1 FROM public.auth_user_user_permissions up WHERE up.user_id=u.id)\n      AND NOT EXISTS (SELECT 1 FROM public.schools_schoolstaffaccess staff WHERE staff.user_id=u.id AND staff.is_active)\n      AND p.invalidated_at IS NULL AND p.fee_amount_cents=5500 AND p.fee_currency='USD'\n      AND p.fee_obligation_key='jireh:household-application-fee:v1:' || a.id::text\n      AND p.created_at>=w.opens_at AND p.created_at<w.closes_at\n      AND snapshot.created_at>=w.opens_at AND snapshot.created_at<w.closes_at\n      AND clock_timestamp()<w.closes_at\n      AND w.version=(SELECT MAX(version) FROM public.financial_aid_syntheticintakewindow WHERE academic_year_id=y.id)\n      AND e.id=snapshot.settlement_id AND e.kind='SETTLED' AND e.amount_cents=5500 AND e.currency='USD'\n      AND e.created_at<=snapshot.created_at\n      AND NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticpaymentevent rev WHERE rev.original_id=e.id)\n      AND 1=(SELECT COUNT(*) FROM public.financial_aid_syntheticpaymentevent ev\n             JOIN public.financial_aid_syntheticpendingpayment ep ON ep.id=ev.attempt_id\n             WHERE ep.application_id=a.id AND ev.kind='SETTLED')\n      AND NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticaidsubmission WHERE application_id=a.id)\n      AND NOT EXISTS (SELECT 1 FROM public.financial_aid_financialdocument WHERE application_id=a.id AND state='DELETE_PENDING')\n      AND NOT EXISTS (SELECT 1 FROM public.schools_fictionalcontributorexception marker\n                      LEFT JOIN public.schools_fictionalcontributordecision decision ON decision.marker_id=marker.id\n                      WHERE marker.application_id=a.id AND decision.id IS NULL);\n    IF NOT FOUND OR snapshot.action_id='00000000-0000-0000-0000-000000000000'::uuid\n        OR snapshot.review_digest !~ '^[0-9a-f]{64}$'\n        OR octet_length(snapshot.questionnaire_ciphertext) NOT BETWEEN 29 AND 32796\n        OR octet_length(snapshot.evidence_ciphertext) NOT BETWEEN 29 AND 65564\n        OR snapshot.created_at>clock_timestamp() OR snapshot.updated_at<snapshot.created_at THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid submitted evidence binding';\n    END IF;\n    SELECT jsonb_agg(id::text ORDER BY id::text) INTO selected\n    FROM public.financial_aid_aidapplicationstudent WHERE application_id=snapshot.application_id AND removed_at IS NULL;\n    SELECT jsonb_agg(id::text ORDER BY id::text) INTO documents\n    FROM public.financial_aid_financialdocument WHERE application_id=snapshot.application_id AND state='ACTIVE';\n    SELECT p.id INTO current_plan FROM public.financial_aid_fictionalschoolplanrevision p\n    JOIN public.financial_aid_aidapplication a ON a.school_id=p.school_id AND a.academic_year_id=p.academic_year_id\n    WHERE a.id=snapshot.application_id ORDER BY p.revision DESC LIMIT 1;\n    IF selected IS NULL OR documents IS NULL OR snapshot.selection_ids IS DISTINCT FROM selected\n        OR snapshot.document_ids IS DISTINCT FROM documents OR snapshot.plan_id IS DISTINCT FROM current_plan THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Submitted evidence set mismatch';\n    END IF;\n    RETURN;\nEND;\n",
+      "original_source_sha256": "015f7f8a8cff75c1c4dd045f3385459811f3bf6ecf4c048c0e5b86104f4992ba",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0021_synthetic_final_submission.py"
+    },
+    {
+      "name": "jireh_final_snapshot_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nBEGIN\n    IF TG_OP <> 'INSERT' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Submitted snapshot is immutable';\n    END IF;\n    PERFORM 1 FROM public.financial_aid_aidapplication\n    WHERE id=NEW.application_id AND status='DRAFT' FOR UPDATE;\n    IF NOT FOUND THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Submission requires a draft';\n    END IF;\n    PERFORM public.jireh_validate_final_snapshot(NEW);\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "34887cb133403c18172048feecca900b7efd7c8027351e3aa325a8067d70ed07",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0021_synthetic_final_submission.py"
+    },
+    {
+      "name": "jireh_final_audit_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nBEGIN\n    IF TG_OP<>'INSERT' OR NOT EXISTS (\n        SELECT 1 FROM public.financial_aid_syntheticfinalsubmission f\n        WHERE f.id=NEW.submission_id AND f.actor_user_id=NEW.actor_user_id AND f.created_at<=NEW.created_at\n    ) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Submission audit is immutable and actor-bound';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "13fe55290639afb7a2e62d89d6ca84fd5adb9252b54093fd90b40a019acc42fa",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0021_synthetic_final_submission.py"
+    },
+    {
+      "name": "jireh_final_state_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nBEGIN\n    IF TG_OP='UPDATE' AND OLD.status='SUBMITTED' AND\n        ROW(NEW.id, NEW.status, NEW.school_id, NEW.household_id, NEW.academic_year_id, NEW.created_by_id, NEW.created_at)\n        IS DISTINCT FROM\n        ROW(OLD.id, OLD.status, OLD.school_id, OLD.household_id, OLD.academic_year_id, OLD.created_by_id, OLD.created_at) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Submitted application is immutable';\n    END IF;\n    IF NEW.status='SUBMITTED' AND (TG_OP='INSERT' OR NOT EXISTS (\n        SELECT 1 FROM public.financial_aid_syntheticfinalsubmission f\n        JOIN public.financial_aid_syntheticfinalsubmissionaudit audit ON audit.submission_id=f.id\n          AND audit.actor_user_id=f.actor_user_id WHERE f.application_id=NEW.id\n    )) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Submitted state requires snapshot and audit';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "48fe5f9da74ee85dedf76dda3b16ee3ecc44a52031e17f1dd7b8889f9c8f0163",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0021_synthetic_final_submission.py"
+    },
+    {
+      "name": "jireh_final_commit_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nBEGIN\n    IF NOT EXISTS (\n        SELECT 1 FROM public.financial_aid_aidapplication a\n        JOIN public.financial_aid_syntheticfinalsubmissionaudit audit ON audit.submission_id=NEW.id\n        WHERE a.id=NEW.application_id AND a.status='SUBMITTED' AND audit.actor_user_id=NEW.actor_user_id\n    ) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Submission state snapshot and audit must commit together';\n    END IF;\n    -- Recheck the final transaction state: eligibility cannot be revoked\n    -- between snapshot insertion and commit, even by another raw write.\n    PERFORM public.jireh_validate_final_snapshot(NEW);\n    RETURN NULL;\nEND;\n",
+      "original_source_sha256": "e1e96059ef6544c2e4e60fe4715df7af5e253725ac762c7b3fd0127bb2f232b7",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments.",
+        "Execute as the explicitly configured NOLOGIN function owner."
+      ],
+      "language": "plpgsql",
+      "security_definer": true,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0021_synthetic_final_submission.py"
+    },
+    {
+      "name": "jireh_amendment_scope",
+      "arguments": [
+        [
+          "p_submission",
+          "uuid"
+        ],
+        [
+          "require_open",
+          "boolean"
+        ]
+      ],
+      "result_type": "integer",
+      "body": "\nDECLARE current_version integer;\nBEGIN\n    PERFORM 1 FROM public.financial_aid_syntheticfinalsubmission f\n    JOIN public.financial_aid_aidapplication a ON a.id=f.application_id\n    JOIN public.schools_school s ON s.id=a.school_id\n    JOIN public.schools_household h ON h.id=a.household_id AND h.school_id=s.id\n    JOIN public.schools_academicyear y ON y.id=a.academic_year_id AND y.school_id=s.id\n    JOIN public.financial_aid_syntheticfinalsubmissionaudit audit ON audit.submission_id=f.id\n    WHERE f.id=p_submission AND s.is_active AND h.is_active AND a.status='SUBMITTED'\n    FOR UPDATE OF s;\n    IF NOT FOUND THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Amendment application scope unavailable';\n    END IF;\n    PERFORM 1 FROM public.financial_aid_aidapplication a\n    JOIN public.financial_aid_syntheticfinalsubmission f ON f.application_id=a.id\n    JOIN public.schools_household h ON h.id=a.household_id AND h.school_id=a.school_id\n    WHERE f.id=p_submission AND a.status='SUBMITTED' AND h.is_active FOR UPDATE OF a;\n    IF NOT FOUND THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Amendment application scope unavailable';\n    END IF;\n    SELECT COALESCE(MAX(applied_version), 1) INTO current_version\n    FROM public.financial_aid_syntheticamendmentdecision WHERE submission_id=p_submission AND outcome='APPROVED';\n    IF require_open AND EXISTS (\n        SELECT 1 FROM public.financial_aid_syntheticamendmentdecision d\n        JOIN public.financial_aid_syntheticamendmentreceipt r ON r.id=d.request_id\n        WHERE d.submission_id=p_submission AND d.outcome='APPROVED' AND r.purpose='WITHDRAWAL_REQUEST'\n    ) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Withdrawn application cannot be amended';\n    END IF;\n    RETURN current_version;\nEND;\n",
+      "original_source_sha256": "9726d8e5d251d3f594bf15b44563976335ffa0c82a4fafa3858aa4559806b833",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0022_synthetic_amendments.py"
+    },
+    {
+      "name": "jireh_amendment_base_created",
+      "arguments": [
+        [
+          "p_submission",
+          "uuid"
+        ],
+        [
+          "p_version",
+          "integer"
+        ]
+      ],
+      "result_type": "timestamp with time zone",
+      "body": "\n    SELECT CASE WHEN p_version=1 THEN f.created_at ELSE (\n        SELECT d.created_at FROM public.financial_aid_syntheticamendmentdecision d\n        WHERE d.submission_id=f.id AND d.applied_version=p_version AND d.outcome='APPROVED'\n    ) END FROM public.financial_aid_syntheticfinalsubmission f WHERE f.id=p_submission;\n",
+      "original_source_sha256": "423f77da5336fa4fc82c9479f54e8406a73b9db69fb96d0aa2edc38a218c24ed",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "sql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0022_synthetic_amendments.py"
+    },
+    {
+      "name": "jireh_amendment_family",
+      "arguments": [
+        [
+          "p_submission",
+          "uuid"
+        ],
+        [
+          "p_grant",
+          "uuid"
+        ],
+        [
+          "p_actor",
+          "integer"
+        ],
+        [
+          "p_epoch",
+          "timestamp with time zone"
+        ],
+        [
+          "p_since",
+          "timestamp with time zone"
+        ]
+      ],
+      "result_type": "boolean",
+      "body": "\n    SELECT EXISTS (\n        SELECT 1 FROM public.financial_aid_syntheticfinalsubmission f\n        JOIN public.financial_aid_aidapplication a ON a.id=f.application_id\n        JOIN public.schools_householdaccess g ON g.household_id=a.household_id\n        JOIN public.auth_user u ON u.id=g.user_id\n        WHERE f.id=p_submission AND g.id=p_grant AND g.user_id=p_actor AND g.is_active\n          AND g.updated_at=p_epoch AND p_since>=g.updated_at\n          AND u.is_active AND NOT u.is_staff AND NOT u.is_superuser\n          AND NOT EXISTS (SELECT 1 FROM public.auth_user_groups ug WHERE ug.user_id=u.id)\n          AND NOT EXISTS (SELECT 1 FROM public.auth_user_user_permissions up WHERE up.user_id=u.id)\n          AND NOT EXISTS (SELECT 1 FROM public.schools_schoolstaffaccess staff WHERE staff.user_id=u.id AND staff.is_active)\n          AND NOT EXISTS (SELECT 1 FROM public.schools_granttransitionevent e\n                          WHERE e.grant_kind='HOUSEHOLD' AND e.grant_id=g.id AND e.created_at>p_since)\n    );\n",
+      "original_source_sha256": "7162257105c4477fa43e3018ea89dc49e7417a87c43f7bb19a1d6d4da43d9fec",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "sql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0022_synthetic_amendments.py"
+    },
+    {
+      "name": "jireh_amendment_reviewer",
+      "arguments": [
+        [
+          "p_submission",
+          "uuid"
+        ],
+        [
+          "p_grant",
+          "uuid"
+        ],
+        [
+          "p_actor",
+          "integer"
+        ]
+      ],
+      "result_type": "boolean",
+      "body": "\n    SELECT EXISTS (\n        SELECT 1 FROM public.financial_aid_syntheticfinalsubmission f\n        JOIN public.financial_aid_aidapplication a ON a.id=f.application_id\n        JOIN public.schools_schoolstaffaccess g ON g.school_id=a.school_id\n        JOIN public.auth_user u ON u.id=g.user_id\n        WHERE f.id=p_submission AND g.id=p_grant AND g.user_id=p_actor\n          AND g.is_active AND g.role='AID_DIRECTOR' AND u.is_active AND NOT u.is_superuser\n          AND (EXISTS (\n            SELECT 1 FROM public.auth_user_user_permissions up\n            JOIN public.auth_permission p ON p.id=up.permission_id\n            JOIN public.django_content_type ct ON ct.id=p.content_type_id\n            WHERE up.user_id=u.id AND ct.app_label='financial_aid' AND ct.model='syntheticamendmentdecision'\n              AND p.codename='review_synthetic_submission_amendment'\n          ) OR EXISTS (\n            SELECT 1 FROM public.auth_user_groups ug JOIN public.auth_group_permissions gp ON gp.group_id=ug.group_id\n            JOIN public.auth_permission p ON p.id=gp.permission_id\n            JOIN public.django_content_type ct ON ct.id=p.content_type_id\n            WHERE ug.user_id=u.id AND ct.app_label='financial_aid' AND ct.model='syntheticamendmentdecision'\n              AND p.codename='review_synthetic_submission_amendment'\n          ))\n    );\n",
+      "original_source_sha256": "a514fdfca9d1bff28c29471d31858f332c18788bdd1dca5d347ea05eb479a33a",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "sql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0022_synthetic_amendments.py"
+    },
+    {
+      "name": "jireh_amendment_receipt_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nDECLARE current_version integer;\nBEGIN\n    IF TG_OP='UPDATE' THEN\n        PERFORM public.jireh_amendment_scope(OLD.submission_id, false);\n        IF OLD.withdrawn_at IS NOT NULL OR NEW.withdrawn_at IS NULL\n          OR NEW.withdrawn_at<OLD.created_at OR NEW.withdrawn_at>clock_timestamp()\n          OR (to_jsonb(NEW)-'withdrawn_at'-'updated_at') IS DISTINCT FROM (to_jsonb(OLD)-'withdrawn_at'-'updated_at')\n          OR NEW.updated_at<NEW.withdrawn_at OR NEW.updated_at>clock_timestamp()\n          OR EXISTS (\n            SELECT 1 FROM public.financial_aid_syntheticamendmentdecision d\n            JOIN public.financial_aid_syntheticamendmentreceipt r ON r.id=d.request_id\n            WHERE r.collection_id=OLD.id AND d.outcome='APPROVED' AND d.created_at>NEW.withdrawn_at\n          )\n          OR EXISTS (SELECT 1 FROM public.financial_aid_syntheticamendmentdecision WHERE request_id=OLD.id) THEN\n            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Amendment receipt is immutable except pending withdrawal';\n        END IF;\n        RETURN NEW;\n    ELSIF TG_OP<>'INSERT' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Amendment receipt history is immutable';\n    END IF;\n    current_version := public.jireh_amendment_scope(NEW.submission_id, true);\n    IF NOT public.jireh_amendment_family(NEW.submission_id, NEW.grant_id, NEW.actor_user_id,\n                                  NEW.grant_epoch, NEW.created_at)\n      OR NEW.action_id='00000000-0000-0000-0000-000000000000'::uuid\n      OR NEW.created_at<public.jireh_amendment_base_created(NEW.submission_id,current_version)\n      OR NEW.withdrawn_at IS NOT NULL OR NEW.created_at>clock_timestamp() OR NEW.updated_at<NEW.created_at THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid amendment requester binding';\n    END IF;\n    IF NEW.purpose IN ('COLLECTION','CORRECTION_REQUEST') AND\n        (NEW.use_version<>'jireh-financial-aid-consent-v1'\n         OR NEW.use_digest<>'098edcffb11db892939ff61b48f0c951eca976f35562a815f4b6604b302ddeff') THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Current amendment use consent required';\n    END IF;\n    IF NEW.purpose='COLLECTION' THEN\n        IF octet_length(NEW.reason_ciphertext)<>0 THEN\n            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Collection receipt cannot contain request reason';\n        END IF;\n    ELSIF NEW.base_version IS DISTINCT FROM current_version\n       OR octet_length(NEW.reason_ciphertext) NOT BETWEEN 29 AND 16412 THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Current amendment base and encrypted reason required';\n    END IF;\n    IF NEW.purpose='CORRECTION_REQUEST' THEN\n        PERFORM 1 FROM public.financial_aid_syntheticamendmentproposal p\n        JOIN public.financial_aid_syntheticamendmentreceipt c ON c.id=p.collection_id\n        WHERE p.id=NEW.proposal_id AND p.submission_id=NEW.submission_id\n          AND c.id=NEW.collection_id AND c.submission_id=NEW.submission_id\n          AND c.purpose='COLLECTION' AND c.actor_user_id=NEW.actor_user_id\n          AND c.grant_id=NEW.grant_id AND c.grant_epoch=NEW.grant_epoch AND c.withdrawn_at IS NULL\n          AND p.review_digest=NEW.review_digest AND p.base_version=NEW.base_version\n          AND p.created_at<=NEW.created_at\n          AND public.jireh_amendment_family(c.submission_id,c.grant_id,c.actor_user_id,c.grant_epoch,c.created_at);\n        IF NOT FOUND OR NEW.accuracy_version<>'jireh-accuracy-attestation-v1'\n           OR NEW.accuracy_digest<>'429e0891b0a08dc33d54a8edf2c8aa47fe4fcc954f8d4ea948109d581c20a6e2' THEN\n            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Amendment request must bind the exact consented proposal';\n        END IF;\n    ELSIF NEW.purpose='WITHDRAWAL_REQUEST' AND\n        (NEW.use_version<>'' OR NEW.use_digest<>'' OR NEW.review_digest<>'') THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Withdrawal cannot imply replacement evidence consent';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "a84f7947bc9a379046665941952560a5da4b8ea6c1b987d47140273251d977ce",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0022_synthetic_amendments.py"
+    },
+    {
+      "name": "jireh_amendment_proposal_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nDECLARE current_version integer;\nBEGIN\n    IF TG_OP<>'INSERT' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Amendment proposal is immutable';\n    END IF;\n    current_version := public.jireh_amendment_scope(NEW.submission_id, true);\n    PERFORM 1 FROM public.financial_aid_syntheticamendmentreceipt c\n    JOIN public.financial_aid_syntheticfinalsubmission f ON f.id=c.submission_id\n    WHERE c.id=NEW.collection_id AND c.submission_id=NEW.submission_id\n      AND c.purpose='COLLECTION' AND c.withdrawn_at IS NULL AND c.created_at<=NEW.created_at\n      AND NEW.selection_ids=f.selection_ids AND NEW.document_ids=f.document_ids\n      AND public.jireh_amendment_family(c.submission_id,c.grant_id,c.actor_user_id,c.grant_epoch,c.created_at);\n    IF NOT FOUND OR NEW.base_version IS DISTINCT FROM current_version\n       OR NEW.created_at<public.jireh_amendment_base_created(NEW.submission_id,current_version)\n       OR NEW.action_id='00000000-0000-0000-0000-000000000000'::uuid\n       OR NEW.review_digest !~ '^[0-9a-f]{64}$'\n       OR octet_length(NEW.answers_ciphertext) NOT BETWEEN 29 AND 32796\n       OR octet_length(NEW.evidence_ciphertext) NOT BETWEEN 29 AND 65564\n       OR NEW.created_at>clock_timestamp() OR NEW.updated_at<NEW.created_at THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid proposed amendment binding';\n    END IF;\n    IF current_version>1 AND NOT EXISTS (\n        SELECT 1 FROM public.financial_aid_syntheticamendmentdecision d\n        WHERE d.id=NEW.base_decision_id AND d.submission_id=NEW.submission_id\n          AND d.outcome='APPROVED' AND d.applied_version=NEW.base_version\n    ) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Proposed amendment base mismatch';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "32742bf3d74544e9976ec69e52b1c8e04512568c204382d27841ce0873a62113",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0022_synthetic_amendments.py"
+    },
+    {
+      "name": "jireh_amendment_decision_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nDECLARE current_version integer; requested public.financial_aid_syntheticamendmentreceipt;\nBEGIN\n    IF TG_OP<>'INSERT' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Amendment decision history is immutable';\n    END IF;\n    current_version := public.jireh_amendment_scope(NEW.submission_id, NEW.outcome='APPROVED');\n    SELECT * INTO requested FROM public.financial_aid_syntheticamendmentreceipt WHERE id=NEW.request_id;\n    IF NOT FOUND OR requested.submission_id<>NEW.submission_id OR requested.purpose='COLLECTION'\n       OR requested.actor_user_id=NEW.reviewer_user_id OR requested.created_at>NEW.created_at\n       OR NOT public.jireh_amendment_reviewer(NEW.submission_id,NEW.reviewer_grant_id,NEW.reviewer_user_id)\n       OR NEW.action_id='00000000-0000-0000-0000-000000000000'::uuid\n       OR octet_length(NEW.reason_ciphertext) NOT BETWEEN 29 AND 16412\n       OR NEW.created_at>clock_timestamp() OR NEW.updated_at<NEW.created_at THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid amendment review authority or request';\n    END IF;\n    IF NEW.outcome='APPROVED' THEN\n        IF NEW.applied_version IS DISTINCT FROM current_version+1\n           OR requested.base_version IS DISTINCT FROM current_version OR requested.withdrawn_at IS NOT NULL\n           OR NOT public.jireh_amendment_family(requested.submission_id,requested.grant_id,\n               requested.actor_user_id,requested.grant_epoch,requested.created_at) THEN\n            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Amendment approval requires the current authorized version';\n        END IF;\n        IF requested.purpose='CORRECTION_REQUEST' AND NOT EXISTS (\n            SELECT 1 FROM public.financial_aid_syntheticamendmentreceipt c\n            JOIN public.financial_aid_syntheticamendmentproposal p ON p.collection_id=c.id\n            WHERE p.id=requested.proposal_id AND p.submission_id=NEW.submission_id\n              AND p.review_digest=requested.review_digest AND c.id=requested.collection_id\n              AND c.withdrawn_at IS NULL AND p.base_version=current_version\n              AND public.jireh_amendment_family(c.submission_id,c.grant_id,c.actor_user_id,c.grant_epoch,c.created_at)\n        ) THEN\n            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Amendment approval consent is stale';\n        END IF;\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "2ef07d5319682545803c3cc04e35225ab7f4049f86102531523ec8f0b88581b8",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0022_synthetic_amendments.py"
+    },
+    {
+      "name": "jireh_sub_aid_keys",
+      "arguments": [
+        [
+          "value",
+          "jsonb"
+        ],
+        [
+          "expected",
+          "text[]"
+        ]
+      ],
+      "result_type": "boolean",
+      "body": "\nBEGIN\n    IF jsonb_typeof(value) IS DISTINCT FROM 'object' THEN RETURN false; END IF;\n    RETURN COALESCE((SELECT array_agg(k ORDER BY k COLLATE \"C\") FROM jsonb_object_keys(value) k)\n           = (SELECT array_agg(k ORDER BY k COLLATE \"C\") FROM unnest(expected) k),false);\nEND;\n",
+      "original_source_sha256": "db06dd881efa2514ae0d9c80aace031b91225c711a6f30c6899078d10c6a2f6a",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "i",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0023_synthetic_submitted_aid.py"
+    },
+    {
+      "name": "jireh_sub_aid_cents",
+      "arguments": [
+        [
+          "value",
+          "jsonb"
+        ]
+      ],
+      "result_type": "numeric",
+      "body": "\nDECLARE parsed numeric;\nBEGIN\n    IF jsonb_typeof(value) IS DISTINCT FROM 'number' OR value::text !~ '^(0|[1-9][0-9]*)$' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Submitted aid integer cents required';\n    END IF;\n    parsed := value::text::numeric;\n    IF parsed>9223372036854775807 THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Submitted aid cents exceed storage range';\n    END IF;\n    RETURN parsed;\nEND;\n",
+      "original_source_sha256": "a8e173231cd693080120c6f09e3479c2f2551a1132514f57f849456cbd0ffa67",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "i",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0023_synthetic_submitted_aid.py"
+    },
+    {
+      "name": "jireh_sub_aid_canonical",
+      "arguments": [
+        [
+          "value",
+          "jsonb"
+        ]
+      ],
+      "result_type": "text",
+      "body": "\nDECLARE result text;\nBEGIN\n    CASE jsonb_typeof(value)\n    WHEN 'object' THEN\n        SELECT '{'||COALESCE(string_agg(to_jsonb(k)::text||':'||public.jireh_sub_aid_canonical(v),\n            ',' ORDER BY k COLLATE \"C\"),'')||'}' INTO result FROM jsonb_each(value) x(k,v);\n    WHEN 'array' THEN\n        SELECT '['||COALESCE(string_agg(public.jireh_sub_aid_canonical(v),',' ORDER BY n),'')||']'\n        INTO result FROM jsonb_array_elements(value) WITH ORDINALITY x(v,n);\n    ELSE result := value::text;\n    END CASE;\n    RETURN result;\nEND;\n",
+      "original_source_sha256": "2171eced6fddfe91e028f93b2dd75f8ca04c530f8bb732c4e4dbd49710b8f9b9",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "i",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0023_synthetic_submitted_aid.py"
+    },
+    {
+      "name": "jireh_sub_aid_authority",
+      "arguments": [
+        [
+          "p_actor",
+          "integer"
+        ],
+        [
+          "p_grant",
+          "uuid"
+        ],
+        [
+          "p_school",
+          "uuid"
+        ],
+        [
+          "p_code",
+          "text"
+        ]
+      ],
+      "result_type": "boolean",
+      "body": "\nDECLARE content_model text;\nBEGIN\n    content_model := CASE p_code WHEN 'configure_synthetic_aid_policy' THEN 'syntheticaidpolicyrevision'\n        WHEN 'assess_synthetic_submitted_aid' THEN 'syntheticsubmittedassessment'\n        WHEN 'decide_synthetic_student_aid' THEN 'syntheticstudentaiddecision' ELSE NULL END;\n    IF content_model IS NULL THEN RETURN false; END IF;\n    PERFORM 1 FROM public.schools_school WHERE id=p_school AND is_active FOR UPDATE;\n    IF NOT FOUND THEN RETURN false; END IF;\n    PERFORM 1 FROM public.schools_schoolstaffaccess WHERE id=p_grant AND school_id=p_school\n        AND user_id=p_actor AND is_active AND role='AID_DIRECTOR' FOR UPDATE;\n    IF NOT FOUND THEN RETURN false; END IF;\n    PERFORM 1 FROM public.auth_user WHERE id=p_actor AND is_active AND NOT is_superuser FOR UPDATE;\n    IF NOT FOUND THEN RETURN false; END IF;\n    PERFORM 1 FROM public.auth_user_user_permissions WHERE user_id=p_actor ORDER BY id FOR UPDATE;\n    PERFORM 1 FROM public.auth_user_groups WHERE user_id=p_actor ORDER BY id FOR UPDATE;\n    PERFORM 1 FROM public.auth_group_permissions gp WHERE gp.group_id IN (\n        SELECT group_id FROM public.auth_user_groups WHERE user_id=p_actor) ORDER BY gp.id FOR UPDATE;\n    RETURN EXISTS (\n        SELECT 1 FROM public.auth_user_user_permissions up JOIN public.auth_permission p ON p.id=up.permission_id\n        JOIN public.django_content_type ct ON ct.id=p.content_type_id\n        WHERE up.user_id=p_actor AND ct.app_label='financial_aid' AND ct.model=content_model AND p.codename=p_code\n    ) OR EXISTS (\n        SELECT 1 FROM public.auth_user_groups ug JOIN public.auth_group_permissions gp ON gp.group_id=ug.group_id\n        JOIN public.auth_permission p ON p.id=gp.permission_id JOIN public.django_content_type ct ON ct.id=p.content_type_id\n        WHERE ug.user_id=p_actor AND ct.app_label='financial_aid' AND ct.model=content_model AND p.codename=p_code\n    );\nEND;\n",
+      "original_source_sha256": "bbf4e7ba5f79fc61132abd626a3cbc97c77b294902c8851a298491be91d8f28b",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0023_synthetic_submitted_aid.py"
+    },
+    {
+      "name": "jireh_sub_aid_latest",
+      "arguments": [
+        [
+          "p_school",
+          "uuid"
+        ],
+        [
+          "p_year",
+          "uuid"
+        ]
+      ],
+      "result_type": "public.financial_aid_syntheticstudentaiddecision",
+      "body": "\n    SELECT DISTINCT ON (d.submission_id,d.selection_id,d.bucket) d.*\n    FROM public.financial_aid_syntheticstudentaiddecision d\n    JOIN public.financial_aid_syntheticfinalsubmission f ON f.id=d.submission_id\n    JOIN public.financial_aid_aidapplication a ON a.id=f.application_id\n    WHERE a.school_id=p_school AND a.academic_year_id=p_year\n    ORDER BY d.submission_id,d.selection_id,d.bucket,d.revision DESC;\n",
+      "original_source_sha256": "437842d6f9c03632a9f4c0e92ac3c65839d7c870d889b0a3525e6b282f99c06a",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "sql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": true,
+      "provenance": "src/jireh/financial_aid/migrations/0023_synthetic_submitted_aid.py"
+    },
+    {
+      "name": "jireh_sub_aid_audited",
+      "arguments": [
+        [
+          "p_school",
+          "uuid"
+        ],
+        [
+          "p_year",
+          "uuid"
+        ]
+      ],
+      "result_type": "boolean",
+      "body": "\n    SELECT NOT EXISTS (\n        SELECT 1 FROM public.financial_aid_syntheticstudentaiddecision d\n        JOIN public.financial_aid_syntheticfinalsubmission f ON f.id=d.submission_id\n        JOIN public.financial_aid_aidapplication a ON a.id=f.application_id\n        LEFT JOIN public.financial_aid_syntheticstudentaiddecisionaudit audit ON audit.decision_id=d.id\n        WHERE a.school_id=p_school AND a.academic_year_id=p_year AND audit.id IS NULL\n    );\n",
+      "original_source_sha256": "830c99459fd74578be6894972357ac93aec98c7c32e2afd7ac592eb8fd7cb6aa",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "sql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0023_synthetic_submitted_aid.py"
+    },
+    {
+      "name": "jireh_sub_aid_policy_valid",
+      "arguments": [
+        [
+          "p",
+          "jsonb"
+        ]
+      ],
+      "result_type": "boolean",
+      "body": "\nDECLARE r jsonb; code text; k text;\nBEGIN\n    IF NOT public.jireh_sub_aid_keys(p,ARRAY['schema','currency','calculation_version','financial','need','bucket_rules',\n        'limits','stacking','unresolved_evidence','budget_source','context_max_age_seconds',\n        'assessment_max_age_seconds','adjustments','permissions'])\n       OR p->>'schema' IS DISTINCT FROM 'synthetic-submitted-aid-policy-v1' OR p->>'currency' IS DISTINCT FROM 'USD'\n       OR p->>'calculation_version' IS DISTINCT FROM 'synthetic-arithmetic-v1'\n       OR p->>'unresolved_evidence' IS DISTINCT FROM 'WITHHOLD_ALL' OR p->>'budget_source' IS DISTINCT FROM 'PINNED_PLAN_ANNUAL_AID_BUDGET'\n       OR NOT public.jireh_sub_aid_keys(p->'financial',ARRAY['reporting_year','balance_date','min_cents','max_cents','categories'])\n       OR NOT public.jireh_sub_aid_keys(p->'financial'->'categories',ARRAY['income','assets','liabilities','expenses'])\n       OR NOT public.jireh_sub_aid_keys(p->'need',ARRAY['dataset_version','dataset_year','dataset_sha256','crosswalk_sha256',\n           'income_contribution_bps','asset_contribution_bps','rounding'])\n       OR NOT public.jireh_sub_aid_keys(p->'bucket_rules',ARRAY['need','mission','marketing','merit','hardship'])\n       OR NOT public.jireh_sub_aid_keys(p->'limits',ARRAY['student_review_ceiling_cents','household_review_ceiling_cents',\n           'student_award_cap_cents','household_award_cap_cents'])\n       OR NOT public.jireh_sub_aid_keys(p->'stacking',ARRAY['cost_basis','mode','allow_above_recommendation'])\n       OR NOT public.jireh_sub_aid_keys(p->'adjustments',ARRAY['allow_zero_release_from_historical_assessment'])\n       OR p->'permissions' IS DISTINCT FROM '{\"configure\":\"configure_synthetic_aid_policy\", \"assess\":\"assess_synthetic_submitted_aid\", \"decide\":\"decide_synthetic_student_aid\"}'::jsonb THEN\n        RETURN false;\n    END IF;\n    IF public.jireh_sub_aid_cents(p->'financial'->'reporting_year') NOT BETWEEN 1 AND 9999\n       OR public.jireh_sub_aid_cents(p->'need'->'dataset_year') NOT BETWEEN 1 AND 9999\n       OR jsonb_typeof(p->'financial'->'balance_date') IS DISTINCT FROM 'string'\n       OR (p->'financial'->>'balance_date') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'\n       OR EXTRACT(YEAR FROM (p->'financial'->>'balance_date')::date) <> (p->'financial'->>'reporting_year')::integer\n       OR public.jireh_sub_aid_cents(p->'financial'->'min_cents')>public.jireh_sub_aid_cents(p->'financial'->'max_cents')\n       OR jsonb_typeof(p->'need'->'dataset_version') IS DISTINCT FROM 'string'\n       OR jsonb_typeof(p->'need'->'dataset_sha256') IS DISTINCT FROM 'string'\n       OR jsonb_typeof(p->'need'->'crosswalk_sha256') IS DISTINCT FROM 'string'\n       OR p->'need'->>'dataset_version' !~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'\n       OR p->'need'->>'dataset_sha256' !~ '^[0-9a-f]{64}$' OR p->'need'->>'crosswalk_sha256' !~ '^[0-9a-f]{64}$'\n       OR public.jireh_sub_aid_cents(p->'need'->'income_contribution_bps')>10000\n       OR public.jireh_sub_aid_cents(p->'need'->'asset_contribution_bps')>10000\n       OR jsonb_typeof(p->'need'->'rounding') IS DISTINCT FROM 'string'\n       OR p->'need'->>'rounding' NOT IN ('FLOOR','HALF_UP','CEILING')\n       OR jsonb_typeof(p->'stacking'->'cost_basis') IS DISTINCT FROM 'string'\n       OR jsonb_typeof(p->'stacking'->'mode') IS DISTINCT FROM 'string'\n       OR p->'stacking'->>'cost_basis' NOT IN ('NET_TUITION','NET_TUITION_AND_REQUIRED_FEES')\n       OR p->'stacking'->>'mode' NOT IN ('SUM_WITHIN_COST','SINGLE_NONZERO_BUCKET')\n       OR jsonb_typeof(p->'stacking'->'allow_above_recommendation') IS DISTINCT FROM 'boolean'\n       OR jsonb_typeof(p->'adjustments'->'allow_zero_release_from_historical_assessment') IS DISTINCT FROM 'boolean'\n       OR public.jireh_sub_aid_cents(p->'context_max_age_seconds') NOT BETWEEN 1 AND 2147483647\n       OR public.jireh_sub_aid_cents(p->'assessment_max_age_seconds') NOT BETWEEN 1 AND 2147483647 THEN RETURN false; END IF;\n    FOREACH k IN ARRAY ARRAY['income','assets','liabilities','expenses'] LOOP\n        r := p->'financial'->'categories'->k;\n        IF jsonb_typeof(r) IS DISTINCT FROM 'array' OR jsonb_array_length(r)=0\n           OR EXISTS (SELECT 1 FROM jsonb_array_elements(r) x WHERE jsonb_typeof(x)<>'string'\n               OR btrim(x#>>'{}',chr(9)||chr(10)||chr(11)||chr(12)||chr(13)||chr(28)||chr(29)||chr(30)||chr(31)\n                   ||chr(32)||chr(133)||chr(160)||chr(5760)||chr(8192)||chr(8193)||chr(8194)||chr(8195)\n                   ||chr(8196)||chr(8197)||chr(8198)||chr(8199)||chr(8200)||chr(8201)||chr(8202)\n                   ||chr(8232)||chr(8233)||chr(8239)||chr(8287)||chr(12288))='')\n           OR (SELECT COUNT(DISTINCT x) FROM jsonb_array_elements(r) x)<>jsonb_array_length(r) THEN RETURN false; END IF;\n    END LOOP;\n    FOREACH k IN ARRAY ARRAY['student_review_ceiling_cents','household_review_ceiling_cents',\n                             'student_award_cap_cents','household_award_cap_cents'] LOOP\n        PERFORM public.jireh_sub_aid_cents(p->'limits'->k);\n    END LOOP;\n    FOREACH code IN ARRAY ARRAY['need','mission','marketing','merit','hardship'] LOOP\n        r := p->'bucket_rules'->code;\n        IF NOT public.jireh_sub_aid_keys(r,ARRAY['criterion_version','basis_source','numerator','denominator','rounding',\n            'maximum_basis_cents','maximum_recommendation_cents','maximum_award_cents','maximum_evidence_age_seconds'])\n           OR jsonb_typeof(r->'criterion_version') IS DISTINCT FROM 'string'\n           OR r->>'criterion_version' !~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'\n           OR r->>'basis_source' IS DISTINCT FROM (CASE WHEN code='need' THEN 'DERIVED_REGIONAL_NEED_ALLOCATION' ELSE 'VERIFIED_FIXTURE_AMOUNT' END)\n           OR public.jireh_sub_aid_cents(r->'denominator') NOT BETWEEN 1 AND 1000000\n           OR public.jireh_sub_aid_cents(r->'numerator')>public.jireh_sub_aid_cents(r->'denominator')\n           OR jsonb_typeof(r->'rounding') IS DISTINCT FROM 'string'\n           OR r->>'rounding' NOT IN ('FLOOR','HALF_UP','CEILING')\n           OR public.jireh_sub_aid_cents(r->'maximum_evidence_age_seconds') NOT BETWEEN 1 AND 2147483647 THEN RETURN false; END IF;\n        FOREACH k IN ARRAY ARRAY['maximum_basis_cents','maximum_recommendation_cents','maximum_award_cents'] LOOP\n            PERFORM public.jireh_sub_aid_cents(r->k);\n        END LOOP;\n    END LOOP;\n    RETURN true;\nEXCEPTION WHEN invalid_datetime_format OR datetime_field_overflow THEN\n    RETURN false;\nEND;\n",
+      "original_source_sha256": "b19defd1c61600e599822b3b5135022bd411d740b35e3a34c3fe93e4471a3f49",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0023_synthetic_submitted_aid.py"
+    },
+    {
+      "name": "jireh_sub_aid_policy_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nDECLARE allocated numeric; budget numeric;\nBEGIN\n    IF TG_OP<>'INSERT' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Submitted aid policy history is immutable';\n    END IF;\n    IF NOT public.jireh_sub_aid_authority(NEW.created_by_id,NEW.actor_grant_id,NEW.school_id,'configure_synthetic_aid_policy')\n       OR NEW.action_id='00000000-0000-0000-0000-000000000000'::uuid\n       OR NEW.version !~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'\n       OR NEW.created_at>clock_timestamp() OR NEW.updated_at<NEW.created_at\n       OR EXISTS (SELECT 1 FROM public.financial_aid_syntheticaidpolicyrevision\n          WHERE school_id=NEW.school_id AND academic_year_id=NEW.academic_year_id AND created_at>NEW.created_at) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Scoped policy configuration authority required';\n    END IF;\n    IF NOT public.jireh_sub_aid_audited(NEW.school_id,NEW.academic_year_id) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Audit each allocation before changing its school policy';\n    END IF;\n    PERFORM 1 FROM public.schools_academicyear y JOIN public.financial_aid_fictionalschoolplanrevision p\n        ON p.academic_year_id=y.id AND p.school_id=y.school_id\n        WHERE y.id=NEW.academic_year_id AND y.school_id=NEW.school_id AND p.id=NEW.plan_id\n          AND p.created_at<=NEW.created_at FOR UPDATE OF y;\n    IF NOT FOUND OR NEW.revision<>(SELECT COALESCE(MAX(revision),0)+1\n        FROM public.financial_aid_syntheticaidpolicyrevision WHERE school_id=NEW.school_id AND academic_year_id=NEW.academic_year_id)\n       OR NOT public.jireh_sub_aid_policy_valid(NEW.policy_payload)\n       OR NEW.policy_sha256 IS DISTINCT FROM encode(sha256(convert_to(public.jireh_sub_aid_canonical(NEW.policy_payload),'UTF8')),'hex') THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Exact scoped policy version and complete rules required';\n    END IF;\n    SELECT COALESCE(SUM(amount_cents),0) INTO allocated FROM public.jireh_sub_aid_latest(NEW.school_id,NEW.academic_year_id);\n    SELECT public.jireh_sub_aid_cents(plan_payload->'annual_aid_budget_cents') INTO budget\n        FROM public.financial_aid_fictionalschoolplanrevision WHERE id=NEW.plan_id;\n    IF allocated>budget THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Policy budget cannot strand existing commitments';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "7b49490716b8af305549909ad12e9da555430835dba8a4501c2a397bda9a9bfb",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0023_synthetic_submitted_aid.py"
+    },
+    {
+      "name": "jireh_sub_assessment_result_valid",
+      "arguments": [
+        [
+          "result",
+          "jsonb"
+        ],
+        [
+          "policy",
+          "jsonb"
+        ],
+        [
+          "plan",
+          "jsonb"
+        ],
+        [
+          "selections",
+          "jsonb"
+        ]
+      ],
+      "result_type": "boolean",
+      "body": "\nDECLARE s jsonb; b jsonb; current_bucket text; k text; total numeric:=0; student_total numeric;\n    all_ready boolean:=true; student_ready boolean; tuition_total numeric:=0; discount_total numeric:=0;\n    least_tuition numeric; expected_discount numeric; costs numeric; selected_count integer;\nBEGIN\n    IF NOT public.jireh_sub_aid_keys(result,ARRAY['schema','source_version','policy_sha256','plan_id','school_budget_cents',\n        'ready','students','household_recommendation_cents'])\n       OR result->>'schema' IS DISTINCT FROM 'synthetic-submitted-assessment-v1'\n       OR jsonb_typeof(result->'ready') IS DISTINCT FROM 'boolean'\n       OR jsonb_typeof(result->'students') IS DISTINCT FROM 'array' THEN RETURN false; END IF;\n    selected_count := jsonb_array_length(result->'students');\n    IF selected_count NOT BETWEEN 1 AND 2 OR selected_count<>jsonb_array_length(selections)\n       OR (SELECT COUNT(DISTINCT x->'selection_id') FROM jsonb_array_elements(result->'students') x)<>selected_count\n       OR public.jireh_sub_aid_cents(result->'school_budget_cents')<>public.jireh_sub_aid_cents(plan->'annual_aid_budget_cents') THEN\n        RETURN false;\n    END IF;\n    FOR s IN SELECT value FROM jsonb_array_elements(result->'students') LOOP\n        IF NOT public.jireh_sub_aid_keys(s,ARRAY['selection_id','tuition_cents','sibling_discount_cents','required_fee_cents',\n            'cost_ceiling_cents','ready','buckets','recommendation_cents'])\n           OR NOT selections @> jsonb_build_array(s->'selection_id')\n           OR jsonb_typeof(s->'ready') IS DISTINCT FROM 'boolean'\n           OR jsonb_typeof(s->'buckets') IS DISTINCT FROM 'array' OR jsonb_array_length(s->'buckets')<>5\n           OR (SELECT array_agg(x->>'bucket' ORDER BY n) FROM jsonb_array_elements(s->'buckets') WITH ORDINALITY q(x,n))\n               IS DISTINCT FROM ARRAY['need','mission','marketing','merit','hardship'] THEN RETURN false; END IF;\n        FOREACH k IN ARRAY ARRAY['tuition_cents','sibling_discount_cents','required_fee_cents','cost_ceiling_cents'] LOOP\n            PERFORM public.jireh_sub_aid_cents(s->k);\n        END LOOP;\n        IF NOT EXISTS (SELECT 1 FROM jsonb_array_elements(plan->'grade_bands') grade\n                       WHERE grade->'tuition_cents'=s->'tuition_cents')\n           OR public.jireh_sub_aid_cents(s->'sibling_discount_cents')>public.jireh_sub_aid_cents(s->'tuition_cents')\n           OR s->'required_fee_cents' IS DISTINCT FROM plan->'required_fee_cents' THEN RETURN false; END IF;\n        costs := public.jireh_sub_aid_cents(s->'tuition_cents')-public.jireh_sub_aid_cents(s->'sibling_discount_cents')\n            + CASE WHEN policy->'stacking'->>'cost_basis'='NET_TUITION_AND_REQUIRED_FEES'\n              THEN public.jireh_sub_aid_cents(s->'required_fee_cents') ELSE 0 END;\n        IF costs<>public.jireh_sub_aid_cents(s->'cost_ceiling_cents') THEN RETURN false; END IF;\n        tuition_total := tuition_total+public.jireh_sub_aid_cents(s->'tuition_cents');\n        least_tuition := LEAST(least_tuition,public.jireh_sub_aid_cents(s->'tuition_cents'));\n        discount_total := discount_total+public.jireh_sub_aid_cents(s->'sibling_discount_cents');\n        student_ready := true; student_total := 0;\n        FOR b IN SELECT value FROM jsonb_array_elements(s->'buckets') LOOP\n            current_bucket := b->>'bucket';\n            IF NOT public.jireh_sub_aid_keys(b,ARRAY['bucket','state','recommendation_cents'])\n               OR jsonb_typeof(b->'state') IS DISTINCT FROM 'string'\n               OR b->>'state' NOT IN ('ready','missing','unverified','ineligible','stale') THEN RETURN false; END IF;\n            student_ready := student_ready AND b->>'state'='ready';\n            IF result->'ready'='true'::jsonb THEN\n                IF public.jireh_sub_aid_cents(b->'recommendation_cents')>\n                   public.jireh_sub_aid_cents(policy->'bucket_rules'->current_bucket->'maximum_recommendation_cents') THEN RETURN false; END IF;\n                student_total := student_total+public.jireh_sub_aid_cents(b->'recommendation_cents');\n            ELSIF b->'recommendation_cents' IS DISTINCT FROM 'null'::jsonb THEN RETURN false;\n            END IF;\n        END LOOP;\n        IF s->'ready' IS DISTINCT FROM to_jsonb(student_ready) THEN RETURN false; END IF;\n        all_ready := all_ready AND student_ready;\n        IF result->'ready'='true'::jsonb THEN\n            IF student_total<>public.jireh_sub_aid_cents(s->'recommendation_cents')\n               OR student_total>public.jireh_sub_aid_cents(policy->'limits'->'student_review_ceiling_cents') THEN RETURN false; END IF;\n            total := total+student_total;\n        ELSIF s->'recommendation_cents' IS DISTINCT FROM 'null'::jsonb THEN RETURN false;\n        END IF;\n    END LOOP;\n    expected_discount := CASE WHEN selected_count=2 THEN\n        floor((2*least_tuition*public.jireh_sub_aid_cents(plan->'sibling_discount_bps')+10000)/20000) ELSE 0 END;\n    IF discount_total<>expected_discount OR result->'ready' IS DISTINCT FROM to_jsonb(all_ready) THEN RETURN false; END IF;\n    IF all_ready THEN\n        IF total<>public.jireh_sub_aid_cents(result->'household_recommendation_cents')\n           OR total>public.jireh_sub_aid_cents(policy->'limits'->'household_review_ceiling_cents') THEN RETURN false; END IF;\n    ELSIF result->'household_recommendation_cents' IS DISTINCT FROM 'null'::jsonb THEN RETURN false;\n    END IF;\n    RETURN true;\nEND;\n",
+      "original_source_sha256": "fd2a6599a011cc020e717dd629981bd650d16a3087b1745decf2760b4c4d7f53",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0023_synthetic_submitted_aid.py"
+    },
+    {
+      "name": "jireh_sub_assessment_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nDECLARE f public.financial_aid_syntheticfinalsubmission; a public.financial_aid_aidapplication;\n    p public.financial_aid_syntheticaidpolicyrevision; plan public.financial_aid_fictionalschoolplanrevision; current_version integer;\nBEGIN\n    IF TG_OP<>'INSERT' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Submitted assessment evidence is immutable';\n    END IF;\n    SELECT * INTO f FROM public.financial_aid_syntheticfinalsubmission WHERE id=NEW.submission_id;\n    SELECT * INTO a FROM public.financial_aid_aidapplication WHERE id=f.application_id;\n    IF NOT FOUND OR NOT public.jireh_sub_aid_authority(NEW.actor_user_id,NEW.actor_grant_id,a.school_id,'assess_synthetic_submitted_aid')\n       OR NEW.actor_user_id=f.actor_user_id OR EXISTS (SELECT 1 FROM public.schools_householdaccess\n          WHERE household_id=a.household_id AND user_id=NEW.actor_user_id AND is_active) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Independent scoped assessment authority required';\n    END IF;\n    IF NOT public.jireh_sub_aid_audited(a.school_id,a.academic_year_id) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Audit each allocation before creating another assessment';\n    END IF;\n    current_version := public.jireh_amendment_scope(f.id,true);\n    SELECT * INTO p FROM public.financial_aid_syntheticaidpolicyrevision WHERE id=NEW.policy_id;\n    SELECT * INTO plan FROM public.financial_aid_fictionalschoolplanrevision WHERE id=NEW.plan_id;\n    IF NOT FOUND OR p.school_id IS DISTINCT FROM a.school_id OR p.academic_year_id IS DISTINCT FROM a.academic_year_id\n       OR p.plan_id IS DISTINCT FROM NEW.plan_id OR f.plan_id IS DISTINCT FROM NEW.plan_id\n       OR p.id IS DISTINCT FROM (SELECT id FROM public.financial_aid_syntheticaidpolicyrevision\n           WHERE school_id=a.school_id AND academic_year_id=a.academic_year_id ORDER BY revision DESC LIMIT 1)\n       OR NEW.source_version<>current_version\n       OR (NEW.source_version>1 AND NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticamendmentdecision d\n           JOIN public.financial_aid_syntheticamendmentreceipt r ON r.id=d.request_id\n           WHERE d.id=NEW.source_decision_id AND d.submission_id=f.id AND d.applied_version=NEW.source_version\n             AND d.outcome='APPROVED' AND r.purpose='CORRECTION_REQUEST')) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Current submitted version and pinned policy required';\n    END IF;\n    IF EXISTS (SELECT 1 FROM public.financial_aid_syntheticsubmittedassessment prior\n           WHERE prior.submission_id=f.id AND (prior.created_at,prior.id)>=(NEW.created_at,NEW.id))\n       OR NEW.assessed_at<public.jireh_amendment_base_created(f.id,current_version) OR NEW.assessed_at<p.created_at\n       OR NEW.assessed_at>NEW.created_at OR NEW.created_at>clock_timestamp() OR NEW.updated_at<NEW.created_at\n       OR NEW.valid_until>NEW.assessed_at+(p.policy_payload->>'assessment_max_age_seconds')::double precision*interval '1 second'\n       OR NEW.action_id='00000000-0000-0000-0000-000000000000'::uuid\n       OR NEW.fixture_id='00000000-0000-0000-0000-000000000000'::uuid\n       OR octet_length(NEW.evidence_ciphertext) NOT BETWEEN 29 AND 262172\n       OR NEW.evidence_sha256 IS DISTINCT FROM encode(sha256(NEW.evidence_ciphertext),'hex')\n       OR NEW.result_payload->'source_version' IS DISTINCT FROM to_jsonb(NEW.source_version)\n       OR NEW.result_payload->>'policy_sha256' IS DISTINCT FROM p.policy_sha256\n       OR NEW.result_payload->>'plan_id' IS DISTINCT FROM NEW.plan_id::text\n       OR NOT public.jireh_sub_assessment_result_valid(NEW.result_payload,p.policy_payload,plan.plan_payload,f.selection_ids) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Bound encrypted assessment and normalized result required';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "4c890f6d64aef52beb6eb395e75a2442a8a932020350d7414fd4cca966d2d3fb",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0023_synthetic_submitted_aid.py"
+    },
+    {
+      "name": "jireh_sub_decision_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nDECLARE f public.financial_aid_syntheticfinalsubmission; a public.financial_aid_aidapplication;\n    assessment public.financial_aid_syntheticsubmittedassessment; policy public.financial_aid_syntheticaidpolicyrevision;\n    head public.financial_aid_syntheticaidpolicyrevision; prior public.financial_aid_syntheticstudentaiddecision;\n    student jsonb; bucket_result jsonb; current_version integer; release boolean; old_amount numeric:=0;\n    allocated numeric; household_total numeric; student_total numeric; budget numeric; nonzero integer;\nBEGIN\n    IF TG_OP<>'INSERT' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Student aid decision history is immutable';\n    END IF;\n    SELECT * INTO f FROM public.financial_aid_syntheticfinalsubmission WHERE id=NEW.submission_id;\n    SELECT * INTO a FROM public.financial_aid_aidapplication WHERE id=f.application_id;\n    IF NOT FOUND OR NOT public.jireh_sub_aid_authority(NEW.actor_user_id,NEW.actor_grant_id,a.school_id,'decide_synthetic_student_aid')\n       OR NEW.actor_user_id=f.actor_user_id OR EXISTS (SELECT 1 FROM public.schools_householdaccess\n          WHERE household_id=a.household_id AND user_id=NEW.actor_user_id AND is_active) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Independent scoped student aid decision authority required';\n    END IF;\n    IF NOT public.jireh_sub_aid_audited(a.school_id,a.academic_year_id) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Audit each allocation before the next decision';\n    END IF;\n    current_version := public.jireh_amendment_scope(f.id,false);\n    SELECT * INTO assessment FROM public.financial_aid_syntheticsubmittedassessment WHERE id=NEW.assessment_id;\n    SELECT * INTO policy FROM public.financial_aid_syntheticaidpolicyrevision WHERE id=assessment.policy_id;\n    SELECT * INTO head FROM public.financial_aid_syntheticaidpolicyrevision\n        WHERE school_id=a.school_id AND academic_year_id=a.academic_year_id ORDER BY revision DESC LIMIT 1;\n    IF NOT FOUND OR assessment.submission_id IS DISTINCT FROM f.id OR policy.school_id IS DISTINCT FROM a.school_id\n       OR policy.academic_year_id IS DISTINCT FROM a.academic_year_id\n       OR NOT f.selection_ids @> jsonb_build_array(NEW.selection_id::text)\n       OR NOT EXISTS (SELECT 1 FROM public.financial_aid_aidapplicationstudent\n           WHERE id=NEW.selection_id AND application_id=a.id)\n       OR NEW.created_at<assessment.created_at OR NEW.created_at>clock_timestamp() OR NEW.updated_at<NEW.created_at\n       OR NEW.action_id='00000000-0000-0000-0000-000000000000'::uuid\n       OR octet_length(NEW.reason_ciphertext) NOT BETWEEN 29 AND 16412 THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Exact scoped assessment and encrypted decision reason required';\n    END IF;\n    SELECT * INTO prior FROM public.jireh_sub_aid_latest(a.school_id,a.academic_year_id)\n        WHERE submission_id=f.id AND selection_id=NEW.selection_id AND bucket=NEW.bucket;\n    IF prior.id IS NOT NULL THEN\n        IF NEW.supersedes_id IS DISTINCT FROM prior.id OR NEW.revision<>prior.revision+1 OR NEW.created_at<prior.created_at THEN\n            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Exact current student bucket predecessor required';\n        END IF;\n        old_amount := prior.amount_cents;\n    ELSIF NEW.supersedes_id IS NOT NULL OR NEW.revision<>1 THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Initial student bucket revision required';\n    END IF;\n    release := NEW.amount_cents=0 AND prior.id IS NOT NULL AND prior.amount_cents>0 AND prior.assessment_id=assessment.id\n        AND policy.policy_payload->'adjustments'->'allow_zero_release_from_historical_assessment'='true'::jsonb;\n    IF NOT release AND (\n        assessment.source_version<>current_version OR assessment.policy_id<>head.id\n        OR assessment.id IS DISTINCT FROM (SELECT id FROM public.financial_aid_syntheticsubmittedassessment\n            WHERE submission_id=f.id ORDER BY created_at DESC,id DESC LIMIT 1)\n        OR assessment.valid_until<=clock_timestamp() OR assessment.result_payload->'ready' IS DISTINCT FROM 'true'::jsonb\n        OR EXISTS (SELECT 1 FROM public.financial_aid_syntheticamendmentdecision d\n            JOIN public.financial_aid_syntheticamendmentreceipt r ON r.id=d.request_id\n            WHERE d.submission_id=f.id AND d.outcome='APPROVED' AND r.purpose='WITHDRAWAL_REQUEST')\n    ) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Current resolved submitted assessment required for a new allocation';\n    END IF;\n    SELECT x INTO student FROM jsonb_array_elements(assessment.result_payload->'students') x\n        WHERE x->>'selection_id'=NEW.selection_id::text;\n    SELECT x INTO bucket_result FROM jsonb_array_elements(student->'buckets') x WHERE x->>'bucket'=NEW.bucket;\n    IF NOT FOUND THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Selected student and bucket assessment required';\n    END IF;\n    SELECT COALESCE(SUM(amount_cents),0),\n        COALESCE(SUM(amount_cents) FILTER (WHERE submission_id=f.id),0),\n        COALESCE(SUM(amount_cents) FILTER (WHERE submission_id=f.id AND selection_id=NEW.selection_id),0),\n        COUNT(*) FILTER (WHERE submission_id=f.id AND selection_id=NEW.selection_id AND amount_cents>0)\n        INTO allocated,household_total,student_total,nonzero FROM public.jireh_sub_aid_latest(a.school_id,a.academic_year_id);\n    allocated := allocated-old_amount+NEW.amount_cents;\n    household_total := household_total-old_amount+NEW.amount_cents;\n    student_total := student_total-old_amount+NEW.amount_cents;\n    nonzero := nonzero-(CASE WHEN old_amount>0 THEN 1 ELSE 0 END)+(CASE WHEN NEW.amount_cents>0 THEN 1 ELSE 0 END);\n    SELECT public.jireh_sub_aid_cents(plan_payload->'annual_aid_budget_cents') INTO budget\n        FROM public.financial_aid_fictionalschoolplanrevision WHERE id=head.plan_id;\n    IF NOT release AND (\n        NEW.amount_cents>public.jireh_sub_aid_cents(policy.policy_payload->'bucket_rules'->NEW.bucket->'maximum_award_cents')\n        OR (policy.policy_payload->'stacking'->'allow_above_recommendation'='false'::jsonb\n            AND NEW.amount_cents>public.jireh_sub_aid_cents(bucket_result->'recommendation_cents'))\n        OR student_total>public.jireh_sub_aid_cents(student->'cost_ceiling_cents')\n        OR student_total>public.jireh_sub_aid_cents(policy.policy_payload->'limits'->'student_award_cap_cents')\n        OR household_total>public.jireh_sub_aid_cents(policy.policy_payload->'limits'->'household_award_cap_cents')\n        OR (policy.policy_payload->'stacking'->>'mode'='SINGLE_NONZERO_BUCKET' AND nonzero>1)\n        OR allocated>budget\n    ) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Student aid amount exceeds explicit policy, tuition, stacking or shared budget';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "85235396bde8a3049450956947279b70c7d1308fdb2585157a5572f93a74e6df",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0023_synthetic_submitted_aid.py"
+    },
+    {
+      "name": "jireh_sub_decision_audit_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nDECLARE d public.financial_aid_syntheticstudentaiddecision; f public.financial_aid_syntheticfinalsubmission;\n    a public.financial_aid_aidapplication; assessment public.financial_aid_syntheticsubmittedassessment;\n    policy public.financial_aid_syntheticaidpolicyrevision; prior public.financial_aid_syntheticstudentaiddecision;\n    allocated numeric; household_total numeric; student_total numeric; budget numeric; release boolean; expected jsonb;\nBEGIN\n    IF TG_OP<>'INSERT' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Student aid decision audit is immutable';\n    END IF;\n    SELECT * INTO d FROM public.financial_aid_syntheticstudentaiddecision WHERE id=NEW.decision_id;\n    SELECT * INTO f FROM public.financial_aid_syntheticfinalsubmission WHERE id=d.submission_id;\n    SELECT * INTO a FROM public.financial_aid_aidapplication WHERE id=f.application_id;\n    IF NOT FOUND OR NEW.actor_user_id IS DISTINCT FROM d.actor_user_id OR NEW.action_id IS DISTINCT FROM d.action_id\n       OR NEW.created_at<d.created_at OR NEW.created_at>clock_timestamp() OR NEW.updated_at<NEW.created_at\n       OR NOT public.jireh_sub_aid_authority(d.actor_user_id,d.actor_grant_id,a.school_id,'decide_synthetic_student_aid') THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Atomic student aid audit actor and action required';\n    END IF;\n    IF d.id IS DISTINCT FROM (SELECT id FROM public.jireh_sub_aid_latest(a.school_id,a.academic_year_id)\n        WHERE submission_id=f.id AND selection_id=d.selection_id AND bucket=d.bucket) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Current decision must be audited before another adjustment';\n    END IF;\n    SELECT * INTO assessment FROM public.financial_aid_syntheticsubmittedassessment WHERE id=d.assessment_id;\n    SELECT * INTO policy FROM public.financial_aid_syntheticaidpolicyrevision WHERE id=assessment.policy_id;\n    SELECT * INTO prior FROM public.financial_aid_syntheticstudentaiddecision WHERE id=d.supersedes_id;\n    SELECT COALESCE(SUM(amount_cents),0), COALESCE(SUM(amount_cents) FILTER (WHERE submission_id=f.id),0),\n        COALESCE(SUM(amount_cents) FILTER (WHERE submission_id=f.id AND selection_id=d.selection_id),0)\n        INTO allocated,household_total,student_total FROM public.jireh_sub_aid_latest(a.school_id,a.academic_year_id);\n    SELECT public.jireh_sub_aid_cents(plan.plan_payload->'annual_aid_budget_cents') INTO budget\n        FROM public.financial_aid_syntheticaidpolicyrevision head JOIN public.financial_aid_fictionalschoolplanrevision plan ON plan.id=head.plan_id\n        WHERE head.school_id=a.school_id AND head.academic_year_id=a.academic_year_id ORDER BY head.revision DESC LIMIT 1;\n    release := d.amount_cents=0 AND prior.id IS NOT NULL AND prior.amount_cents>0 AND prior.assessment_id=assessment.id\n        AND policy.policy_payload->'adjustments'->'allow_zero_release_from_historical_assessment'='true'::jsonb;\n    expected := jsonb_build_object('schema','synthetic-student-aid-decision-audit-v1',\n        'submission_id',f.id::text,'assessment_id',assessment.id::text,'policy_id',policy.id::text,\n        'selection_id',d.selection_id::text,'bucket',d.bucket,'revision',d.revision,\n        'supersedes_id',prior.id::text,'source_version',assessment.source_version,\n        'previous_amount_cents',COALESCE(prior.amount_cents,0),'amount_cents',d.amount_cents,\n        'student_total_cents',student_total,'household_total_cents',household_total,\n        'school_allocated_cents',allocated,'school_budget_cents',budget,'release',release);\n    IF NEW.metadata IS DISTINCT FROM expected THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Exact checked student aid budget audit required';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "21cf26cb265a98ed0ed24ff8fd587fa55ab6ab2830e5355f605a07a3b5b56b6d",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0023_synthetic_submitted_aid.py"
+    },
+    {
+      "name": "jireh_sub_decision_atomic_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nBEGIN\n    IF NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticstudentaiddecisionaudit audit\n        WHERE audit.decision_id=NEW.id AND audit.actor_user_id=NEW.actor_user_id AND audit.action_id=NEW.action_id) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Student aid decision requires its atomic audit';\n    END IF;\n    RETURN NULL;\nEND;\n",
+      "original_source_sha256": "33012cb0c28a96a739328fe99f74036286bd25b874ca1b587baeb9c61d79a7a1",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments.",
+        "Execute as the explicitly configured NOLOGIN function owner."
+      ],
+      "language": "plpgsql",
+      "security_definer": true,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0023_synthetic_submitted_aid.py"
+    },
+    {
+      "name": "jireh_grant_binding_protect",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nBEGIN\n    IF TG_OP = 'DELETE' THEN\n        RAISE EXCEPTION USING ERRCODE = '23514',\n            MESSAGE = 'Jireh access grants cannot be deleted; revoke instead';\n    END IF;\n\n    IF NEW.id IS DISTINCT FROM OLD.id\n       OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN\n        RAISE EXCEPTION USING ERRCODE = '23514',\n            MESSAGE = 'Jireh existing grant identity is immutable';\n    END IF;\n\n    IF TG_TABLE_NAME = 'schools_householdaccess' THEN\n        IF NEW.user_id IS DISTINCT FROM OLD.user_id\n           OR NEW.household_id IS DISTINCT FROM OLD.household_id THEN\n            RAISE EXCEPTION USING ERRCODE = '23514',\n                MESSAGE = 'Jireh existing household grant binding is immutable';\n        END IF;\n\n    ELSIF TG_TABLE_NAME = 'schools_schoolstaffaccess' THEN\n        IF NEW.user_id IS DISTINCT FROM OLD.user_id\n           OR NEW.school_id IS DISTINCT FROM OLD.school_id\n           OR NEW.role IS DISTINCT FROM OLD.role THEN\n            RAISE EXCEPTION USING ERRCODE = '23514',\n                MESSAGE = 'Jireh existing staff grant binding is immutable';\n        END IF;\n\n    ELSE\n        RAISE EXCEPTION USING ERRCODE = '23514',\n            MESSAGE = 'Unsupported access grant trigger table';\n    END IF;\n\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "5b73e1307352be4a2f4d46079761bacc0bc9409a48916d1e25e44c7e4b1a355b",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/schools/migrations/0004_pg_grant_guards.py"
+    },
+    {
+      "name": "jireh_capture_grant_transition",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nDECLARE\n    v_school_id uuid;\n    v_scope_id uuid;\n    v_kind varchar(16);\n    v_action varchar(16);\nBEGIN\n    IF TG_TABLE_NAME = 'schools_householdaccess' THEN\n        SELECT school_id INTO v_school_id\n          FROM public.schools_household WHERE id = NEW.household_id;\n        v_scope_id := NEW.household_id;\n        v_kind := 'HOUSEHOLD';\n    ELSIF TG_TABLE_NAME = 'schools_schoolstaffaccess' THEN\n        v_school_id := NEW.school_id;\n        v_scope_id := NEW.school_id;\n        v_kind := 'STAFF';\n    ELSE\n        RAISE EXCEPTION USING ERRCODE = '23514',\n            MESSAGE = 'Unsupported Jireh grant event source';\n    END IF;\n    IF v_school_id IS NULL THEN\n        RAISE EXCEPTION USING ERRCODE = '23514',\n            MESSAGE = 'Jireh grant school not found';\n    END IF;\n    IF TG_OP = 'INSERT' THEN\n        v_action := 'CREATED';\n    ELSIF NEW.is_active IS NOT DISTINCT FROM OLD.is_active THEN\n        RETURN NEW;\n    ELSIF NEW.is_active THEN\n        v_action := 'REACTIVATED';\n    ELSE\n        v_action := 'REVOKED';\n    END IF;\n\n    INSERT INTO public.schools_granttransitionevent (\n        id, created_at, updated_at, school_id, grant_kind,\n        grant_id, scope_id, subject_user_id, action, is_active, database_role\n    ) VALUES (\n        gen_random_uuid(), clock_timestamp(), clock_timestamp(),\n        v_school_id, v_kind, NEW.id, v_scope_id, NEW.user_id::text,\n        v_action, NEW.is_active, SESSION_USER\n    );\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "27098fedee0ca8b25bdd378129442416729624f3610c0754826f9c72ef844b17",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments.",
+        "Replace CURRENT_USER with SESSION_USER only in the database_role insertion value.",
+        "Execute as the explicitly configured NOLOGIN function owner."
+      ],
+      "language": "plpgsql",
+      "security_definer": true,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/schools/migrations/0005_grant_transition_events.py"
+    },
+    {
+      "name": "jireh_protect_grant_transition_event",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nBEGIN\n    RAISE EXCEPTION USING ERRCODE = '23514',\n        MESSAGE = 'Jireh grant event rows cannot be updated or deleted';\nEND;\n",
+      "original_source_sha256": "6f8b30dc12eeb56df6fd8bd5bab4cfe81bd768d0bf1f2fcda3afa742ec950644",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/schools/migrations/0005_grant_transition_events.py"
+    },
+    {
+      "name": "jireh_setup_intent_immutable",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\n            BEGIN\n                RAISE EXCEPTION USING ERRCODE = '23514',\n                    MESSAGE = 'School setup intent evidence is immutable';\n            END;\n            ",
+      "original_source_sha256": "9ba727ba56d85cc5e76f1cf96cb89ea5d3e6281d7c860c5154ab05f2a8cb55d1",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/schools/migrations/0023_school_setup_intent.py"
+    },
+    {
+      "name": "jireh_contributor_decision_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nDECLARE\n    target_school uuid;\n    target_application uuid;\nBEGIN\n    IF TG_OP <> 'INSERT' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Contributor review decision is immutable';\n    END IF;\n    SELECT a.school_id, a.id INTO target_school, target_application FROM public.financial_aid_aidapplication a\n    JOIN public.schools_fictionalcontributorexception m ON m.application_id=a.id\n    WHERE m.id=NEW.marker_id;\n\n    -- Match the HTTP writer's order and keep direct authority stable until commit.\n    PERFORM 1 FROM public.schools_school WHERE id=target_school FOR UPDATE;\n    PERFORM 1 FROM public.schools_schoolstaffaccess WHERE school_id=target_school AND user_id=NEW.decided_by_id FOR UPDATE;\n    PERFORM 1 FROM public.auth_user WHERE id=NEW.decided_by_id FOR UPDATE;\n    PERFORM 1 FROM public.auth_user_user_permissions up\n    JOIN public.auth_permission p ON p.id=up.permission_id\n    JOIN public.django_content_type t ON t.id=p.content_type_id\n    WHERE up.user_id=NEW.decided_by_id AND t.app_label='schools' AND t.model='fictionalcontributorexception'\n      AND p.codename='view_fictionalcontributorexception' FOR UPDATE OF up;\n    PERFORM 1 FROM public.financial_aid_aidapplication WHERE id=target_application FOR UPDATE;\n    IF NOT EXISTS (\n        SELECT 1 FROM public.schools_fictionalcontributorexception m\n        JOIN public.financial_aid_aidapplication a ON a.id=m.application_id\n        JOIN public.schools_academicyear y ON y.id=a.academic_year_id AND y.school_id=a.school_id\n        JOIN public.schools_household h ON h.id=a.household_id AND h.school_id=a.school_id\n        JOIN public.schools_school s ON s.id=a.school_id\n        JOIN public.schools_schoolstaffaccess g ON g.school_id=s.id AND g.role='AID_DIRECTOR'\n        JOIN public.auth_user u ON u.id=g.user_id\n        JOIN public.auth_user_user_permissions up ON up.user_id=u.id\n        JOIN public.auth_permission p ON p.id=up.permission_id\n        JOIN public.django_content_type t ON t.id=p.content_type_id\n        WHERE m.id=NEW.marker_id AND a.status='DRAFT' AND u.id=NEW.decided_by_id\n          AND s.is_active AND h.is_active AND g.is_active AND u.is_active\n          AND t.app_label='schools' AND t.model='fictionalcontributorexception'\n          AND p.codename='view_fictionalcontributorexception'\n    ) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Invalid contributor decision scope';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "835cb4e3bb46dadf66cf1070a563ec3ba0fc1e49d94916ddd9c5a486a4bf0697",
+      "transformations": [
+        "Schema-qualify relation and routine identifiers outside quoted text and comments."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/schools/migrations/0028_fictional_contributor_decision.py"
+    }
+  ],
+  "triggers": [
+    {
+      "table": "financial_aid_syntheticfinalsubmission",
+      "name": "jireh_final_snapshot_guard",
+      "routine_signature": "public.jireh_final_snapshot_guard()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_syntheticfinalsubmission",
+      "name": "jireh_final_commit_guard",
+      "routine_signature": "public.jireh_final_commit_guard()",
+      "trigger_type": 5,
+      "deferred": true,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_syntheticfinalsubmissionaudit",
+      "name": "jireh_final_audit_guard",
+      "routine_signature": "public.jireh_final_audit_guard()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_syntheticamendmentreceipt",
+      "name": "jireh_amendment_receipt_guard",
+      "routine_signature": "public.jireh_amendment_receipt_guard()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_syntheticamendmentproposal",
+      "name": "jireh_amendment_proposal_guard",
+      "routine_signature": "public.jireh_amendment_proposal_guard()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_syntheticamendmentdecision",
+      "name": "jireh_amendment_decision_guard",
+      "routine_signature": "public.jireh_amendment_decision_guard()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_fictionalneeddecision",
+      "name": "jireh_need_decision_protect",
+      "routine_signature": "public.jireh_need_decision_protect()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_fictionalincomeevidencereview",
+      "name": "jireh_income_evidence_review_guard",
+      "routine_signature": "public.jireh_income_evidence_review_guard()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_syntheticpaymentevent",
+      "name": "jireh_fixture_payment_event_guard",
+      "routine_signature": "public.jireh_fixture_payment_event_guard()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_syntheticintakewindow",
+      "name": "jireh_final_intake_guard",
+      "routine_signature": "public.jireh_final_intake_guard()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_aidapplication",
+      "name": "jireh_final_state_guard",
+      "routine_signature": "public.jireh_final_state_guard()",
+      "trigger_type": 23,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_syntheticquestionnairedraft",
+      "name": "jireh_00_final_evidence_lock",
+      "routine_signature": "public.jireh_final_evidence_lock()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_financialdocument",
+      "name": "jireh_00_final_evidence_lock",
+      "routine_signature": "public.jireh_final_evidence_lock()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_syntheticconsentreceipt",
+      "name": "jireh_00_final_evidence_lock",
+      "routine_signature": "public.jireh_final_evidence_lock()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_syntheticpendingpayment",
+      "name": "jireh_00_final_evidence_lock",
+      "routine_signature": "public.jireh_final_evidence_lock()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_aidapplicationstudent",
+      "name": "jireh_00_final_evidence_lock",
+      "routine_signature": "public.jireh_final_evidence_lock()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_syntheticpendingpayment",
+      "name": "jireh_final_attempt_window_guard",
+      "routine_signature": "public.jireh_final_attempt_window_guard()",
+      "trigger_type": 23,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_syntheticpendingpayment",
+      "name": "jireh_fixture_settlement_retry_guard",
+      "routine_signature": "public.jireh_fixture_settlement_retry_guard()",
+      "trigger_type": 7,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "schools_householdaccess",
+      "name": "jireh_household_consent_epoch",
+      "routine_signature": "public.jireh_household_consent_epoch()",
+      "trigger_type": 19,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "schools_fictionalcontributordecision",
+      "name": "jireh_contributor_decision_guard",
+      "routine_signature": "public.jireh_contributor_decision_guard()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "schools_householdaccess",
+      "name": "jireh_household_access_identity_protect",
+      "routine_signature": "public.jireh_grant_binding_protect()",
+      "trigger_type": 27,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "schools_schoolstaffaccess",
+      "name": "jireh_school_staff_access_identity_protect",
+      "routine_signature": "public.jireh_grant_binding_protect()",
+      "trigger_type": 27,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "schools_granttransitionevent",
+      "name": "jireh_grant_transition_append_only",
+      "routine_signature": "public.jireh_protect_grant_transition_event()",
+      "trigger_type": 27,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "schools_householdaccess",
+      "name": "jireh_household_grant_transition_capture",
+      "routine_signature": "public.jireh_capture_grant_transition()",
+      "trigger_type": 21,
+      "deferred": false,
+      "update_columns": [
+        "is_active"
+      ]
+    },
+    {
+      "table": "schools_schoolstaffaccess",
+      "name": "jireh_staff_grant_transition_capture",
+      "routine_signature": "public.jireh_capture_grant_transition()",
+      "trigger_type": 21,
+      "deferred": false,
+      "update_columns": [
+        "is_active"
+      ]
+    },
+    {
+      "table": "schools_schoolsetupintent",
+      "name": "jireh_setup_intent_protect_trigger",
+      "routine_signature": "public.jireh_setup_intent_immutable()",
+      "trigger_type": 27,
+      "deferred": false,
+      "update_columns": []
+    },
+    {
+      "table": "financial_aid_syntheticaidpolicyrevision",
+      "name": "jireh_sub_aid_policy_guard",
+      "routine_signature": "public.jireh_sub_aid_policy_guard()",
+      "trigger_type": 31,
+      "deferred": false
+    },
+    {
+      "table": "financial_aid_syntheticsubmittedassessment",
+      "name": "jireh_sub_assessment_guard",
+      "routine_signature": "public.jireh_sub_assessment_guard()",
+      "trigger_type": 31,
+      "deferred": false
+    },
+    {
+      "table": "financial_aid_syntheticstudentaiddecision",
+      "name": "jireh_sub_decision_guard",
+      "routine_signature": "public.jireh_sub_decision_guard()",
+      "trigger_type": 31,
+      "deferred": false
+    },
+    {
+      "table": "financial_aid_syntheticstudentaiddecisionaudit",
+      "name": "jireh_sub_decision_audit_guard",
+      "routine_signature": "public.jireh_sub_decision_audit_guard()",
+      "trigger_type": 31,
+      "deferred": false
+    },
+    {
+      "table": "financial_aid_syntheticstudentaiddecision",
+      "name": "jireh_sub_decision_atomic_guard",
+      "routine_signature": "public.jireh_sub_decision_atomic_guard()",
+      "trigger_type": 5,
+      "deferred": true
+    }
+  ],
+  "baseline_trigger_bindings": [
+    {
+      "table": "financial_aid_aidapplication",
+      "name": "jireh_tenant_app_guard",
+      "routine_signature": "public.jireh_tenant_reference_guard()",
+      "trigger_type": 23,
+      "deferred": false,
+      "update_columns": [],
+      "source_file": "src/jireh/financial_aid/migrations/0004_pg_tenant_triggers.py",
+      "source_file_sha256": "e1167e35cd4eebdd144c475777daaee07a6d5a12484a42d1d9ed74cc6817ac6d"
+    },
+    {
+      "table": "financial_aid_aidapplicationstudent",
+      "name": "jireh_tenant_selection_guard",
+      "routine_signature": "public.jireh_tenant_reference_guard()",
+      "trigger_type": 23,
+      "deferred": false,
+      "update_columns": [],
+      "source_file": "src/jireh/financial_aid/migrations/0004_pg_tenant_triggers.py",
+      "source_file_sha256": "e1167e35cd4eebdd144c475777daaee07a6d5a12484a42d1d9ed74cc6817ac6d"
+    },
+    {
+      "table": "financial_aid_aidapplicationstudent",
+      "name": "jireh_selection_history_guard",
+      "routine_signature": "public.jireh_selection_history_guard()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": [],
+      "source_file": "src/jireh/financial_aid/migrations/0019_child_selection_history.py",
+      "source_file_sha256": "f5980dbe4024a93f8ac3c9ddd8ec05e94e17ee02d8faeb3d1a2ce38a3e1d2235"
+    },
+    {
+      "table": "financial_aid_aidapplicationstudent",
+      "name": "jireh_synthetic_selection_freeze",
+      "routine_signature": "public.jireh_synthetic_selection_integrity()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": [],
+      "source_file": "src/jireh/financial_aid/migrations/0005_syntheticaidsubmission.py",
+      "source_file_sha256": "44289778860b3fb7d1f7986c156cbb54b0e4e00d6362de88332389fe5a02a013"
+    },
+    {
+      "table": "financial_aid_financialdocument",
+      "name": "jireh_document_metadata_guard",
+      "routine_signature": "public.jireh_document_scope_guard()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": [],
+      "source_file": "src/jireh/financial_aid/migrations/0007_financialdocument_lifecycle.py",
+      "source_file_sha256": "a8d08730f253b244bd71dc3c8025ad720803ac122d67b9008e79022c13ae9e8f"
+    },
+    {
+      "table": "financial_aid_syntheticconsentreceipt",
+      "name": "jireh_syn_consent_guard",
+      "routine_signature": "public.jireh_syn_consent_guard()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": [],
+      "source_file": "src/jireh/financial_aid/migrations/0017_synthetic_consent_receipts.py",
+      "source_file_sha256": "282a89068c7634d1b826a156ff92fa6af4a93774858e96b9f83332064de53a4a"
+    },
+    {
+      "table": "financial_aid_syntheticpendingpayment",
+      "name": "jireh_pending_consent_guard",
+      "routine_signature": "public.jireh_pending_consent_guard()",
+      "trigger_type": 23,
+      "deferred": false,
+      "update_columns": [],
+      "source_file": "src/jireh/financial_aid/migrations/0018_bind_pending_payment_consent.py",
+      "source_file_sha256": "40d386f0f539b07cfa83f282831338f6c9a3a62f81fcab2f4204da660dc7530a"
+    },
+    {
+      "table": "financial_aid_syntheticpendingpayment",
+      "name": "jireh_synthetic_pending_payment_guard",
+      "routine_signature": "public.jireh_synthetic_pending_payment_guard()",
+      "trigger_type": 31,
+      "deferred": false,
+      "update_columns": [],
+      "source_file": "src/jireh/financial_aid/migrations/0016_synthetic_pending_payment.py",
+      "source_file_sha256": "a8702fe5cdc3ad9c8166598e6065b6adc67b6eeba91e67a721de89441092777a"
+    },
+    {
+      "table": "financial_aid_syntheticquestionnairedraft",
+      "name": "jireh_syn_questionnaire_guard",
+      "routine_signature": "public.jireh_syn_questionnaire_guard()",
+      "trigger_type": 23,
+      "deferred": false,
+      "update_columns": [],
+      "source_file": "src/jireh/financial_aid/migrations/0008_synthetic_questionnaire.py",
+      "source_file_sha256": "8fc2f668f003066e03f55497135a7b6e67ff3a4ae8d3c3bad1b1b7219f64b918"
+    }
+  ]
+}

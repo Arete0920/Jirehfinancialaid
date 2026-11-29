@@ -29,6 +29,10 @@ def _disposable_database():
 
 
 def financial_profile_available():
+    from .restricted_admission import restricted_profile_available, restricted_profile_requested
+
+    if restricted_profile_requested():
+        return restricted_profile_available("customer")
     startup = os.environ.get("DJANGO_SETTINGS_MODULE")
     scopes = getattr(settings, "JIREH_FINANCIAL_FIXTURE_SCOPES", ())
     key = getattr(settings, "JIREH_SYNTHETIC_QUESTIONNAIRE_KEY", None)

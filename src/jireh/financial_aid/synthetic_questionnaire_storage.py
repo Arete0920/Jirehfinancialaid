@@ -37,6 +37,15 @@ class FictionalQuestionnairePolicy:
 
 
 def _guard(key):
+    from jireh.runtime.restricted_admission import restricted_profile_available, restricted_profile_requested
+
+    if restricted_profile_requested():
+        if not restricted_profile_available("customer"):
+            raise PermissionDenied("Fictional questionnaire storage unavailable.")
+        if (type(key) is not bytes or len(key) != 32
+                or key != settings.JIREH_RESTRICTED_CONFIG.questionnaire_key):
+            raise QuestionnaireValidationError("questionnaire_key_invalid")
+        return
     startup = os.environ.get("DJANGO_SETTINGS_MODULE")
     # Django override_settings uses a UserSettingsHolder whose SETTINGS_MODULE
     # is None. Still require a known disposable startup module and explicit opt-in.

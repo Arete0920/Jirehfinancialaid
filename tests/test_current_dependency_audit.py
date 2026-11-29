@@ -15,7 +15,7 @@ class CurrentDependencyAuditTests(unittest.TestCase):
         self.assertEqual(set(pins), {
             "django", "asgiref", "sqlparse", "tzdata", "psycopg",
             "psycopg-binary", "typing-extensions", "fido2", "cryptography",
-            "cffi", "pycparser", "playwright",
+            "cffi", "pycparser", "playwright", "gunicorn",
         })
         self.assertTrue(all(pin["hashes"] for name, pin in pins.items()
                             if name != "playwright"))

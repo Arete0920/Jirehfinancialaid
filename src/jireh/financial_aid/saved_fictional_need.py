@@ -228,10 +228,16 @@ def calculate_saved_fictional_need(*, user, context, catalog, key, fixture_scope
                 or fixture_scope[0] != context.school_id
                 or fixture_scope[2] != context.academic_year_id
                 or not financial_scope_allowed(*fixture_scope)
-                or context.changed_income_review is not None
                 or context.scenario_committed_aid_cents != 0
                 or context.scenario_proposed_aid_cents != 0):
             raise Http404("Fictional assessment unavailable.")
+        if context.changed_income_review is not None:
+            from jireh.schools.fictional_income_reviews import restricted_income_review_matches
+
+            if not restricted_income_review_matches(school_id=context.school_id, year_id=context.academic_year_id,
+                    household_id=fixture_scope[1], review=context.changed_income_review,
+                    assessment_date=context.assessment_date):
+                raise Http404("Fictional assessment unavailable.")
         case_scope = {"household_id": fixture_scope[1]}
     _guard(key)
     assignments = _require_context(context)

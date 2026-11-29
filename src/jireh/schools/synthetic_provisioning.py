@@ -1,4 +1,4 @@
-"""Atomic inactive-school provisioning rehearsal, disposable tests only.
+"""Atomic inactive-school provisioning for explicit fictional rehearsals.
 
 Adapt the inactive creation, audit rollback and idempotent replay patterns
 from CROWN backend/platform_ops/provisioning.py at
@@ -83,8 +83,14 @@ def provision_synthetic_inactive_school(
     a real external authorization. The exact receipt is returned on replay
     by currently eligible operators; no second school or audit row is made.
     """
-    _check_context(proposer, privileged=True)
-    _check_context(approver, privileged=True)
+    from jireh.runtime.provisioner_admission import provision_context, provision_transaction
+
+    offline = provision_context(proposer=proposer, approver=approver, payload=payload,
+        proposal_proof_id=proposal_proof_id, approval_proof_id=approval_proof_id,
+        authorization_reference=authorization_reference)
+    if offline is None:
+        _check_context(proposer, privileged=True)
+        _check_context(approver, privileged=True)
     if proposer.pk is None or approver.pk is None or proposer.pk == approver.pk:
         raise PermissionDenied("Two distinct setup operators required.")
     proposal_id = _setup_uuid(proposal_proof_id)
@@ -94,7 +100,7 @@ def provision_synthetic_inactive_school(
     reference_digest = _reference_digest(authorization_reference)
     candidate, key, candidate_digest = _candidate(payload)
     try:
-        with transaction.atomic(durable=True):
+        with transaction.atomic(durable=True), provision_transaction(offline):
             # Match the existing operator-then-receipt lock order and acquire
             # both operator rows in a deterministic order for concurrent replay.
             accounts = {
@@ -133,6 +139,11 @@ def provision_synthetic_inactive_school(
                     setup_intent_id=setup.pk,
                     authorization_reference=authorization_reference,
                 )
+            if offline is not None:
+                from jireh.runtime.provisioner_client import provision_inactive
+
+                return provision_inactive(setup=setup, prepared=prepared,
+                    proposer=owner, approver=reviewer, candidate=candidate)
             school = School.objects.create(
                 code=candidate.code, name=candidate.name, timezone=candidate.timezone,
                 is_active=False,

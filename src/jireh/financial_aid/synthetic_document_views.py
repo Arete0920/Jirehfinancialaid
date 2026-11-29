@@ -129,6 +129,12 @@ _BACKEND_LOCK = Lock()
 
 
 def _backend():
+    from jireh.runtime.restricted_admission import restricted_profile_requested
+
+    if restricted_profile_requested():
+        from jireh.runtime.restricted_storage import restricted_document_backend
+
+        return restricted_document_backend()
     # lru_cache may call its function twice on concurrent initial misses.
     # Ensure all requests use the same ephemeral root and encryption key.
     with _BACKEND_LOCK:

@@ -25,15 +25,41 @@ from .models import AcademicYear, HouseholdAccess, School, SchoolStaffAccess
 from .saved_need_workspace import SavedNeedFixture, read_saved_need_preview
 
 
+def _restricted_client():
+    from jireh.runtime.restricted_admission import restricted_profile_configured, restricted_profile_requested
+
+    if not restricted_profile_requested():
+        return None
+    from jireh.runtime import restricted_transition_client
+
+    if not restricted_profile_configured("customer"):
+        raise restricted_transition_client.RestrictedTransitionUnavailable("Restricted transition unavailable")
+    return restricted_transition_client
+
+
+def _reload_restricted(row, identity):
+    from jireh.runtime.restricted_transition_client import RestrictedTransitionUnavailable
+
+    saved = type(row).objects.filter(pk=identity).first() if identity == row.pk else None
+    if (saved is None or any(getattr(saved, field.attname) != getattr(row, field.attname)
+            for field in row._meta.concrete_fields if field.name not in {"created_at", "updated_at"})
+            or saved.created_at is None or saved.updated_at is None or saved.updated_at < saved.created_at):
+        raise RestrictedTransitionUnavailable("Restricted transition readback mismatch")
+    return saved
+
+
 def fixture_matches(school_id, year_id, household_id=None):
     fixture = getattr(settings, "JIREH_SAVED_NEED_FIXTURE", None)
-    return (
-        type(fixture) is SavedNeedFixture
-        and getattr(settings, "JIREH_CUSTOMER_WORKSPACE_ACCEPTANCE", False) is True
-        and getattr(settings, "JIREH_SYNTHETIC_SUBMISSION_ONLY", False) is True
-        and (fixture.school_id, fixture.academic_year_id) == (school_id, year_id)
-        and (household_id is None or fixture.household_id == household_id)
-    )
+    if (type(fixture) is not SavedNeedFixture
+            or (fixture.school_id, fixture.academic_year_id) != (school_id, year_id)
+            or (household_id is not None and fixture.household_id != household_id)):
+        return False
+    from jireh.runtime.restricted_admission import restricted_profile_requested
+
+    if restricted_profile_requested():
+        return financial_scope_allowed(school_id, fixture.household_id, year_id)
+    return (getattr(settings, "JIREH_CUSTOMER_WORKSPACE_ACCEPTANCE", False) is True
+            and getattr(settings, "JIREH_SYNTHETIC_SUBMISSION_ONLY", False) is True)
 
 
 def decision_authorized(user, *, lock=False):
@@ -99,6 +125,7 @@ def record_fictional_need_decision(
     questionnaire_revision, plan_revision, amount_cents, handoff_id=None,
 ):
     """Append one current decision, or return an exact retry without duplication."""
+    transitions = _restricted_client()
     fixture_scope = None
     if handoff_id is None:
         require_synthetic_questionnaire_preview()
@@ -112,11 +139,14 @@ def record_fictional_need_decision(
             raise Http404("Fictional decision unavailable.")
         fixture_scope = (school_id, fixture.household_id, year_id)
     school = _lock_authorized_school(actor=user, school_id=school_id)
+    if transitions is not None and not transitions.lock_authority(
+            actor_id=user.pk, school_id=school.pk, authority="NEED_DECISION"):
+        raise PermissionDenied("Fictional decision authority required.")
     if not SchoolStaffAccess.objects.select_for_update(of=("self",)).filter(
         school=school, user=user, is_active=True, role=SchoolStaffAccess.ROLE_AID_DIRECTOR,
     ).exists() or not get_user_model().objects.select_for_update().filter(
         pk=user.pk, is_active=True,
-    ).exists() or not decision_authorized(user, lock=True):
+    ).exists() or not decision_authorized(user, lock=transitions is None):
         raise PermissionDenied("Fictional decision authority required.")
     if (type(expected_revision) is not int or expected_revision < 0
             or any(type(value) is not int or value < 1 for value in (questionnaire_revision, plan_revision))
@@ -166,7 +196,7 @@ def record_fictional_need_decision(
                 or latest.calculation_version != preview["calculation_version"]):
             raise ValidationError("Fictional decision unavailable.")
         return latest
-    return FictionalNeedDecision.objects.create(
+    row = FictionalNeedDecision(
         application=draft, questionnaire_id=preview["questionnaire_id"],
         questionnaire_revision=questionnaire_revision, plan_id=preview["plan_id"],
         receipt=receipt, handoff=handoff, actor_user=user, revision=actual_revision+1, amount_cents=amount_cents,
@@ -174,6 +204,16 @@ def record_fictional_need_decision(
         remaining_budget_cents=preview["projection"]["remaining_budget_cents"],
         calculation_version=preview["calculation_version"], dataset_sha256=preview["dataset_sha256"],
     )
+    if transitions is not None:
+        row.full_clean()
+        identity = transitions.need_decide(decision_id=row.pk, actor_id=row.actor_user_id,
+            application_id=row.application_id, expected_revision=expected_revision,
+            questionnaire_id=row.questionnaire_id, expected_questionnaire_revision=row.questionnaire_revision,
+            plan_id=row.plan_id, expected_plan_revision=plan_revision, handoff_id=row.handoff_id,
+            amount_cents=row.amount_cents, need_cents=row.need_cents)
+        return _reload_restricted(row, identity)
+    row.save(force_insert=True)
+    return row
 
 
 def read_director_decisions(*, user, school_id, year_id, application_id):

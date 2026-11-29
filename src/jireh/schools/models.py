@@ -9,9 +9,30 @@ household separately before reading sensitive data.
 import uuid
 
 from django.conf import settings
+from django.contrib.sessions.base_session import AbstractBaseSession
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import F, Q
+
+
+class RestrictedCustomerSession(AbstractBaseSession):
+    """Customer bearer sessions in a table unavailable to the operator login."""
+
+    @classmethod
+    def get_session_store_class(cls):
+        from jireh.runtime.restricted_customer_sessions import SessionStore
+
+        return SessionStore
+
+
+class RestrictedOperatorSession(AbstractBaseSession):
+    """Operator bearer sessions in a table unavailable to the customer login."""
+
+    @classmethod
+    def get_session_store_class(cls):
+        from jireh.runtime.restricted_operator_sessions import SessionStore
+
+        return SessionStore
 
 
 class ScopedQuerySet(models.QuerySet):

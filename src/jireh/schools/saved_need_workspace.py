@@ -76,11 +76,21 @@ def read_saved_need_preview(
             or school.code != DEMO_SCHOOL_A_CODE
             or (fixture.school_id, fixture.academic_year_id) != (school.pk, year.pk)):
         return None
+    from jireh.runtime.restricted_admission import restricted_profile_requested
+
+    if fixture_scope is None and restricted_profile_requested():
+        fixture_scope = (school.pk, fixture.household_id, year.pk)
     if fixture_scope is None:
         require_synthetic_questionnaire_preview()
     elif (fixture_scope != (school.pk, fixture.household_id, year.pk)
-          or not financial_scope_allowed(*fixture_scope) or changed_income_review is not None):
+          or not financial_scope_allowed(*fixture_scope)):
         return None
+    if fixture_scope is not None and changed_income_review is not None:
+        from .fictional_income_reviews import restricted_income_review_matches
+
+        if not restricted_income_review_matches(school_id=school.pk, year_id=year.pk,
+                household_id=fixture.household_id, review=changed_income_review, assessment_date=assessment_date):
+            return None
     _lock_authorized_school(actor=user, school_id=school.pk)
     draft = AidApplication.objects.for_school(school.pk).filter(
         pk=application_id, academic_year=year, household_id=fixture.household_id,

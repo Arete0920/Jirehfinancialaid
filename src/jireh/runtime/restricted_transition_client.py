@@ -1,0 +1,174 @@
+"""Typed calls to reviewed PostgreSQL transitions on the caller's transaction.
+
+These wrappers do not replace service authorization, full_clean(), AES-GCM
+authentication, calculation, idempotency or the outer transaction.atomic.
+They never open another connection, change roles, commit, or fall back to ORM
+writes. The restricted admission integration remains a separate required gate.
+"""
+from datetime import datetime
+import json
+import re
+from uuid import UUID
+
+from django.db import DatabaseError, connection
+from psycopg import sql
+
+from .restricted_admission import restricted_profile_configured
+from .restricted_transition_contract import CORE_OPERATIONS, SUBMITTED_AID_OPERATIONS
+
+
+class RestrictedTransitionUnavailable(DatabaseError):
+    """Invalid transition context or contract; contains no submitted payload."""
+
+
+_OPERATIONS = {operation.name.removeprefix("jireh_restricted_").removesuffix("_v1"): operation
+               for operation in (*CORE_OPERATIONS, *SUBMITTED_AID_OPERATIONS)}
+_DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+
+
+def _require(condition):
+    if not condition:
+        raise RestrictedTransitionUnavailable("Restricted transition unavailable")
+
+
+def _execute(name, values):
+    _require(restricted_profile_configured("customer"))
+    _require(connection.vendor == "postgresql" and connection.alias == "default"
+             and connection.in_atomic_block is True)
+    operation = _OPERATIONS[name]
+    _require(len(values) == len(operation.argument_types))
+    nullable = {("submit", 9), ("amend_propose", 6)}
+    zero_revisions = {("need_decide", 3), ("policy_publish", 6), ("student_decide", 7)}
+    encoded = list(values)
+    for index, (value, kind) in enumerate(zip(values, operation.argument_types)):
+        if value is None:
+            _require((name, index) in nullable)
+        elif kind == "uuid":
+            _require(type(value) is UUID and value.int != 0)
+        elif kind == "integer":
+            _require(type(value) is int and (0 if (name, index) in zero_revisions else 1) <= value < 2**31)
+        elif kind == "bigint":
+            _require(type(value) is int and 0 <= value < 2**63)
+        elif kind == "timestamp with time zone":
+            _require(type(value) is datetime and value.utcoffset() is not None)
+        elif kind == "bytea":
+            maximum = 262172 if name == "assessment_append" else (
+                65564 if (name, index) in (("submit", 10), ("amend_propose", 9)) else (
+                    32796 if (name, index) == ("amend_propose", 8) else 16412))
+            _require(type(value) is bytes and 29 <= len(value) <= maximum)
+        elif kind == "text":
+            if name == "amend_decide":
+                _require(type(value) is str and value in ("APPROVED", "REJECTED"))
+            elif name == "lock_authority":
+                _require(type(value) is str and value in ("NEED_DECISION", "AMENDMENT_REVIEW",
+                    "CONFIGURE_POLICY", "ASSESS_SUBMITTED", "DECIDE_STUDENT", "CONTRIBUTOR_REVIEW"))
+            elif name == "contributor_decide":
+                _require(type(value) is str and value in ("alternate_evidence_accepted", "contributor_exception_approved"))
+            elif name == "policy_publish":
+                _require(type(value) is str and _VERSION.fullmatch(value) is not None)
+            elif name == "student_decide":
+                _require(type(value) is str and value in ("need", "mission", "marketing", "merit", "hardship"))
+            else:
+                _require(type(value) is str and _DIGEST.fullmatch(value) is not None)
+        elif kind == "jsonb":
+            _require(type(value) is dict)
+            try:
+                encoded[index] = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+                encoded[index].encode("utf-8")
+            except (TypeError, ValueError, UnicodeError, RecursionError):
+                raise RestrictedTransitionUnavailable("Restricted transition unavailable") from None
+        else:
+            _require(False)
+    placeholders = sql.SQL(", ").join(
+        sql.SQL("%s::{}").format(sql.SQL(kind)) for kind in operation.argument_types)
+    # The function identifier and casts come only from the fixed code contract.
+    with connection.cursor() as cursor:
+        cursor.execute(sql.SQL("SELECT {}({})").format(
+            sql.Identifier("public", operation.name), placeholders), tuple(encoded))
+        result = cursor.fetchone()
+    _require(type(result) is tuple and len(result) == 1)
+    _require(type(result[0]) is (UUID if operation.result_type == "uuid" else bool))
+    if operation.result_type == "uuid":
+        _require(result[0].int != 0)
+    return result[0]
+
+
+def submit(*, snapshot_id, action_id, actor_id, application_id, consent_id, settlement_id,
+           questionnaire_id, questionnaire_revision, review_digest, plan_id, evidence_ciphertext):
+    return _execute("submit", (snapshot_id, action_id, actor_id, application_id, consent_id,
+        settlement_id, questionnaire_id, questionnaire_revision, review_digest, plan_id, evidence_ciphertext))
+
+
+def amend_collect(*, receipt_id, action_id, submission_id, actor_id, grant_id, expected_grant_epoch):
+    return _execute("amend_collect", (receipt_id, action_id, submission_id, actor_id, grant_id, expected_grant_epoch))
+
+
+def amend_propose(*, proposal_id, action_id, submission_id, actor_id, collection_id,
+                  expected_base_version, expected_base_decision_id, review_digest,
+                  answers_ciphertext, evidence_ciphertext):
+    return _execute("amend_propose", (proposal_id, action_id, submission_id, actor_id, collection_id,
+        expected_base_version, expected_base_decision_id, review_digest, answers_ciphertext, evidence_ciphertext))
+
+
+def amend_correct(*, receipt_id, action_id, submission_id, actor_id, grant_id, expected_grant_epoch,
+                  proposal_id, expected_review_digest, reason_ciphertext):
+    return _execute("amend_correct", (receipt_id, action_id, submission_id, actor_id, grant_id,
+        expected_grant_epoch, proposal_id, expected_review_digest, reason_ciphertext))
+
+
+def amend_request_withdraw(*, receipt_id, action_id, submission_id, actor_id, grant_id,
+                          expected_grant_epoch, expected_base_version, reason_ciphertext):
+    return _execute("amend_request_withdraw", (receipt_id, action_id, submission_id, actor_id, grant_id,
+        expected_grant_epoch, expected_base_version, reason_ciphertext))
+
+
+def amend_decide(*, decision_id, action_id, request_id, reviewer_id, reviewer_grant_id,
+                 expected_base_version, outcome, reason_ciphertext):
+    return _execute("amend_decide", (decision_id, action_id, request_id, reviewer_id, reviewer_grant_id,
+        expected_base_version, outcome, reason_ciphertext))
+
+
+def amend_revoke(*, receipt_id, actor_id, expected_grant_epoch):
+    return _execute("amend_revoke", (receipt_id, actor_id, expected_grant_epoch))
+
+
+def need_decide(*, decision_id, actor_id, application_id, expected_revision, questionnaire_id,
+                expected_questionnaire_revision, plan_id, expected_plan_revision, handoff_id,
+                amount_cents, need_cents):
+    return _execute("need_decide", (decision_id, actor_id, application_id, expected_revision,
+        questionnaire_id, expected_questionnaire_revision, plan_id, expected_plan_revision,
+        handoff_id, amount_cents, need_cents))
+
+
+def income_review(*, review_id, actor_id, application_id, expected_questionnaire_revision,
+                  expected_plan_revision, evidence_id):
+    return _execute("income_review", (review_id, actor_id, application_id,
+        expected_questionnaire_revision, expected_plan_revision, evidence_id))
+
+
+def lock_authority(*, actor_id, school_id, authority):
+    return _execute("lock_authority", (actor_id, school_id, authority))
+
+
+def contributor_decide(*, decision_id, actor_id, application_id, academic_year_id, outcome):
+    return _execute("contributor_decide", (decision_id, actor_id, application_id, academic_year_id, outcome))
+
+
+def policy_publish(*, policy_id, action_id, actor_id, school_id, academic_year_id,
+                   plan_id, expected_revision, version, policy_payload):
+    return _execute("policy_publish", (policy_id, action_id, actor_id, school_id, academic_year_id,
+        plan_id, expected_revision, version, policy_payload))
+
+
+def assessment_append(*, assessment_id, action_id, actor_id, submission_id, expected_source_version,
+                      policy_id, fixture_id, fixture_revision, assessed_at, valid_until,
+                      evidence_ciphertext, result_payload):
+    return _execute("assessment_append", (assessment_id, action_id, actor_id, submission_id, expected_source_version,
+        policy_id, fixture_id, fixture_revision, assessed_at, valid_until, evidence_ciphertext, result_payload))
+
+
+def student_decide(*, decision_id, action_id, actor_id, submission_id, assessment_id,
+                   selection_id, bucket, expected_revision, amount_cents, reason_ciphertext):
+    return _execute("student_decide", (decision_id, action_id, actor_id, submission_id, assessment_id,
+        selection_id, bucket, expected_revision, amount_cents, reason_ciphertext))
