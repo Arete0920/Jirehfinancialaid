@@ -17,7 +17,7 @@ from jireh.financial_aid.synthetic_consent import (
     _current_collection, _locked_scope, current_review_receipt,
     record_collection_consent, record_review_consent, withdraw_consent,
 )
-from jireh.financial_aid.synthetic_pending_payment import prepare_pending_payment
+from jireh.financial_aid.synthetic_pending_payment import prepare_pending_payment, withdraw_pending_payment
 from jireh.financial_aid.document_lifecycle import DocumentLifecycleError
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
 from jireh.financial_aid.synthetic_document_views import PrivateDocumentStorageError
@@ -60,7 +60,7 @@ def consent_context(*, review=None, **scope):
         handoff = SyntheticPrepaymentHandoff.objects.filter(confirmation=confirmation).first()
         if handoff is not None:
             attempt = SyntheticPendingPayment.objects.filter(handoff=handoff).first()
-            context.update(handoff_id=handoff.pk, pending_current=bool(
+            context.update(handoff_id=handoff.pk, pending_attempt_id=attempt.pk if attempt else None, pending_current=bool(
                 attempt and attempt.invalidated_at is None and attempt.consent_receipt_id == receipt.pk
             ), pending_unavailable=bool(attempt and (attempt.invalidated_at is not None
                                                     or attempt.consent_receipt_id != receipt.pk)))
@@ -81,6 +81,7 @@ _ACTION_FIELDS = {
     "withdraw_collection": {"receipt_id", "confirmed"},
     "withdraw_review": {"receipt_id", "confirmed"},
     "prepare": {"handoff_id", "confirmed"},
+    "withdraw_attempt": {"attempt_id", "confirmed"},
 }
 
 
@@ -111,6 +112,8 @@ def workspace_consent(request, school_id, household_id, academic_year_id):
         elif action == "prepare":
             prepare_pending_payment(**scope, handoff_id=_uuid(fields["handoff_id"]),
                                     disclosure_version=SYNTHETIC_REVIEW_VERSION)
+        elif action == "withdraw_attempt":
+            withdraw_pending_payment(**scope, attempt_id=_uuid(fields["attempt_id"]))
         else:
             withdraw_consent(**scope, receipt_id=_uuid(fields["receipt_id"]))
     except (SubmissionContractError, FictionalReviewError, QuestionnaireValidationError,

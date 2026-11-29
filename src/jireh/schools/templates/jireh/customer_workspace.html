@@ -202,6 +202,10 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </ul>
 {% if consent and handoff.current and consent.review_receipt %}
 {% if consent.pending_current %}<p id="pending-payment-status" class="tag">Fictional payment readiness recorded — unpaid</p>
+<form method="post" action="{% url 'jireh_workspace_consent' household.school_id household.pk year.pk %}">{% csrf_token %}
+<input type="hidden" name="action" value="withdraw_attempt"><input type="hidden" name="attempt_id" value="{{ consent.pending_attempt_id }}">
+<label><input type="checkbox" name="confirmed" value="yes" required> Withdraw this unpaid fictional attempt.</label>
+<button class="secondary" type="submit">Withdraw fictional payment readiness</button></form>
 {% elif consent.pending_unavailable %}<p id="pending-payment-status">Previous attempt is no longer current. It is retained in history and cannot be reopened.</p>
 {% elif consent.handoff_id %}
 <form method="post" action="{% url 'jireh_workspace_consent' household.school_id household.pk year.pk %}">{% csrf_token %}

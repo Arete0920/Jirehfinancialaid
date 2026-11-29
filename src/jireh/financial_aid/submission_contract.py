@@ -367,3 +367,26 @@ def validate_submission_intent(
         review_digest=review_evidence.current_digest,
         receipt_id=payment_reconciliation.receipt_id,
     )
+
+
+def read_historical_submission(
+    *, current_state: object, scope: object, authorized_household_scope: object,
+    prior_submission: object,
+) -> OfflineSubmittedSnapshot:
+    """Read existing offline snapshot evidence without proposing a transition.
+
+    A trusted server adapter must independently resolve current authorization
+    and the original persisted snapshot. The intake window, current consent,
+    and payment initiation gates belong to new submission actions, not this
+    read-only operation. This contract does not grant access or persist data.
+    """
+    if authorized_household_scope is not True:
+        raise SubmissionContractError("submission_access_denied")
+    if type(current_state) is not str or current_state != ApplicationState.SUBMITTED:
+        raise SubmissionContractError("submission_state_invalid")
+    if (not _valid_scope(scope) or type(prior_submission) is not OfflineSubmittedSnapshot
+            or not _valid_scope(prior_submission.scope) or prior_submission.scope != scope
+            or not _digest(prior_submission.review_digest)
+            or not _nonzero_uuid(prior_submission.receipt_id)):
+        raise SubmissionContractError("submission_prior_snapshot_conflict")
+    return prior_submission
