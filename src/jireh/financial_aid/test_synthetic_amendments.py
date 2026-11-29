@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from copy import deepcopy
+from dataclasses import replace
 from datetime import timedelta
 import secrets
 from threading import Barrier
@@ -123,6 +124,21 @@ class SyntheticAmendmentTests(AmendmentFixture, TestCase):
         self.assertEqual(SyntheticAmendmentDecision.objects.count(), 1)
         self.assertEqual(SyntheticAmendmentProposal.objects.count(), 1)
         self.assertEqual(SyntheticAmendmentReceipt.objects.count(), 2)
+
+    def test_correction_cannot_replace_original_questionnaire_validation_policy(self):
+        collection = self.collect()
+        original_bytes = bytes(self.original.questionnaire_ciphertext)
+        for changed in (replace(self.policy, max_cents=self.policy.max_cents + 1),
+                        replace(self.policy, reporting_year=self.policy.reporting_year - 1)):
+            with self.assertRaisesRegex(QuestionnaireValidationError,
+                                        "^questionnaire_policy_binding_mismatch$"):
+                self.propose(collection, policy=changed)
+        self.assertFalse(SyntheticAmendmentProposal.objects.exists())
+        self.assertEqual(read_effective_family_submission(**self.scope)["answers"], self.answers)
+        self.original.refresh_from_db()
+        self.assertEqual(bytes(self.original.questionnaire_ciphertext), original_bytes)
+        self.assertEqual(self.propose(collection).base_version, 1)
+        self.assert_no_extra_fee()
 
     def test_saved_proposal_can_be_resumed_and_school_answers_keep_their_definition_versions(self):
         collection = self.collect()
