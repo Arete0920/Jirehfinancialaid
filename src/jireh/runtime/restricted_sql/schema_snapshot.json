@@ -1,0 +1,3367 @@
+{
+  "auth_group": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "AutoField"
+      },
+      {
+        "name": "name",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "auth.Group"
+  },
+  "auth_group_permissions": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "AutoField"
+      },
+      {
+        "name": "group_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "permission_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      }
+    ],
+    "model": "auth.Group_permissions"
+  },
+  "auth_permission": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "AutoField"
+      },
+      {
+        "name": "name",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "content_type_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "codename",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "auth.Permission"
+  },
+  "auth_user": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "AutoField"
+      },
+      {
+        "name": "password",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "last_login",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "is_superuser",
+        "primary_key": false,
+        "type": "BooleanField"
+      },
+      {
+        "name": "username",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "first_name",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "last_name",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "email",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "is_staff",
+        "primary_key": false,
+        "type": "BooleanField"
+      },
+      {
+        "name": "is_active",
+        "primary_key": false,
+        "type": "BooleanField"
+      },
+      {
+        "name": "date_joined",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "auth.User"
+  },
+  "auth_user_groups": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "AutoField"
+      },
+      {
+        "name": "user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "group_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      }
+    ],
+    "model": "auth.User_groups"
+  },
+  "auth_user_user_permissions": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "AutoField"
+      },
+      {
+        "name": "user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "permission_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      }
+    ],
+    "model": "auth.User_user_permissions"
+  },
+  "django_content_type": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "AutoField"
+      },
+      {
+        "name": "app_label",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "model",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "contenttypes.ContentType"
+  },
+  "django_session": {
+    "columns": [
+      {
+        "name": "session_key",
+        "primary_key": true,
+        "type": "CharField"
+      },
+      {
+        "name": "session_data",
+        "primary_key": false,
+        "type": "TextField"
+      },
+      {
+        "name": "expire_date",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "sessions.Session"
+  },
+  "financial_aid_aidapplication": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "academic_year_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "household_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "created_by_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "status",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "financial_aid.AidApplication"
+  },
+  "financial_aid_aidapplicationstudent": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "household_student_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "generation",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "removed_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "removed_by_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      }
+    ],
+    "model": "financial_aid.AidApplicationStudent"
+  },
+  "financial_aid_aidauditevent": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "action",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "student_selection_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      }
+    ],
+    "model": "financial_aid.AidAuditEvent"
+  },
+  "financial_aid_fictionalincomeevidencereview": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "questionnaire_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "questionnaire_revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "plan_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "evidence_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "accepted_on",
+        "primary_key": false,
+        "type": "DateField"
+      },
+      {
+        "name": "reassess_on",
+        "primary_key": false,
+        "type": "DateField"
+      }
+    ],
+    "model": "financial_aid.FictionalIncomeEvidenceReview"
+  },
+  "financial_aid_fictionalneeddecision": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "questionnaire_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "questionnaire_revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "plan_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "receipt_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "handoff_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "amount_cents",
+        "primary_key": false,
+        "type": "PositiveBigIntegerField"
+      },
+      {
+        "name": "need_cents",
+        "primary_key": false,
+        "type": "PositiveBigIntegerField"
+      },
+      {
+        "name": "remaining_budget_cents",
+        "primary_key": false,
+        "type": "PositiveBigIntegerField"
+      },
+      {
+        "name": "calculation_version",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "dataset_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "financial_aid.FictionalNeedDecision"
+  },
+  "financial_aid_fictionalschoolplanrevision": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "academic_year_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "created_by_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "plan_payload",
+        "primary_key": false,
+        "type": "JSONField"
+      }
+    ],
+    "model": "financial_aid.FictionalSchoolPlanRevision"
+  },
+  "financial_aid_financialdocument": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "household_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "created_by_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "object_key",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "request_key",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "version",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "category",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "detected_media_type",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "byte_count",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "state",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "deleted_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "financial_aid.FinancialDocument"
+  },
+  "financial_aid_financialdocumentevent": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "document_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "action",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "financial_aid.FinancialDocumentEvent"
+  },
+  "financial_aid_syntheticaidoffer": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "student_selection_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "bucket",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "amount_cents",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      }
+    ],
+    "model": "financial_aid.SyntheticAidOffer"
+  },
+  "financial_aid_syntheticaidpolicyrevision": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "academic_year_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "plan_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "version",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "created_by_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_grant_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "policy_payload",
+        "primary_key": false,
+        "type": "JSONField"
+      },
+      {
+        "name": "policy_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "financial_aid.SyntheticAidPolicyRevision"
+  },
+  "financial_aid_syntheticaidsubmission": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "consent_version",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "accuracy_attested",
+        "primary_key": false,
+        "type": "BooleanField"
+      }
+    ],
+    "model": "financial_aid.SyntheticAidSubmission"
+  },
+  "financial_aid_syntheticamendmentdecision": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "submission_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "request_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "reviewer_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "reviewer_grant_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "outcome",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "applied_version",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "reason_ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      }
+    ],
+    "model": "financial_aid.SyntheticAmendmentDecision"
+  },
+  "financial_aid_syntheticamendmentproposal": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "submission_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "collection_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "base_version",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "base_decision_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "review_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "answers_ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      },
+      {
+        "name": "evidence_ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      },
+      {
+        "name": "selection_ids",
+        "primary_key": false,
+        "type": "JSONField"
+      },
+      {
+        "name": "document_ids",
+        "primary_key": false,
+        "type": "JSONField"
+      }
+    ],
+    "model": "financial_aid.SyntheticAmendmentProposal"
+  },
+  "financial_aid_syntheticamendmentreceipt": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "submission_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "purpose",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "grant_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "grant_epoch",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "base_version",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "collection_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "proposal_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "review_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "use_version",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "use_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "accuracy_version",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "accuracy_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "reason_ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      },
+      {
+        "name": "withdrawn_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "financial_aid.SyntheticAmendmentReceipt"
+  },
+  "financial_aid_syntheticapplicationreview": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "questionnaire_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "questionnaire_revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "state_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "disclosure_version",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "financial_aid.SyntheticApplicationReview"
+  },
+  "financial_aid_syntheticconsentreceipt": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "grant_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "grant_epoch",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "collection_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "review_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "use_version",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "use_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "accuracy_version",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "accuracy_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "withdrawn_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "financial_aid.SyntheticConsentReceipt"
+  },
+  "financial_aid_syntheticfinalsubmission": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "consent_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "settlement_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "questionnaire_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "questionnaire_revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "review_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "questionnaire_ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      },
+      {
+        "name": "evidence_ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      },
+      {
+        "name": "selection_ids",
+        "primary_key": false,
+        "type": "JSONField"
+      },
+      {
+        "name": "document_ids",
+        "primary_key": false,
+        "type": "JSONField"
+      },
+      {
+        "name": "plan_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      }
+    ],
+    "model": "financial_aid.SyntheticFinalSubmission"
+  },
+  "financial_aid_syntheticfinalsubmissionaudit": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "submission_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      }
+    ],
+    "model": "financial_aid.SyntheticFinalSubmissionAudit"
+  },
+  "financial_aid_syntheticintakewindow": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "academic_year_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "version",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "opens_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "closes_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "financial_aid.SyntheticIntakeWindow"
+  },
+  "financial_aid_syntheticpaymentevent": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "attempt_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "event_key",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "kind",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "original_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "amount_cents",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "currency",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "financial_aid.SyntheticPaymentEvent"
+  },
+  "financial_aid_syntheticpendingpayment": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "handoff_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "consent_receipt_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "disclosure_version",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "fee_amount_cents",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "fee_currency",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "fee_obligation_key",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "invalidated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "intake_window_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      }
+    ],
+    "model": "financial_aid.SyntheticPendingPayment"
+  },
+  "financial_aid_syntheticprepaymenthandoff": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "confirmation_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "notice_version",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "financial_aid.SyntheticPrepaymentHandoff"
+  },
+  "financial_aid_syntheticquestionnairedraft": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      }
+    ],
+    "model": "financial_aid.SyntheticQuestionnaireDraft"
+  },
+  "financial_aid_syntheticquestionnaireevent": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "questionnaire_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      }
+    ],
+    "model": "financial_aid.SyntheticQuestionnaireEvent"
+  },
+  "financial_aid_syntheticstudentaiddecision": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "submission_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "assessment_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "selection_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "bucket",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "supersedes_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "amount_cents",
+        "primary_key": false,
+        "type": "PositiveBigIntegerField"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_grant_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "reason_ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      }
+    ],
+    "model": "financial_aid.SyntheticStudentAidDecision"
+  },
+  "financial_aid_syntheticstudentaiddecisionaudit": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "decision_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "metadata",
+        "primary_key": false,
+        "type": "JSONField"
+      }
+    ],
+    "model": "financial_aid.SyntheticStudentAidDecisionAudit"
+  },
+  "financial_aid_syntheticsubmittedassessment": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "submission_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "source_version",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "source_decision_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "policy_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "plan_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_grant_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "fixture_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "fixture_revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "assessed_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "valid_until",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "evidence_ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      },
+      {
+        "name": "evidence_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "result_payload",
+        "primary_key": false,
+        "type": "JSONField"
+      }
+    ],
+    "model": "financial_aid.SyntheticSubmittedAssessment"
+  },
+  "schools_academicyear": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "name",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "start_date",
+        "primary_key": false,
+        "type": "DateField"
+      },
+      {
+        "name": "end_date",
+        "primary_key": false,
+        "type": "DateField"
+      }
+    ],
+    "model": "schools.AcademicYear"
+  },
+  "schools_directorwebauthnchallenge": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "credential_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "session_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "challenge",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "expires_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "closed_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "verified_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "verified_sign_count",
+        "primary_key": false,
+        "type": "PositiveBigIntegerField"
+      }
+    ],
+    "model": "schools.DirectorWebAuthnChallenge"
+  },
+  "schools_directorwebauthncredential": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "grant_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "credential_id_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "credential_data",
+        "primary_key": false,
+        "type": "BinaryField"
+      },
+      {
+        "name": "rp_id",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "enrollment_verified_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "sign_count",
+        "primary_key": false,
+        "type": "PositiveBigIntegerField"
+      },
+      {
+        "name": "revoked_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "schools.DirectorWebAuthnCredential"
+  },
+  "schools_fictionalcontributordecision": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "marker_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "decided_by_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "outcome",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "schools.FictionalContributorDecision"
+  },
+  "schools_fictionalcontributorexception": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "requested_by_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      }
+    ],
+    "model": "schools.FictionalContributorException"
+  },
+  "schools_firstdirectorbootstraprequest": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "subject_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "proposed_by_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "authorization_reference",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "expires_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "approved_by_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "approved_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "closed_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "grant_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      }
+    ],
+    "model": "schools.FirstDirectorBootstrapRequest"
+  },
+  "schools_granttransitionevent": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "grant_kind",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "grant_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "scope_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "subject_user_id",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "action",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "is_active",
+        "primary_key": false,
+        "type": "BooleanField"
+      },
+      {
+        "name": "database_role",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "schools.GrantTransitionEvent"
+  },
+  "schools_household": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "name",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "is_active",
+        "primary_key": false,
+        "type": "BooleanField"
+      }
+    ],
+    "model": "schools.Household"
+  },
+  "schools_householdaccess": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "household_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "is_active",
+        "primary_key": false,
+        "type": "BooleanField"
+      }
+    ],
+    "model": "schools.HouseholdAccess"
+  },
+  "schools_householdinvitation": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "household_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "email",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "token_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "invited_by_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "expires_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "revoked_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "redeemed_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "redeemed_by_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      }
+    ],
+    "model": "schools.HouseholdInvitation"
+  },
+  "schools_householdstudent": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "household_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "student_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      }
+    ],
+    "model": "schools.HouseholdStudent"
+  },
+  "schools_loginattemptbudget": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "identifier_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "window_started_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "attempt_count",
+        "primary_key": false,
+        "type": "PositiveSmallIntegerField"
+      }
+    ],
+    "model": "schools.LoginAttemptBudget"
+  },
+  "schools_mailboxchallenge": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "email",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "token_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "expires_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "consumed_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "schools.MailboxChallenge"
+  },
+  "schools_operatorwebauthnactionintent": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "operator_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "challenge_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "action",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "payload_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "expires_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "consumed_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "schools.OperatorWebAuthnActionIntent"
+  },
+  "schools_operatorwebauthnchallenge": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "operator_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "rp_id",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "origin",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "credential_id_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "challenge",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "expires_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "closed_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "verified_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "schools.OperatorWebAuthnChallenge"
+  },
+  "schools_operatorwebauthncredential": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "operator_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "credential_id_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "credential_data",
+        "primary_key": false,
+        "type": "BinaryField"
+      },
+      {
+        "name": "rp_id",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "origin",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "enrollment_verified_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "sign_count",
+        "primary_key": false,
+        "type": "PositiveBigIntegerField"
+      },
+      {
+        "name": "revoked_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "schools.OperatorWebAuthnCredential"
+  },
+  "schools_operatorwebauthnenrollmentapproval": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "credential_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "operator_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "approver_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "approver_role",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "registration_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "possession_proof_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "identity_verification_reference",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "approved_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "schools.OperatorWebAuthnEnrollmentApproval"
+  },
+  "schools_operatorwebauthnpossessionchallenge": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "operator_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "credential_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "challenge",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "expires_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "closed_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "verified_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "verified_sign_count",
+        "primary_key": false,
+        "type": "PositiveBigIntegerField"
+      }
+    ],
+    "model": "schools.OperatorWebAuthnPossessionChallenge"
+  },
+  "schools_operatorwebauthnrecovery": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "credential_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "operator_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "authorized_by_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "approver_role",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "reason",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "identity_verification_reference",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "authorized_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "schools.OperatorWebAuthnRecovery"
+  },
+  "schools_operatorwebauthnrecoveryreplacement": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "recovery_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "replacement_credential_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "operator_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "confirmed_by_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "approver_role",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "confirmation_reference",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "confirmed_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "schools.OperatorWebAuthnRecoveryReplacement"
+  },
+  "schools_operatorwebauthnregistration": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "operator_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "rp_id",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "origin",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "challenge",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "expires_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "closed_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "credential_id_digest",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "schools.OperatorWebAuthnRegistration"
+  },
+  "schools_passwordrecoverychallenge": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "contact_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "token_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "expires_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "consumed_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "password_changed_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "schools.PasswordRecoveryChallenge"
+  },
+  "schools_recoveryattemptbudget": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "identifier_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "purpose",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "window_started_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "attempt_count",
+        "primary_key": false,
+        "type": "PositiveSmallIntegerField"
+      }
+    ],
+    "model": "schools.RecoveryAttemptBudget"
+  },
+  "schools_recoverycontactrotationevent": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "old_contact_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "new_contact_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      }
+    ],
+    "model": "schools.RecoveryContactRotationEvent"
+  },
+  "schools_redemptionattemptbudget": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "user_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "window_started_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "attempt_count",
+        "primary_key": false,
+        "type": "PositiveSmallIntegerField"
+      }
+    ],
+    "model": "schools.RedemptionAttemptBudget"
+  },
+  "schools_restrictedcustomersession": {
+    "columns": [
+      {
+        "name": "session_key",
+        "primary_key": true,
+        "type": "CharField"
+      },
+      {
+        "name": "session_data",
+        "primary_key": false,
+        "type": "TextField"
+      },
+      {
+        "name": "expire_date",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "schools.RestrictedCustomerSession"
+  },
+  "schools_restrictedoperatorsession": {
+    "columns": [
+      {
+        "name": "session_key",
+        "primary_key": true,
+        "type": "CharField"
+      },
+      {
+        "name": "session_data",
+        "primary_key": false,
+        "type": "TextField"
+      },
+      {
+        "name": "expire_date",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "schools.RestrictedOperatorSession"
+  },
+  "schools_school": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "code",
+        "primary_key": false,
+        "type": "SlugField"
+      },
+      {
+        "name": "name",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "timezone",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "is_active",
+        "primary_key": false,
+        "type": "BooleanField"
+      }
+    ],
+    "model": "schools.School"
+  },
+  "schools_schoolgrantdecisionevent": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "target_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "grant_kind",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "grant_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "scope_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "action",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "schools.SchoolGrantDecisionEvent"
+  },
+  "schools_schoolinvitationevent": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "invitation_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "action",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "schools.SchoolInvitationEvent"
+  },
+  "schools_schoolpreparationevent": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "intent_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "request_key",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "sequence",
+        "primary_key": false,
+        "type": "PositiveSmallIntegerField"
+      },
+      {
+        "name": "attempt",
+        "primary_key": false,
+        "type": "PositiveSmallIntegerField"
+      },
+      {
+        "name": "action",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "reason",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "schools.SchoolPreparationEvent"
+  },
+  "schools_schoolsetupintent": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "proposed_by_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "idempotency_key",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "candidate_digest",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "schools.SchoolSetupIntent"
+  },
+  "schools_schoolstaffaccess": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "role",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "is_active",
+        "primary_key": false,
+        "type": "BooleanField"
+      }
+    ],
+    "model": "schools.SchoolStaffAccess"
+  },
+  "schools_student": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "first_name",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "last_name",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "schools.Student"
+  },
+  "schools_syntheticschoolprovisioningreceipt": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "setup_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "preparation_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "proposal_proof_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "approval_proof_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "reference_digest",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "schools.SyntheticSchoolProvisioningReceipt"
+  },
+  "schools_verifiedrecoverycontact": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "proof_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "email",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "verified_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "superseded_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "schools.VerifiedRecoveryContact"
+  }
+}

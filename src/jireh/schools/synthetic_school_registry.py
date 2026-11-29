@@ -140,8 +140,9 @@ def read_synthetic_school_registry(*, operator):
     # Only the new readback service may enter from the isolated operations
     # URLConf. Existing provisioning and bootstrap write guards are unchanged.
     from jireh.runtime.operator_portal_policy import OPERATIONS_URLCONF, operations_profile_available
+    from jireh.runtime.restricted_admission import restricted_profile_requested
 
-    if settings.ROOT_URLCONF == OPERATIONS_URLCONF:
+    if settings.ROOT_URLCONF == OPERATIONS_URLCONF or restricted_profile_requested():
         if not operations_profile_available():
             raise PermissionDenied("Operations readback disabled.")
     else:

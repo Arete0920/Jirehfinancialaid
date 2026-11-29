@@ -27,6 +27,12 @@ _DIGEST = re.compile(r"\A[0-9a-f]{64}\Z")
 
 
 def _guard():
+    from jireh.runtime.restricted_admission import restricted_profile_available, restricted_profile_requested
+
+    if restricted_profile_requested():
+        if not restricted_profile_available("customer"):
+            raise PermissionDenied("Director credential acceptance unavailable.")
+        return
     startup = os.environ.get("DJANGO_SETTINGS_MODULE")
     if (getattr(settings, "JIREH_DIRECTOR_WEBAUTHN_ACCEPTANCE", False) is not True
             or startup not in _TEST_SETTINGS

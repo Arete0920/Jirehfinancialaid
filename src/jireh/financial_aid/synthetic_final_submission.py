@@ -38,6 +38,33 @@ from .synthetic_questionnaire_storage import _decrypt, _guard
 from .synthetic_settlement import _reconciled_event, has_settlement_history, read_current_fictional_reconciliation
 
 
+def _restricted_client():
+    from jireh.runtime.restricted_admission import restricted_profile_configured, restricted_profile_requested
+
+    if not restricted_profile_requested():
+        return None
+    from jireh.runtime import restricted_transition_client
+
+    if not restricted_profile_configured("customer"):
+        raise restricted_transition_client.RestrictedTransitionUnavailable("Restricted transition unavailable")
+    return restricted_transition_client
+
+
+def _reload_restricted(row, identity, *, withdrawal=False):
+    from jireh.runtime.restricted_transition_client import RestrictedTransitionUnavailable
+
+    saved = type(row).objects.filter(pk=identity).first() if identity == row.pk else None
+    excluded = {"created_at", "updated_at"} | ({"withdrawn_at"} if withdrawal else set())
+    if (saved is None or any(getattr(saved, field.attname) != getattr(row, field.attname)
+            for field in row._meta.concrete_fields if field.name not in excluded)
+            or saved.created_at is None or saved.updated_at is None or saved.updated_at < saved.created_at
+            or (withdrawal and (saved.created_at != row.created_at or saved.withdrawn_at is None
+                               or saved.withdrawn_at < saved.created_at
+                               or saved.updated_at < saved.withdrawn_at))):
+        raise RestrictedTransitionUnavailable("Restricted transition readback mismatch")
+    return saved
+
+
 def fixture_final_submission_allowed(school_id, household_id, academic_year_id):
     return (
         getattr(settings, "JIREH_SYNTHETIC_FINAL_SUBMISSION_ACCEPTANCE", False) is True
@@ -174,6 +201,21 @@ def _persist_snapshot(app, grant, review, consent, payment, action_id):
     snapshot.evidence_ciphertext = nonce + AESGCM(settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY).encrypt(
         nonce, plain, _evidence_aad(snapshot),
     )
+    transitions = _restricted_client()
+    if transitions is not None:
+        snapshot.full_clean()
+        identity = transitions.submit(snapshot_id=snapshot.pk, action_id=snapshot.action_id,
+            actor_id=snapshot.actor_user_id, application_id=app.pk, consent_id=snapshot.consent_id,
+            settlement_id=snapshot.settlement_id, questionnaire_id=snapshot.questionnaire_id,
+            questionnaire_revision=snapshot.questionnaire_revision, review_digest=snapshot.review_digest,
+            plan_id=snapshot.plan_id, evidence_ciphertext=bytes(snapshot.evidence_ciphertext))
+        saved = _reload_restricted(snapshot, identity)
+        app.refresh_from_db(fields=["status", "updated_at"])
+        if (app.status != AidApplication.STATUS_SUBMITTED
+                or not SyntheticFinalSubmissionAudit.objects.filter(
+                    submission=saved, actor_user_id=grant.user_id).exists()):
+            raise transitions.RestrictedTransitionUnavailable("Restricted submission readback mismatch")
+        return saved
     snapshot.save()
     SyntheticFinalSubmissionAudit.objects.create(submission=snapshot, actor_user_id=grant.user_id)
     app.status = AidApplication.STATUS_SUBMITTED
@@ -223,6 +265,7 @@ def _revalidate_retry(app, grant, snapshot, action_id, digest):
 @transaction.atomic
 def submit_fictional_application(*, action_id, expected_digest, confirmed, **scope):
     """Commit the snapshot, required audit and state, or roll back all three."""
+    _restricted_client()
     if not fixture_final_submission_allowed(scope["school_id"], scope["household_id"], scope["academic_year_id"]):
         raise Http404()
     app, grant = _locked_case(**scope)

@@ -906,7 +906,7 @@ class SyntheticPaymentEvent(UUIDStampedModel):
     def clean(self):
         super().clean()
         from re import fullmatch
-        from jireh.runtime.customer_financial_policy import financial_scope_allowed
+        from jireh.runtime.fixture_worker_policy import payment_event_scope_allowed
 
         attempt = SyntheticPendingPayment.objects.select_related("application", "consent_receipt", "handoff").filter(
             pk=self.attempt_id,
@@ -916,8 +916,7 @@ class SyntheticPaymentEvent(UUIDStampedModel):
                 or attempt.consent_receipt.review_id != attempt.handoff.confirmation_id):
             raise ValidationError("Fictional settlement evidence unavailable.")
         app = attempt.application
-        if (getattr(settings, "JIREH_SYNTHETIC_SETTLEMENT_ACCEPTANCE", False) is not True
-                or not financial_scope_allowed(app.school_id, app.household_id, app.academic_year_id)):
+        if not payment_event_scope_allowed(app.school_id, app.household_id, app.academic_year_id):
             raise ValidationError("Fictional settlement evidence unavailable.")
         if (self.event_key is None or self.event_key.int == 0
                 or type(self.amount_cents) is not int or not 0 < self.amount_cents <= 2147483647

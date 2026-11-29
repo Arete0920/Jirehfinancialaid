@@ -49,6 +49,8 @@ _FORBIDDEN = (
 
 def customer_core_available(request):
     """Shared closed-by-default transport and session configuration gate."""
+    from .restricted_admission import restricted_profile_requested
+
     financial = financial_profile_available()
     if getattr(settings, "JIREH_CUSTOMER_FINANCIAL_ACCEPTANCE", False) is True and not financial:
         return False
@@ -58,7 +60,9 @@ def customer_core_available(request):
         and settings.DEBUG is False and request.is_secure()
         and all(getattr(settings, name, False) is True for name in _REQUIRED)
         and all(getattr(settings, name, False) is False for name in forbidden)
-        and settings.SESSION_ENGINE == "django.contrib.sessions.backends.db"
+        and settings.SESSION_ENGINE == (
+            "jireh.runtime.restricted_customer_sessions" if restricted_profile_requested()
+            else "django.contrib.sessions.backends.db")
     )
 
 

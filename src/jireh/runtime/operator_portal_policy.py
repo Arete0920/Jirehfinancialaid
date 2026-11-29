@@ -28,6 +28,10 @@ _FORBIDDEN = (
 
 
 def operations_profile_available():
+    from .restricted_admission import restricted_profile_available, restricted_profile_requested
+
+    if restricted_profile_requested():
+        return restricted_profile_available("operator")
     return (
         disposable_identity_context() and _disposable_database()
         and settings.ROOT_URLCONF == OPERATIONS_URLCONF

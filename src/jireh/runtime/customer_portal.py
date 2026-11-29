@@ -45,7 +45,11 @@ def portal_only(view):
     @never_cache
     @wraps(view)
     def guarded(request, *args, **kwargs):
-        if (not disposable_identity_context() or not customer_core_available(request)
+        from .restricted_admission import restricted_profile_available, restricted_profile_requested
+
+        context = (restricted_profile_available("customer") if restricted_profile_requested()
+                   else disposable_identity_context())
+        if (not context or not customer_core_available(request)
                 or getattr(settings, "JIREH_CUSTOMER_PORTAL_ACCEPTANCE", False) is not True):
             response = HttpResponseNotFound()
         else:

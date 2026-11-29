@@ -1,0 +1,187 @@
+"""Reviewed operation shapes, not SQL implementations or deployment evidence.
+
+The installing migration must supply exact PostgreSQL ``prosrc`` fingerprints.
+No source digest defaults to success, and additional operations augment the
+mandatory contract rather than replacing it. Python remains trusted to verify
+encrypted evidence and calculate need before invoking these operations.
+"""
+from dataclasses import dataclass
+from hashlib import sha256
+
+
+CONTRACT_VERSION = "jireh-restricted-transitions-v1"
+SCHEMA = "public"
+TIMESTAMP = "timestamp with time zone"
+SEARCH_PATH = ("pg_catalog", SCHEMA, "pg_temp")
+
+
+@dataclass(frozen=True, slots=True)
+class Operation:
+    name: str
+    argument_types: tuple[str, ...]
+    result_type: str = "uuid"
+    surfaces: tuple[str, ...] = ("customer",)
+    protected_tables: tuple[str, ...] = ()
+    language: str = "plpgsql"
+
+    @property
+    def signature(self):
+        return f"{SCHEMA}.{self.name}({','.join(self.argument_types)})"
+
+
+@dataclass(frozen=True, slots=True)
+class GuardRoutine:
+    name: str
+    argument_types: tuple[str, ...] = ()
+    result_type: str = "trigger"
+    language: str = "plpgsql"
+
+    @property
+    def signature(self):
+        return f"{SCHEMA}.{self.name}({','.join(self.argument_types)})"
+
+
+@dataclass(frozen=True, slots=True)
+class RoutinePin:
+    source_sha256: str
+    security_definer: bool
+    language: str = "plpgsql"
+    argument_names: tuple[str, ...] = ()
+    volatility: str = "v"
+    set_returning: bool = False
+    result_type: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Trigger:
+    table: str
+    name: str
+    routine_signature: str
+    trigger_type: int = 31  # Row-level BEFORE INSERT OR UPDATE OR DELETE.
+    deferred: bool = False
+    update_columns: tuple[str, ...] = ()
+
+
+def source_sha256(source):
+    """Hash the exact UTF-8 prosrc body, without whitespace normalization."""
+    if type(source) is not str:
+        raise TypeError("A routine source string is required")
+    return sha256(source.encode("utf-8")).hexdigest()
+
+
+CORE_OPERATIONS = (
+    Operation("jireh_restricted_submit_v1",
+        ("uuid", "uuid", "integer", "uuid", "uuid", "uuid", "uuid", "integer", "text", "uuid", "bytea")),
+    Operation("jireh_restricted_amend_collect_v1",
+        ("uuid", "uuid", "uuid", "integer", "uuid", TIMESTAMP)),
+    Operation("jireh_restricted_amend_propose_v1",
+        ("uuid", "uuid", "uuid", "integer", "uuid", "integer", "uuid", "text", "bytea", "bytea")),
+    Operation("jireh_restricted_amend_correct_v1",
+        ("uuid", "uuid", "uuid", "integer", "uuid", TIMESTAMP, "uuid", "text", "bytea")),
+    Operation("jireh_restricted_amend_request_withdraw_v1",
+        ("uuid", "uuid", "uuid", "integer", "uuid", TIMESTAMP, "integer", "bytea")),
+    Operation("jireh_restricted_amend_decide_v1",
+        ("uuid", "uuid", "uuid", "integer", "uuid", "integer", "text", "bytea")),
+    Operation("jireh_restricted_amend_revoke_v1", ("uuid", "integer", TIMESTAMP)),
+    Operation("jireh_restricted_need_decide_v1",
+        ("uuid", "integer", "uuid", "integer", "uuid", "integer", "uuid", "integer", "uuid", "bigint", "bigint")),
+    Operation("jireh_restricted_income_review_v1", ("uuid", "integer", "uuid", "integer", "integer", "uuid")),
+    Operation("jireh_restricted_contributor_decide_v1", ("uuid", "integer", "uuid", "uuid", "text")),
+    Operation("jireh_restricted_lock_authority_v1", ("integer", "uuid", "text"), "boolean"),
+)
+
+SUBMITTED_AID_OPERATIONS = (
+    Operation("jireh_restricted_policy_publish_v1",
+        ("uuid", "uuid", "integer", "uuid", "uuid", "uuid", "integer", "text", "jsonb"),
+        protected_tables=("financial_aid_syntheticaidpolicyrevision",)),
+    Operation("jireh_restricted_assessment_append_v1",
+        ("uuid", "uuid", "integer", "uuid", "integer", "uuid", "uuid", "integer", TIMESTAMP, TIMESTAMP, "bytea", "jsonb"),
+        protected_tables=("financial_aid_syntheticsubmittedassessment",)),
+    Operation("jireh_restricted_student_decide_v1",
+        ("uuid", "uuid", "integer", "uuid", "uuid", "uuid", "text", "integer", "bigint", "bytea"),
+        protected_tables=("financial_aid_syntheticstudentaiddecision", "financial_aid_syntheticstudentaiddecisionaudit")),
+)
+
+PROTECTED_TABLES = (*tuple("financial_aid_" + name for name in (
+    "syntheticfinalsubmission", "syntheticfinalsubmissionaudit",
+    "syntheticamendmentreceipt", "syntheticamendmentproposal", "syntheticamendmentdecision",
+    "fictionalneeddecision", "fictionalincomeevidencereview", "syntheticpaymentevent", "syntheticintakewindow",
+)), "schools_fictionalcontributordecision", "schools_granttransitionevent")
+
+
+def _trigger(table, routine, *, name=None, trigger_type=31, deferred=False, update_columns=()):
+    return Trigger(table, name or routine, f"{SCHEMA}.{routine}()", trigger_type, deferred, update_columns)
+
+
+CORE_TRIGGERS = (
+    _trigger("financial_aid_syntheticfinalsubmission", "jireh_final_snapshot_guard"),
+    _trigger("financial_aid_syntheticfinalsubmission", "jireh_final_commit_guard", trigger_type=5, deferred=True),
+    _trigger("financial_aid_syntheticfinalsubmissionaudit", "jireh_final_audit_guard"),
+    _trigger("financial_aid_syntheticamendmentreceipt", "jireh_amendment_receipt_guard"),
+    _trigger("financial_aid_syntheticamendmentproposal", "jireh_amendment_proposal_guard"),
+    _trigger("financial_aid_syntheticamendmentdecision", "jireh_amendment_decision_guard"),
+    _trigger("financial_aid_fictionalneeddecision", "jireh_need_decision_protect"),
+    _trigger("financial_aid_fictionalincomeevidencereview", "jireh_income_evidence_review_guard"),
+    _trigger("financial_aid_syntheticpaymentevent", "jireh_fixture_payment_event_guard"),
+    _trigger("financial_aid_syntheticintakewindow", "jireh_final_intake_guard"),
+    _trigger("financial_aid_aidapplication", "jireh_final_state_guard", trigger_type=23),
+    *(_trigger("financial_aid_" + table, "jireh_final_evidence_lock", name="jireh_00_final_evidence_lock")
+      for table in ("syntheticquestionnairedraft", "financialdocument", "syntheticconsentreceipt",
+                    "syntheticpendingpayment", "aidapplicationstudent")),
+    _trigger("financial_aid_syntheticpendingpayment", "jireh_final_attempt_window_guard", trigger_type=23),
+    _trigger("financial_aid_syntheticpendingpayment", "jireh_fixture_settlement_retry_guard", trigger_type=7),
+    _trigger("schools_householdaccess", "jireh_household_consent_epoch", trigger_type=19),
+    _trigger("schools_fictionalcontributordecision", "jireh_contributor_decision_guard"),
+    _trigger("schools_householdaccess", "jireh_grant_binding_protect",
+        name="jireh_household_access_identity_protect", trigger_type=27),
+    _trigger("schools_schoolstaffaccess", "jireh_grant_binding_protect",
+        name="jireh_school_staff_access_identity_protect", trigger_type=27),
+    _trigger("schools_granttransitionevent", "jireh_protect_grant_transition_event",
+        name="jireh_grant_transition_append_only", trigger_type=27),
+    _trigger("schools_householdaccess", "jireh_capture_grant_transition",
+        name="jireh_household_grant_transition_capture", trigger_type=21, update_columns=("is_active",)),
+    _trigger("schools_schoolstaffaccess", "jireh_capture_grant_transition",
+        name="jireh_staff_grant_transition_capture", trigger_type=21, update_columns=("is_active",)),
+    _trigger("schools_schoolsetupintent", "jireh_setup_intent_immutable",
+        name="jireh_setup_intent_protect_trigger", trigger_type=27),
+)
+
+# Existing migration-installed guards on the same tables. Their complete
+# binding metadata is inventoried, without claiming a new routine-body pin or
+# rewriting their implementation as part of the transition installer.
+BASELINE_TRIGGER_SOURCES = (
+    (_trigger("financial_aid_aidapplication", "jireh_tenant_reference_guard",
+        name="jireh_tenant_app_guard", trigger_type=23),
+        "src/jireh/financial_aid/migrations/0004_pg_tenant_triggers.py"),
+    (_trigger("financial_aid_aidapplicationstudent", "jireh_tenant_reference_guard",
+        name="jireh_tenant_selection_guard", trigger_type=23),
+        "src/jireh/financial_aid/migrations/0004_pg_tenant_triggers.py"),
+    (_trigger("financial_aid_aidapplicationstudent", "jireh_selection_history_guard"),
+        "src/jireh/financial_aid/migrations/0019_child_selection_history.py"),
+    (_trigger("financial_aid_aidapplicationstudent", "jireh_synthetic_selection_integrity",
+        name="jireh_synthetic_selection_freeze"),
+        "src/jireh/financial_aid/migrations/0005_syntheticaidsubmission.py"),
+    (_trigger("financial_aid_financialdocument", "jireh_document_scope_guard",
+        name="jireh_document_metadata_guard"),
+        "src/jireh/financial_aid/migrations/0007_financialdocument_lifecycle.py"),
+    (_trigger("financial_aid_syntheticconsentreceipt", "jireh_syn_consent_guard"),
+        "src/jireh/financial_aid/migrations/0017_synthetic_consent_receipts.py"),
+    (_trigger("financial_aid_syntheticpendingpayment", "jireh_pending_consent_guard", trigger_type=23),
+        "src/jireh/financial_aid/migrations/0018_bind_pending_payment_consent.py"),
+    (_trigger("financial_aid_syntheticpendingpayment", "jireh_synthetic_pending_payment_guard"),
+        "src/jireh/financial_aid/migrations/0016_synthetic_pending_payment.py"),
+    (_trigger("financial_aid_syntheticquestionnairedraft", "jireh_syn_questionnaire_guard", trigger_type=23),
+        "src/jireh/financial_aid/migrations/0008_synthetic_questionnaire.py"),
+)
+
+APPROVED_BASELINE_TRIGGERS = tuple(trigger for trigger, _ in BASELINE_TRIGGER_SOURCES)
+
+GUARD_ROUTINES = (
+    *(GuardRoutine(signature.removeprefix(SCHEMA + ".").removesuffix("()"))
+      for signature in dict.fromkeys(trigger.routine_signature for trigger in CORE_TRIGGERS)),
+    GuardRoutine("jireh_validate_final_snapshot", ("public.financial_aid_syntheticfinalsubmission",), "void"),
+    GuardRoutine("jireh_amendment_scope", ("uuid", "boolean"), "integer"),
+    GuardRoutine("jireh_amendment_base_created", ("uuid", "integer"), TIMESTAMP, "sql"),
+    GuardRoutine("jireh_amendment_family", ("uuid", "uuid", "integer", TIMESTAMP, TIMESTAMP), "boolean", "sql"),
+    GuardRoutine("jireh_amendment_reviewer", ("uuid", "uuid", "integer"), "boolean", "sql"),
+)

@@ -1,0 +1,282 @@
+# Restricted fictional acceptance runtime
+
+This explicit profile runs the existing fictional workflows on a separate,
+persistent PostgreSQL 16 database. It is separate from the ordinary closed
+runtime, disposable demo and CI settings. It does not authorize real-family
+intake, real-school activation, commercial awards, provider transactions,
+Azure deployment or spending.
+
+Every request checks the actual database login and reviewed SQL/ACL/trigger
+boundary. Configuration alone cannot admit a surface. `/healthz/` reports
+process liveness; `/readyz/` returns a sanitized 503 if admission or required
+dependencies fail. Customer readiness checks the real scanner, object root
+and available scoped encrypted records. Authorized historical reads survive
+scanner outages; document writes fail closed. A passing probe does not
+establish antivirus signature currency, institutional identity enrollment,
+recovery objectives or release GO.
+
+## Separate processes and origins
+
+| Surface | Settings | WSGI application | Existing routes reused |
+| --- | --- | --- | --- |
+| Customer | `jireh.runtime.restricted_settings` | `jireh.runtime.restricted_wsgi:application` | Customer portal and fixture-scoped financial handlers |
+| Operator | `jireh.runtime.restricted_operator_settings` | `jireh.runtime.restricted_operator_wsgi:application` | Operations readback and explicitly configured fictional preparation |
+
+Each process requires one exact, distinct HTTPS origin with a DNS hostname.
+The hostname is also its WebAuthn RP ID and its sole allowed host. Ports, path
+suffixes, wildcard hosts, IP origins, case aliases, and co-mounted origins are
+rejected. No hostnames are supplied by the application. The customer router has
+no operations endpoints; the operator router has no customer endpoints.
+
+Sessions use separate PostgreSQL customer/operator tables and signing salts,
+distinct `__Host-` cookies, Secure and HttpOnly,
+SameSite=Lax, a 900-second cookie lifetime, and browser-close expiration. Cookies
+have no Domain attribute and use Path=/; the profiles trust no forwarded scheme
+or host headers and add no cross-origin CSRF trust. Existing signed director and
+operator assertions, active grants, two-person checks, and inactive-only school
+preparation remain required. The operator profile loads no financial keys.
+
+Each login can use only its own session table. Neither HTTP login may read or
+write the other table or the legacy `django_session` table. Migration 0031
+creates the separate stores; existing legacy sessions are not copied into
+either one. Changing to this profile therefore requires fresh sign-in.
+The models/backends reuse Django 5.2's documented database session extension
+points. Session data is excluded from encrypted recovery backups; restored
+users sign in afresh. Separate cookie names alone do not provide database
+isolation for session bearer identifiers.
+
+## External configuration contract
+
+Use an independently provisioned database and runtime login. All ordinary
+runtime variables are required: `JIREH_ENABLE_RUNTIME=1`, `JIREH_SECRET_KEY`,
+`JIREH_ALLOWED_HOSTS`, `JIREH_DB_NAME`, `JIREH_DB_USER`, `JIREH_DB_PASSWORD`,
+`JIREH_DB_HOST`, and `JIREH_DB_SSLROOTCERT`; `JIREH_DB_PORT` defaults to 5432.
+The PostgreSQL connection requires `sslmode=verify-full`. CA-file existence is
+configuration evidence only; the target connection must verify its certificate.
+
+| Variable | Required value or constraint |
+| --- | --- |
+| `JIREH_RESTRICTED_ACCEPTANCE` | Exact opt-in `FICTIONAL-DATA-ONLY` |
+| `JIREH_RESTRICTED_CUSTOMER_ORIGIN` | Approved exact customer HTTPS origin |
+| `JIREH_RESTRICTED_OPERATOR_ORIGIN` | Approved distinct operator HTTPS origin |
+| `JIREH_ALLOWED_HOSTS` | This process's single origin hostname |
+| `JIREH_MIGRATION_ROLE` | Explicit migration-role identifier |
+| `JIREH_JOURNAL_ROLE` | Explicit protected-journal owner identifier |
+| `JIREH_PROVISIONER_ROLE` | Explicit separate offline inactive-school provisioner login; its reviewed challenge boundary is required on both HTTP surfaces |
+| `JIREH_RESTRICTED_FIXTURE_SCOPES` | Customer only: JSON list of 1–100 unique `[school UUID, household UUID, academic-year UUID]` triples; canonical, nonzero UUIDs |
+| `JIREH_RESTRICTED_FIXTURES_FILE` | Customer only: external process-owned mode 0400/0600 JSON manifest, at most 4 MiB |
+| `JIREH_QUESTIONNAIRE_KEY_FILE` | Customer only: external absolute path to a process-owned, mode 0400/0600, raw 32-byte key |
+| `JIREH_DOCUMENT_KEY_FILE` | Customer only: separate external 32-byte key under the same ownership/mode rules |
+| `JIREH_DOCUMENT_ROOT` | Customer only: existing external absolute process-owned directory, mode 0700; neither encryption key may be inside it |
+| `JIREH_CLAMD_UNIX_SOCKET` | Customer only: existing local Unix socket; mutually exclusive with TCP variables |
+| `JIREH_CLAMD_HOST`, `JIREH_CLAMD_PORT` | Customer only, if no Unix socket: explicit literal loopback IP and port |
+| `JIREH_RESTRICTED_OPERATOR_IDS` | Operator only: JSON list of 2–20 distinct positive existing operator user IDs |
+| `JIREH_RESTRICTED_PREPARATION` | Optional operator-only JSON object with exact `operator_id` and `candidate` keys; actor must be allowlisted |
+
+The optional candidate uses the existing exact setup contract: `code`, `name`,
+`timezone`, `idempotency_key`. The code must start with `synthetic-`; the time
+zone must exist. No activation field is accepted. Without this variable, the
+preparation action remains disabled. Supplying it does not bypass admission,
+authenticated operator identity, signed proofs, or existing preparation rules.
+
+The runtime, migration, and journal identifiers must be distinct explicit SQL
+role names. CI/demo activation variables and the known `jireh_ci` test identity
+are rejected. Do not use the disposable local PostgreSQL wrapper for this
+profile. Required secrets, actual fixture scope IDs, certificate material,
+operator IDs, and target locations must come from the authorized environment.
+Keep separate secrets and runtime logins for the two processes.
+
+The external fixture manifest has exactly these four keys:
+
+```json
+{
+  "schema": "jireh-restricted-fixtures-v1",
+  "submitted_aid": [],
+  "saved_need": null,
+  "legacy_income_review": false
+}
+```
+
+Each submitted-assessment entry contains `fixture` from the existing
+`fixture_json()` serializer and its exact `fixture_digest()` as `sha256`.
+Use explicit fictional evidence, source versions and policy values. Missing,
+expired or unverified input remains unresolved. The bounded manifest validates
+scope, identifiers, structure and digests, then loads typed fixtures after
+model initialization without database access. It freezes at startup; deliberate
+external replacement requires a worker restart. Legacy income review requires
+an explicit saved-need scenario and opt-in; it is not inferred from a new
+assessment fixture. The fixed $250 demo offer remains separate.
+
+The customer storage factory reuses `LocalEncryptedClamdBackend` and
+`ClamdInstreamScanner` with the existing 4096-byte fictional-document bound.
+It does not generate encryption keys, create a temporary document root, or use
+the fixed-fixture scanner. The existing exact fictional-PDF allowlist is still
+an input restriction, not malware evidence. Scanner errors remain fail closed.
+
+## Protected database transition boundary
+
+`restricted_admission.protected_transition_readiness(config=...)` audits the
+actual default connection against reviewed source pins, role privileges and
+the complete relevant trigger inventory. Function bodies, signatures,
+arguments, owners, security/search-path attributes and baseline guards must
+match. Unexpected callable definer functions, raw protected writes, altered
+or disabled triggers, owner/admin membership, schema creation and authority
+writes block admission.
+
+The intended role boundary is:
+
+| Principal | Required boundary |
+| --- | --- |
+| Customer login | Non-owner; existing draft/document/session writes, protected-history SELECT and narrow transition EXECUTE; no raw protected snapshot, amendment, assessment, decision or audit writes |
+| Operator login | Separate identity/session/preparation operations; no financial-table reads or customer transition EXECUTE |
+| Journal owner | Separate non-login owner for protected objects and reviewed transition functions; no membership granted to the runtime; function execution must be explicitly scoped and PUBLIC execution revoked |
+| Migration login | Separate controlled DDL session used for reviewed migrations and grants; never used by either application process |
+| Fixture worker | Separate offline intake/payment writer; no HTTP application, financial keys or customer operation EXECUTE |
+| Inactive-school provisioner | Separate offline login for two signed operator action proofs and an inactive fictional school; no raw school/receipt/action-intent writes or financial/session access |
+
+The source package supplies fixed SQL functions and explicit column grants.
+Python authorization, validation and encryption still run before each
+operation. The function derives scope and writes the transition; the caller
+checks readback. Snapshot, state and audit share the same connection and outer
+transaction. No alternate credential or out-of-band commit is used.
+
+Provision distinct customer/operator, fixture-worker, provisioner and migration
+LOGIN roles, plus the journal NOLOGIN role, before installation. None may be superuser, create
+roles/databases, replicate or bypass row security. Application tables belong
+to the migration role. Revoke PUBLIC creation privileges and grant explicit
+CONNECT/USAGE only. HTTP roles must not own objects or inherit owner roles.
+
+PostgreSQL 16 requires migration membership in the journal role with
+`INHERIT TRUE` and SET authority for ownership transfer. HTTP roles receive
+no such membership. The installer temporarily grants journal schema CREATE
+inside the installation transaction and revokes it before commit. It also
+revokes migration-owner default PUBLIC function EXECUTE globally and within
+the schema; schema-only defaults cannot remove global grants.
+
+Using the migration credentials, verified TLS and
+`DJANGO_SETTINGS_MODULE=jireh.runtime.settings`, run:
+
+```sh
+PYTHONPATH=src python -m django migrate --noinput
+PYTHONPATH=src python -m jireh.runtime.restricted_install \
+  --customer-role "$JIREH_CUSTOMER_ROLE" \
+  --operator-role "$JIREH_OPERATOR_ROLE" \
+  --journal-role "$JIREH_JOURNAL_ROLE" \
+  --migration-role "$JIREH_MIGRATION_ROLE" \
+  --fixture-role "$JIREH_FIXTURE_WORKER_ROLE" \
+  --provisioner-role "$JIREH_PROVISIONER_ROLE"
+```
+
+The identifiers are actual provisioned role names. Installation validates the
+current migration login, complete bundled migrations, ownership, columns and
+PostgreSQL/TLS identity. It creates no roles, resources, keys or settlements.
+Reinstall after a reviewed schema/source change before admitting workers.
+The same transaction installs the offline provisioner functions and challenge
+guard, then applies both offline-role ACLs. It creates no operator proof or
+school. A separate real-login audit and authorized fictional command are still
+required to demonstrate each offline workflow.
+
+An action-bound setup challenge can be completed only by the configured
+provisioner login. The operator HTTP login retains ordinary sign-in challenge
+updates at READ COMMITTED isolation; its updates at other isolation levels are
+refused. This prevents a stale snapshot from hiding a newly bound offline
+action. The source-pinned volatile guard preserves the original challenge
+immutability rule. The provisioner verifies the real signed assertions before
+the final function atomically consumes both separate proofs and creates an
+inactive school plus immutable receipt. HTTP admission checks the function
+bodies, guard bindings and private execution ACLs; it refuses a missing or
+altered boundary. Use [offline-fictional-provisioning.md](offline-fictional-provisioning.md)
+for the exact private configuration and two-signer command sequence.
+
+These are operation and journal boundaries, not complete database row isolation
+among application users. Customer HouseholdAccess INSERT remains available
+for existing trusted invitation redemption. Regrant/auth-permission/staff
+authority denials do not prove that arbitrary initial household-grant insertion
+is impossible for a holder of the database credential.
+
+Use [offline_fictional_fixture_worker.md](offline_fictional_fixture_worker.md)
+for the separate writer. It binds explicit scopes and actions, verifies its
+actual login and exposes no settlement HTTP endpoint. Its immutable events
+are fictional acceptance evidence; CompuWerx remains on HOLD.
+
+## Packaged application server
+
+The integrated release lock is the verified official universal wheel:
+
+```text
+gunicorn==27.0.1 --hash=sha256:378b26b9a38adcf4592f28828233c1716acc55e833ea06bf48719782efaa0d10
+```
+
+The release is non-yanked, supports Python 3.12, and requires no unconditional
+additional dependency. The exact release lock was checked against
+[PyPI release metadata](https://pypi.org/pypi/gunicorn/27.0.1/json) and the
+[tagged project metadata](https://github.com/benoitc/gunicorn/blob/27.0.1/pyproject.toml).
+The [official release notes](https://gunicorn.org/news/),
+[settings reference](https://gunicorn.org/reference/settings/), and
+[configuration precedence](https://gunicorn.org/configure/) document this server.
+
+After offline installation with `--no-index --find-links`,
+`--only-binary=:all:` and `--require-hashes` for both bundled requirements files,
+run `pip check`. The explicit entry points are:
+
+```sh
+PYTHONPATH=src python -m jireh.runtime.restricted_server customer
+PYTHONPATH=src python -m jireh.runtime.restricted_server operator
+```
+
+Run them as separate supervised processes with separate environments. Each
+requires `JIREH_BIND` as one explicit literal IP address and port, plus external
+absolute `JIREH_TLS_CERTFILE` and `JIREH_TLS_KEYFILE` paths. The private key must
+be process-owned, mode 0400/0600, and load with the certificate without an
+interactive password. No bind address, hostname, certificate, or key is invented.
+The approved external origin must reach this direct-TLS listener on HTTPS port
+443; any port mapping requires independent target verification.
+
+The launcher enforces exactly Gunicorn 27.0.1, one sync worker, the Python HTTP
+parser, direct TLS with minimum TLS 1.2, no forwarded-header trust, no control
+socket, stderr error logs, and no access log. It explicitly selects its packaged
+configuration module and rejects `GUNICORN_CMD_ARGS`. The TLS material-load
+check does not establish certificate trust, hostname coverage, or endpoint
+availability. Existing bounded application telemetry remains enabled. Capacity,
+process supervision, certificate renewal, and restart recovery are target work.
+
+The server and profiles are under `src/jireh`; the bundle includes this guide
+and the worker guide. Gunicorn is included in the runtime dependency lock.
+`runserver` and `wsgiref` are not deployment substitutes.
+
+## Local integration and remaining target evidence
+
+| Evidence | Current state |
+| --- | --- |
+| Separate retained PostgreSQL 16.16, TLS 1.3 verify-full, SCRAM, checksums/fsync and distinct roles | Observed locally; not Azure acceptance |
+| Actual role audits, protected-write/operator-read denial, install/reinstall and default-function privilege denial | Observed on the retained database |
+| Same-connection customer snapshot/state/audit rollback and HTTPS submission/retry/readback | Observed locally; final candidate source identity belongs in the release ledger |
+| Encrypted document and draft persistence across process restart | Observed with external keys and retained objects; complete recovery remains a separate rehearsal |
+| Real ClamAV clean-PDF, EICAR and outage behavior | Observed; complete signature readiness blocked by unavailable official main.cvd |
+| Distinct customer/operator TLS and signed operator identity/preparation | Observed through canonical SNI/Host/Origin and explicit loopback mapping; public DNS/certificate issuance and institutional enrollment not established |
+| Hash-locked Gunicorn startup | Actual server startup and --check-config passed |
+
+The readiness probe authenticates one available scoped active document and
+one scoped questionnaire; an empty database proves only configuration and
+dependencies. It does not replace complete backup verification. Actual wrong
+and missing content-key checks failed closed; correct-key restart restored
+reads without failed-write residue. The original key files remain separate
+from database and encrypted-object backups.
+
+ClamAV 1.5.5 used real daily and bytecode signatures. The official main.cvd
+download returned HTTP 429 with a November 29 cooldown; honor that limit.
+Daily/bytecode operation and a clean test do not establish full signatures or
+currency. No local probe may convert that external blocker into scanner GO.
+
+Recovery must preserve submitted/payment/decision history using an encrypted
+database/object backup, separate content and backup keys, matching source and
+a fresh restore target. Record measured durations; approved RPO/RTO, offsite
+custody and named responders remain separate requirements. The ordinary
+`verify_restricted_runtime.py` retains its closed zero-table-privilege meaning
+and cannot certify this writable profile.
+
+Record exact merged-source checks, operational and package evidence in
+`PRODUCTION_READINESS.md`. Preserve all eleven local-versus-Azure gate
+distinctions, unresolved commercial policy/authority/retention acceptance,
+provider HOLD and human release approval. Local technical results do not
+close those conditions.

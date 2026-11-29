@@ -1,0 +1,221 @@
+"""Prepared SQL/source checks; no PostgreSQL or persistent runtime proof."""
+import ast
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
+import unittest
+
+import test_restricted_transitions as catalog_fixtures
+from jireh.runtime import restricted_sql
+from jireh.runtime.restricted_transition_audit import audit_restricted_transition_boundary
+from jireh.runtime.restricted_transition_contract import (
+    APPROVED_BASELINE_TRIGGERS, CORE_OPERATIONS, GUARD_ROUTINES, SUBMITTED_AID_OPERATIONS,
+)
+
+
+class PackagedSqlSourceTests(unittest.TestCase):
+    def operation_body(self, name):
+        return next(routine.body for routine in restricted_sql.routines()
+                    if routine.name == "jireh_restricted_" + name + "_v1")
+
+    def test_every_pin_covers_exact_emitted_body_names_properties_and_result(self):
+        pins = restricted_sql.routine_pins()
+        for routine in restricted_sql.routines():
+            with self.subTest(signature=routine.signature):
+                emitted = restricted_sql.definition(routine).split("$jireh_body$")[1]
+                pin = pins[routine.signature]
+                self.assertEqual(pin.source_sha256, sha256(emitted.encode("utf-8")).hexdigest())
+                self.assertNotEqual(pin.source_sha256, sha256((emitted + " ").encode("utf-8")).hexdigest())
+                self.assertEqual(pin.argument_names, tuple(name for name, _ in routine.arguments))
+                self.assertEqual((pin.volatility, pin.set_returning, pin.result_type),
+                    (routine.volatility, routine.set_returning, routine.result_type))
+        self.assertFalse(restricted_sql.manifest()["database_executed"])
+
+    def test_installer_uses_explicit_owner_and_no_role_creation_or_transaction_control(self):
+        for invalid in (None, "", 'owner"; DROP SCHEMA public;--', "OWNER", "x" * 64):
+            with self.assertRaises(ValueError):
+                restricted_sql.installation_statements(journal_role=invalid)
+        statements = restricted_sql.installation_statements(journal_role="prepared_test_owner")
+        self.assertEqual(len(statements), 3 * len(restricted_sql.routines()))
+        self.assertTrue(all(statement.endswith('OWNER TO "prepared_test_owner";') for statement in statements[2::3]))
+        self.assertTrue(all("FROM PUBLIC;" in statement for statement in statements[1::3]))
+        self.assertFalse(any("CREATE ROLE " in statement or "SET ROLE " in statement or "COMMIT;" in statement
+                             for statement in statements))
+
+    def test_sql_contract_and_client_signatures_do_not_drift(self):
+        operations = {operation.signature for operation in (*CORE_OPERATIONS, *SUBMITTED_AID_OPERATIONS)}
+        self.assertEqual(operations, set(restricted_sql.manifest()["operation_signatures"]))
+        for routine in restricted_sql.routines():
+            if routine.signature in operations:
+                self.assertTrue(routine.security_definer)
+                self.assertNotIn("jsonb_populate_record", routine.body)
+                self.assertNotIn("UPDATE public.auth_", routine.body)
+                self.assertNotIn("DELETE FROM public.auth_", routine.body)
+
+    def test_family_exact_retries_precede_open_scope_and_latest_base_checks(self):
+        for name in ("amend_collect", "amend_propose", "amend_correct", "amend_request_withdraw"):
+            with self.subTest(operation=name):
+                body = self.operation_body(name)
+                retry_end = body.index("RETURN v_prior.id;")
+                self.assertLess(body.index("jireh_amendment_scope(v_final.id,false)"), retry_end)
+                self.assertGreater(body.index("jireh_amendment_scope(v_final.id,true)"), retry_end)
+        proposal = self.operation_body("amend_propose")
+        self.assertIn("applied_version=p_expected_base_version", proposal[:proposal.index("RETURN v_prior.id;")])
+        withdrawal = self.operation_body("amend_request_withdraw")
+        self.assertIn("p_expected_base_version,p_reason_ciphertext", withdrawal[:withdrawal.index("RETURN v_prior.id;")])
+
+    def test_correction_retry_requires_current_collection_and_receipt_history(self):
+        body = self.operation_body("amend_correct")
+        before_prior = body[:body.index("SELECT * INTO v_prior")]
+        for binding in ("id=v_proposal.collection_id", "submission_id=v_final.id", "purpose='COLLECTION'",
+                "actor_user_id=p_actor_id", "grant_id=v_grant.id", "grant_epoch=v_grant.updated_at",
+                "withdrawn_at IS NULL", "use_version='jireh-financial-aid-consent-v1'",
+                "v_grant.updated_at,v_collection.created_at"):
+            with self.subTest(binding=binding):
+                self.assertIn(binding, before_prior)
+        retry = body[body.index("SELECT * INTO v_prior"):body.index("RETURN v_prior.id;")]
+        self.assertIn("v_prior.withdrawn_at IS NOT NULL", retry)
+        self.assertIn("v_grant.updated_at,v_prior.created_at", retry)
+        self.assertIn("v_proposal.base_version,v_collection.id", retry)
+
+    def test_terminal_decision_retry_keeps_fresh_authority_without_requiring_open_submission(self):
+        body = self.operation_body("amend_decide")
+        before_prior = body[:body.index("SELECT * INTO v_prior")]
+        self.assertIn("jireh_restricted_lock_authority_v1", before_prior)
+        self.assertIn("jireh_amendment_scope(v_final.id,false)", before_prior)
+        self.assertNotIn("jireh_amendment_scope(v_final.id,true)", before_prior)
+        new_write = body[body.index("RETURN v_prior.id;"):]
+        self.assertLess(new_write.index("IF p_outcome='APPROVED' THEN"),
+                        new_write.index("jireh_amendment_scope(v_final.id,true)"))
+
+    def test_final_retry_preserves_pinned_plan_while_revalidating_consent_and_payment(self):
+        body = self.operation_body("submit")
+        retry = body[body.index("SELECT * INTO v_prior"):body.index("RETURN v_prior.id;")]
+        self.assertIn("v_prior.plan_id", retry)
+        self.assertNotIn("jireh_validate_final_snapshot", retry)
+        self.assertNotIn("financial_aid_fictionalschoolplanrevision", retry)
+        for gate in ("c.grant_epoch=v_grant.updated_at", "ge.created_at>cc.created_at", "cc.withdrawn_at IS NULL",
+                "p.invalidated_at IS NULL", "p.fee_amount_cents=5500", "e.amount_cents=5500",
+                "rev.original_id=e.id", "pg_catalog.clock_timestamp()<w.closes_at",
+                "ph.confirmation_id=r.id", "w.version=(SELECT MAX(version)"):
+            with self.subTest(gate=gate):
+                self.assertIn(gate, retry)
+
+    def test_need_retry_requires_current_handoff_family_and_contributor_clearance(self):
+        body = self.operation_body("need_decide")
+        before_prior = body[:body.index("SELECT * INTO v_prior")]
+        for gate in ("handoff.id=p_handoff_id", "review.questionnaire_id=v_questionnaire.id",
+                "review.questionnaire_revision=v_questionnaire.revision", "family_grant.is_active",
+                "family_user.is_active", "NOT family_user.is_staff", "NOT family_user.is_superuser",
+                "auth_user_groups ug", "auth_user_user_permissions up", "schools_schoolstaffaccess staff",
+                "schools_fictionalcontributorexception marker", "FOR UPDATE OF family_grant,family_user"):
+            with self.subTest(gate=gate):
+                self.assertIn(gate, before_prior)
+
+    def test_grant_capture_changes_only_attribution_and_pins_both_original_trigger_bindings(self):
+        manifest = restricted_sql.manifest()
+        signature = "public.jireh_capture_grant_transition()"
+        provenance = manifest["guard_source_provenance"][signature]
+        source = (Path(__file__).resolve().parents[1] / provenance["source_file"]).read_bytes()
+        self.assertEqual(sha256(source).hexdigest(), manifest["source_files"][provenance["source_file"]])
+        assignment = next(node for node in ast.parse(source).body if isinstance(node, ast.Assign)
+            and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "CAPTURE_FUNCTION")
+        original = ast.literal_eval(assignment.value).split("$body$")[1]
+        self.assertEqual(sha256(original.encode()).hexdigest(), provenance["original_source_sha256"])
+        capture = next(routine for routine in restricted_sql.routines() if routine.signature == signature)
+        self.assertEqual(capture.body.replace("public.", ""), original.replace("CURRENT_USER", "SESSION_USER"))
+        self.assertTrue(capture.security_definer)
+        bindings = [trigger for trigger in manifest["triggers"] if trigger["routine_signature"] == signature]
+        self.assertEqual({trigger["table"] for trigger in bindings},
+            {"schools_householdaccess", "schools_schoolstaffaccess"})
+        self.assertEqual(len(bindings), 2)
+        self.assertTrue(all(trigger["trigger_type"] == 21 and trigger["update_columns"] == ["is_active"]
+                            and trigger["deferred"] is False for trigger in bindings))
+
+    def test_baseline_bindings_have_reviewed_migration_provenance_without_live_body_pins(self):
+        manifest = restricted_sql.manifest()
+        expected = {(trigger.table, trigger.name, trigger.routine_signature, trigger.trigger_type)
+                    for trigger in APPROVED_BASELINE_TRIGGERS}
+        actual = set()
+        for binding in manifest["baseline_trigger_bindings"]:
+            actual.add((binding["table"], binding["name"], binding["routine_signature"], binding["trigger_type"]))
+            source = (Path(__file__).resolve().parents[1] / binding["source_file"]).read_bytes()
+            self.assertEqual(sha256(source).hexdigest(), binding["source_file_sha256"])
+            self.assertIn(binding["name"].encode(), source)
+            self.assertNotIn(binding["routine_signature"], restricted_sql.routine_pins())
+        self.assertEqual(actual, expected)
+
+
+class PackagedManifestAuditTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = catalog_fixtures.TransitionAuditTests()
+        self.fixture.setUp()
+        self.fixture.pins = restricted_sql.routine_pins()
+        operations = set(restricted_sql.manifest()["operation_signatures"])
+        self.fixture.routines = []
+        for routine in restricted_sql.routines():
+            execute = routine.signature in operations
+            self.fixture.routines.append(dict(signature=routine.signature, owner="transition_owner",
+                security_definer=routine.security_definer, source=routine.body, language=routine.language,
+                result_type=routine.result_type, argument_names=[name for name, _ in routine.arguments],
+                input_only=True, set_returning=routine.set_returning, strict=False, planner_support=False,
+                config=["search_path=pg_catalog, public, pg_temp"], public_execute=False,
+                runtime_execute=execute, reachable_execute=execute, runtime_granted=execute, runtime_grant_option=False,
+                kind="f", variadic=False, argument_defaults=0, volatility=routine.volatility, parallel="u", leakproof=False))
+        self.fixture.triggers = [dict(table=value["table"], name=value["name"], routine=value["routine_signature"],
+            trigger_type=value["trigger_type"], deferrable=value["deferred"], initially_deferred=value["deferred"],
+            constraint=value["deferred"], enabled="O", condition=None, arguments=0,
+            columns=value.get("update_columns", []), internal=False)
+            for value in (*restricted_sql.manifest()["triggers"], *restricted_sql.manifest()["baseline_trigger_bindings"])]
+        existing = {value["name"] for value in self.fixture.tables}
+        for operation in restricted_sql.expected_operations():
+            for name in operation.protected_tables:
+                if name not in existing:
+                    self.fixture.tables.append(dict(name=name, kind="r", owner_reachable=False,
+                        raw_write=False, can_select=True, reachable_read=True))
+                    existing.add(name)
+
+    def audit(self, **overrides):
+        arguments = dict(expected_operations=restricted_sql.expected_operations(),
+            expected_guards=restricted_sql.expected_guards(), expected_triggers=restricted_sql.expected_triggers())
+        return self.fixture.audit(**(arguments | overrides))
+
+    def test_legitimate_immutable_and_set_returning_helpers_require_exact_pins(self):
+        result = self.audit()
+        self.assertTrue(result.candidate_boundary_pass, result.blocking_reasons)
+        immutable = next(row for row in self.fixture.routines if row["signature"] == "public.jireh_sub_aid_keys(jsonb,text[])")
+        immutable["volatility"] = "v"
+        self.assertFalse(self.audit().candidate_boundary_pass)
+        immutable["volatility"] = "i"
+        latest = next(row for row in self.fixture.routines if row["signature"] == "public.jireh_sub_aid_latest(uuid,uuid)")
+        latest["set_returning"] = False
+        self.assertFalse(self.audit().candidate_boundary_pass)
+        latest["set_returning"] = True
+        latest["result_type"] = "public.unreviewed_decision"
+        self.assertFalse(self.audit().candidate_boundary_pass)
+
+    def test_extra_manifest_cannot_drop_core_or_deferred_owner_context(self):
+        self.assertFalse(self.audit(expected_guards=restricted_sql.expected_guards()[:-1]).candidate_boundary_pass)
+        triggers = restricted_sql.expected_triggers()
+        for index in range(len(triggers)):
+            with self.subTest(omitted_trigger=triggers[index].name):
+                result = self.audit(expected_triggers=triggers[:index] + triggers[index + 1:])
+                self.assertEqual(result.blocking_reasons, ("reviewed_transition_manifest_missing_or_invalid",))
+        self.fixture.connection.cursor.assert_not_called()
+        signature = "public.jireh_sub_decision_atomic_guard()"
+        self.fixture.pins[signature] = replace(self.fixture.pins[signature], security_definer=False)
+        self.assertFalse(self.audit().candidate_boundary_pass)
+
+    def test_core_mutating_guards_cannot_be_reclassified_as_immutable(self):
+        signature = GUARD_ROUTINES[0].signature
+        self.fixture.pins[signature] = replace(self.fixture.pins[signature], volatility="i")
+        self.assertFalse(self.audit().candidate_boundary_pass)
+
+    def test_grant_capture_cannot_be_reclassified_as_invoker(self):
+        signature = "public.jireh_capture_grant_transition()"
+        self.fixture.pins[signature] = replace(self.fixture.pins[signature], security_definer=False)
+        self.assertEqual(self.audit().blocking_reasons, ("reviewed_transition_manifest_missing_or_invalid",))
+
+
+if __name__ == "__main__":
+    unittest.main()

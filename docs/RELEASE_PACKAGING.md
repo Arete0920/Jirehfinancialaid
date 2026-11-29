@@ -50,7 +50,42 @@ catalog, which affect extracted-source browser acceptance. This does not
 change required branch protection or authorize deployment. The bundle startup
 rehearsal is not a replacement for the Chromium suite. For the final
 candidate, obtain the offline-bundle, packaged Chromium and dependency
-evidence for the same protected-main SHA, inspect the actual presentation,
-and record the owner's acceptance separately.
+evidence for the same protected-main SHA. Preserve the owner's November 28
+acceptance of the workstation presentation; verify the changed application
+journey without reopening that approval.
+
+## Use the restricted persistent acceptance profile
+
+The same source and wheelhouse include the hash-locked Gunicorn server and
+the separate customer/operator settings. After verifying and installing the
+bundle as above, follow [RESTRICTED_ACCEPTANCE_RUNTIME.md](RESTRICTED_ACCEPTANCE_RUNTIME.md)
+to supply the authorized persistent PostgreSQL database, distinct roles,
+external keys, exact origins, TLS material, fixture manifest, encrypted object
+root and real ClamAV endpoint. Run migrations and the reviewed boundary
+installer through the migration login, then start each surface with its own
+environment and runtime login:
+
+```sh
+cd jireh
+PYTHONPATH=src ../.venv/bin/python -m jireh.runtime.restricted_server customer
+```
+
+The operator process uses `operator` in place of `customer`. These are separate
+supervised processes; the installer and application do not create hosting,
+roles, secrets or certificates. The separate
+[offline fictional worker](offline_fictional_fixture_worker.md) handles only
+explicitly scoped intake and settlement fixtures. No HTTP settlement writer
+or commercial payment adapter is included.
+
+For an exact-candidate operational result, exercise the extracted source
+against the isolated persistent acceptance environment. Record the source
+manifest and dependency hashes with fresh sign-in, retained submitted and
+effective evidence, decision readback, actual role refusals and process restart.
+Recover encrypted database and object evidence into a fresh isolated target
+using the retained content keys and separate backup key. Exclude all session
+rows, reinstall the matching reviewed grants after restoration, and require
+fresh sign-in. Keep backup/restore measurements distinct from unapproved
+RPO/RTO objectives. The bundled closed-runtime probe retains its original
+meaning and cannot certify this writable profile.
 
 This is a source/dependency installation rehearsal, not a platform-specific release build. It does not prove a production WSGI/ASGI server, TLS termination, least-privilege DB access, migration parity, encrypted persistent storage, customer routes, monitoring, backup, restore or rollback. It does not establish secret scanning or a signed build attestation. No host, cloud resource, real school, payment integration or production database is created or changed. Continue to use the canonical production-readiness ledger; D1–D3 and the other environment gates remain NOT TESTED until their independent evidence is available. Run the final exact-SHA build only when coordinated and authorized.

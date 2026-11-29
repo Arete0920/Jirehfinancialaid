@@ -67,14 +67,20 @@ def workspace_contributor_exception(request, school_id, household_id, academic_y
 @csrf_protect
 @transaction.atomic
 def workspace_contributor_decision(request, school_id, academic_year_id, application_id, *, signed=False):
+    from .fictional_need_decisions import _reload_restricted, _restricted_client
+
+    transitions = _restricted_client()
     if not signed and getattr(settings, "JIREH_SYNTHETIC_SUBMISSION_ONLY", False) is not True:
         raise Http404("Fictional review unavailable.")
     school = require_aid_director_access(request.user, school_id=school_id)
     get_object_or_404(School.objects.select_for_update(), pk=school.pk, is_active=True)
+    if transitions is not None and not transitions.lock_authority(
+            actor_id=request.user.pk, school_id=school.pk, authority="CONTRIBUTOR_REVIEW"):
+        raise Http404("Fictional review unavailable.")
     get_object_or_404(SchoolStaffAccess.objects.select_for_update(), school=school, user=request.user,
                       role=SchoolStaffAccess.ROLE_AID_DIRECTOR, is_active=True)
     get_object_or_404(get_user_model().objects.select_for_update(), pk=request.user.pk, is_active=True)
-    if not can_read_contributor_review(request.user, lock=True):
+    if not can_read_contributor_review(request.user, lock=transitions is None):
         raise Http404("Fictional review unavailable.")
     outcomes = request.POST.getlist("decision")
     if (request.GET or request.content_type != "application/x-www-form-urlencoded"
@@ -89,9 +95,18 @@ def workspace_contributor_decision(request, school_id, academic_year_id, applica
     if signed and not financial_scope_allowed(school_id, draft.household_id, academic_year_id):
         raise Http404("Fictional review unavailable.")
     marker = get_object_or_404(FictionalContributorException, application=draft)
-    record, _ = FictionalContributorDecision.objects.get_or_create(
-        marker=marker, defaults={"decided_by": request.user, "outcome": outcomes[0]},
-    )
+    if transitions is None:
+        record, _ = FictionalContributorDecision.objects.get_or_create(
+            marker=marker, defaults={"decided_by": request.user, "outcome": outcomes[0]},
+        )
+    else:
+        record = FictionalContributorDecision.objects.filter(marker=marker).first()
+        if record is None:
+            record = FictionalContributorDecision(marker=marker, decided_by=request.user, outcome=outcomes[0])
+            record.full_clean()
+            identity = transitions.contributor_decide(decision_id=record.pk, actor_id=record.decided_by_id,
+                application_id=draft.pk, academic_year_id=academic_year_id, outcome=record.outcome)
+            record = _reload_restricted(record, identity)
     if record.outcome != outcomes[0] or record.decided_by_id != request.user.pk:
         return HttpResponse("A fictional contributor review decision is already recorded.", status=409)
     return redirect("jireh_workspace_case", school_id, academic_year_id, application_id)

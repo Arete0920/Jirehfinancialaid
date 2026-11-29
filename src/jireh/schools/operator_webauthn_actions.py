@@ -111,6 +111,9 @@ def begin_director_action_proof(
 
 
 def _begin_action_proof(*, operator, credential_id_digest, action, digest):
+    from jireh.runtime.provisioner_admission import guard_begin
+
+    offline = guard_begin(operator=operator, credential_digest=credential_id_digest, action=action, digest=digest)
     options, challenge_id = begin_registered_operator_challenge(
         operator=operator, credential_id_digest=credential_id_digest,
     )
@@ -124,6 +127,11 @@ def _begin_action_proof(*, operator, credential_id_digest, action, digest):
             )
             if challenge is None or challenge.expires_at <= timezone.now():
                 raise PermissionDenied("WebAuthn action challenge unavailable.")
+            if offline is not None:
+                from jireh.runtime.provisioner_client import append_setup_proof
+
+                intent = append_setup_proof(account=account, challenge=challenge, action=action, digest=digest)
+                return options, intent.pk
             intent = OperatorWebAuthnActionIntent.objects.create(
                 operator=account, challenge=challenge,
                 action=action, payload_digest=digest,
@@ -144,6 +152,9 @@ def complete_director_action_proof(*, operator, intent_id, response):
 
 
 def _complete_action_proof(*, operator, intent_id, response, allowed_actions):
+    from jireh.runtime.provisioner_admission import guard_complete
+
+    guard_complete(operator=operator, intent_id=intent_id, allowed_actions=allowed_actions)
     try:
         with transaction.atomic(durable=True):
             account = _operator_locked(operator)
@@ -192,6 +203,9 @@ def consume_director_action_proof(
 
 
 def _consume_action_proof(*, account, intent_id, action, digest):
+    from jireh.runtime.provisioner_admission import guard_consume, defer_consumption
+
+    offline = guard_consume(account=account, intent_id=intent_id, action=action, digest=digest)
     intent = (
         OperatorWebAuthnActionIntent.objects.select_for_update()
         .filter(pk=intent_id, operator=account, action=action,
@@ -223,7 +237,10 @@ def _consume_action_proof(*, account, intent_id, action, digest):
     if credential is None:
         raise PermissionDenied("Approved active credential required.")
     intent.consumed_at = now
-    intent.save(update_fields=["consumed_at", "updated_at"])
+    if offline is None:
+        intent.save(update_fields=["consumed_at", "updated_at"])
+    else:
+        defer_consumption(offline, intent)
     return intent.pk
 
 

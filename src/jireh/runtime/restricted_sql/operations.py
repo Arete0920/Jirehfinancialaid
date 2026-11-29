@@ -1,0 +1,874 @@
+"""Isolated reviewed transition SQL source. Does not connect to PostgreSQL.
+
+These functions enforce relational transitions on the caller's connection.
+Authorized Python services remain responsible for full_clean(), authenticating
+AES-GCM payloads and calculating need/assessment results before invocation.
+No function accepts an arbitrary row, table name, column map or audit metadata.
+"""
+from dataclasses import dataclass
+from textwrap import dedent
+
+
+@dataclass(frozen=True)
+class Routine:
+    name: str
+    arguments: tuple[tuple[str, str], ...]
+    result_type: str
+    body: str
+    language: str = "plpgsql"
+    security_definer: bool = True
+    volatility: str = "v"
+    set_returning: bool = False
+    provenance: str = "operations.py"
+
+    @property
+    def signature(self):
+        return f"public.{self.name}({','.join(kind for _, kind in self.arguments)})"
+
+
+def operation(name, arguments, body, result_type="uuid"):
+    return Routine("jireh_restricted_" + name + "_v1", tuple(arguments), result_type, dedent(body))
+
+
+T = "timestamp with time zone"
+ZERO = "00000000-0000-0000-0000-000000000000"
+
+# These source fragments become literal, reviewable function bodies in the SQL
+# artifact. They are not dynamic SQL and cannot be selected by a caller.
+FAMILY_DECLARATIONS = """
+    v_final public.financial_aid_syntheticfinalsubmission;
+    v_app public.financial_aid_aidapplication;
+    v_grant public.schools_householdaccess;
+    v_grant_id uuid; v_grant_epoch timestamptz; v_base integer;
+    v_now timestamptz;
+"""
+
+
+def family_locks(require_open="true"):
+    return """
+    SELECT * INTO v_final FROM public.financial_aid_syntheticfinalsubmission WHERE id=p_submission_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted submitted scope unavailable';
+    END IF;
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=v_final.application_id;
+    PERFORM 1 FROM public.schools_school WHERE id=v_app.school_id AND is_active FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted school unavailable';
+    END IF;
+    SELECT * INTO v_grant FROM public.schools_householdaccess
+      WHERE id=v_grant_id AND household_id=v_app.household_id AND user_id=p_actor_id
+        AND is_active AND updated_at=v_grant_epoch FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted family authority changed';
+    END IF;
+    PERFORM 1 FROM public.auth_user u WHERE u.id=p_actor_id AND u.is_active AND NOT u.is_staff AND NOT u.is_superuser
+      AND NOT EXISTS (SELECT 1 FROM public.auth_user_groups x WHERE x.user_id=u.id)
+      AND NOT EXISTS (SELECT 1 FROM public.auth_user_user_permissions x WHERE x.user_id=u.id)
+      AND NOT EXISTS (SELECT 1 FROM public.schools_schoolstaffaccess x WHERE x.user_id=u.id AND x.is_active)
+      FOR UPDATE OF u;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted nonprivileged family account required';
+    END IF;
+    v_base := public.jireh_amendment_scope(v_final.id,""" + require_open + """);
+    v_now := pg_catalog.clock_timestamp();
+    IF NOT public.jireh_amendment_family(v_final.id,v_grant.id,p_actor_id,v_grant.updated_at,v_now) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted family authority changed';
+    END IF;
+"""
+
+
+OPERATIONS = [
+operation("lock_authority", (("p_actor_id", "integer"), ("p_school_id", "uuid"), ("p_authority", "text")), r"""
+DECLARE v_code text; v_model text; v_app_label text:='financial_aid';
+    v_permission integer; v_direct_only boolean:=false;
+BEGIN
+    CASE p_authority
+      WHEN 'NEED_DECISION' THEN
+        v_code:='add_fictionalneeddecision'; v_model:='fictionalneeddecision'; v_direct_only:=true;
+      WHEN 'AMENDMENT_REVIEW' THEN
+        v_code:='review_synthetic_submission_amendment'; v_model:='syntheticamendmentdecision';
+      WHEN 'CONFIGURE_POLICY' THEN
+        v_code:='configure_synthetic_aid_policy'; v_model:='syntheticaidpolicyrevision';
+      WHEN 'ASSESS_SUBMITTED' THEN
+        v_code:='assess_synthetic_submitted_aid'; v_model:='syntheticsubmittedassessment';
+      WHEN 'DECIDE_STUDENT' THEN
+        v_code:='decide_synthetic_student_aid'; v_model:='syntheticstudentaiddecision';
+      WHEN 'CONTRIBUTOR_REVIEW' THEN
+        v_code:='view_fictionalcontributorexception'; v_model:='fictionalcontributorexception';
+        v_app_label:='schools'; v_direct_only:=true;
+      ELSE RETURN false;
+    END CASE;
+    PERFORM 1 FROM public.schools_school WHERE id=p_school_id AND is_active FOR UPDATE;
+    IF NOT FOUND THEN RETURN false; END IF;
+    PERFORM 1 FROM public.schools_schoolstaffaccess
+      WHERE school_id=p_school_id AND user_id=p_actor_id AND is_active AND role='AID_DIRECTOR'
+      ORDER BY id FOR UPDATE;
+    IF NOT FOUND THEN RETURN false; END IF;
+    PERFORM 1 FROM public.auth_user WHERE id=p_actor_id AND is_active
+      AND (v_direct_only OR NOT is_superuser) FOR UPDATE;
+    IF NOT FOUND THEN RETURN false; END IF;
+    SELECT p.id INTO v_permission FROM public.auth_permission p
+      JOIN public.django_content_type ct ON ct.id=p.content_type_id
+      WHERE p.codename=v_code AND ct.app_label=v_app_label AND ct.model=v_model FOR UPDATE OF p;
+    IF NOT FOUND THEN RETURN false; END IF;
+    PERFORM 1 FROM public.auth_user_user_permissions WHERE user_id=p_actor_id ORDER BY id FOR UPDATE;
+    PERFORM 1 FROM public.auth_user_groups WHERE user_id=p_actor_id ORDER BY id FOR UPDATE;
+    PERFORM 1 FROM public.auth_group_permissions gp WHERE gp.group_id IN (
+      SELECT group_id FROM public.auth_user_groups WHERE user_id=p_actor_id) ORDER BY gp.id FOR UPDATE;
+    RETURN EXISTS (SELECT 1 FROM public.auth_user_user_permissions
+        WHERE user_id=p_actor_id AND permission_id=v_permission)
+      OR (NOT v_direct_only AND EXISTS (SELECT 1 FROM public.auth_user_groups ug
+        JOIN public.auth_group_permissions gp ON gp.group_id=ug.group_id
+        WHERE ug.user_id=p_actor_id AND gp.permission_id=v_permission));
+END;
+""", "boolean"),
+operation("submit", (
+    ("p_snapshot_id", "uuid"), ("p_action_id", "uuid"), ("p_actor_id", "integer"),
+    ("p_application_id", "uuid"), ("p_consent_id", "uuid"), ("p_settlement_id", "uuid"),
+    ("p_questionnaire_id", "uuid"), ("p_questionnaire_revision", "integer"), ("p_review_digest", "text"),
+    ("p_plan_id", "uuid"), ("p_evidence_ciphertext", "bytea")), r"""
+DECLARE v_app public.financial_aid_aidapplication; v_grant public.schools_householdaccess;
+    v_consent public.financial_aid_syntheticconsentreceipt;
+    v_questionnaire public.financial_aid_syntheticquestionnairedraft;
+    v_prior public.financial_aid_syntheticfinalsubmission; v_plan uuid;
+    v_selections jsonb; v_documents jsonb; v_now timestamptz;
+BEGIN
+    IF p_snapshot_id IS NULL OR p_snapshot_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_action_id IS NULL OR p_action_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_review_digest IS NULL OR p_review_digest !~ '^[0-9a-f]{64}$'
+       OR p_evidence_ciphertext IS NULL OR octet_length(p_evidence_ciphertext) NOT BETWEEN 29 AND 65564 THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted submission input invalid';
+    END IF;
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=p_application_id;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted application unavailable'; END IF;
+    PERFORM 1 FROM public.schools_school WHERE id=v_app.school_id AND is_active FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted school unavailable'; END IF;
+    SELECT * INTO v_consent FROM public.financial_aid_syntheticconsentreceipt
+      WHERE id=p_consent_id AND application_id=v_app.id;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted consent unavailable'; END IF;
+    SELECT * INTO v_grant FROM public.schools_householdaccess
+      WHERE id=v_consent.grant_id AND household_id=v_app.household_id AND user_id=p_actor_id AND is_active FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted family authority unavailable'; END IF;
+    PERFORM 1 FROM public.auth_user u WHERE u.id=p_actor_id AND u.is_active AND NOT u.is_staff AND NOT u.is_superuser
+      AND NOT EXISTS (SELECT 1 FROM public.auth_user_groups x WHERE x.user_id=u.id)
+      AND NOT EXISTS (SELECT 1 FROM public.auth_user_user_permissions x WHERE x.user_id=u.id)
+      AND NOT EXISTS (SELECT 1 FROM public.schools_schoolstaffaccess x WHERE x.user_id=u.id AND x.is_active)
+      FOR UPDATE OF u;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted family account unavailable'; END IF;
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=p_application_id FOR UPDATE;
+    SELECT * INTO v_prior FROM public.financial_aid_syntheticfinalsubmission WHERE action_id=p_action_id;
+    IF FOUND THEN
+        IF ROW(v_prior.id,v_prior.application_id,v_prior.actor_user_id,v_prior.consent_id,v_prior.settlement_id,
+               v_prior.questionnaire_id,v_prior.questionnaire_revision,v_prior.review_digest,v_prior.plan_id,v_prior.evidence_ciphertext)
+           IS DISTINCT FROM ROW(p_snapshot_id,p_application_id,p_actor_id,p_consent_id,p_settlement_id,
+               p_questionnaire_id,p_questionnaire_revision,p_review_digest,p_plan_id,p_evidence_ciphertext)
+           OR v_app.status<>'SUBMITTED' OR NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticfinalsubmissionaudit
+             WHERE submission_id=v_prior.id AND actor_user_id=p_actor_id) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted submission action conflict';
+        END IF;
+        -- Revalidate live retry gates while preserving the accepted pinned plan.
+        -- The insertion validator intentionally requires the latest plan and
+        -- therefore cannot be reused after a later plan has been published.
+        PERFORM 1 FROM public.financial_aid_aidapplication a
+        JOIN public.schools_household h ON h.id=a.household_id AND h.school_id=a.school_id
+        JOIN public.schools_academicyear y ON y.id=a.academic_year_id AND y.school_id=a.school_id
+        JOIN public.financial_aid_syntheticquestionnairedraft q ON q.application_id=a.id
+        JOIN public.financial_aid_syntheticconsentreceipt c ON c.id=v_prior.consent_id AND c.application_id=a.id
+        JOIN public.financial_aid_syntheticconsentreceipt cc ON cc.id=c.collection_id
+        JOIN public.financial_aid_syntheticapplicationreview r ON r.id=c.review_id AND r.questionnaire_id=q.id
+        JOIN public.financial_aid_syntheticpendingpayment p ON p.application_id=a.id AND p.consent_receipt_id=c.id
+        JOIN public.financial_aid_syntheticprepaymenthandoff ph ON ph.id=p.handoff_id AND ph.confirmation_id=r.id
+        JOIN public.financial_aid_syntheticintakewindow w ON w.id=p.intake_window_id AND w.academic_year_id=y.id
+        JOIN public.financial_aid_syntheticpaymentevent e ON e.attempt_id=p.id AND e.id=v_prior.settlement_id
+        WHERE a.id=v_app.id AND a.status='SUBMITTED' AND h.is_active
+          AND q.id=v_prior.questionnaire_id AND q.revision=v_prior.questionnaire_revision
+          AND q.ciphertext=v_prior.questionnaire_ciphertext
+          AND c.grant_id=v_grant.id AND c.grant_epoch=v_grant.updated_at AND c.withdrawn_at IS NULL
+          AND cc.application_id=a.id AND cc.grant_id=v_grant.id AND cc.grant_epoch=v_grant.updated_at
+          AND cc.review_id IS NULL AND cc.withdrawn_at IS NULL
+          AND c.use_version='jireh-financial-aid-consent-v1' AND cc.use_version=c.use_version
+          AND c.use_digest='098edcffb11db892939ff61b48f0c951eca976f35562a815f4b6604b302ddeff' AND cc.use_digest=c.use_digest
+          AND c.accuracy_version='jireh-accuracy-attestation-v1'
+          AND c.accuracy_digest='429e0891b0a08dc33d54a8edf2c8aa47fe4fcc954f8d4ea948109d581c20a6e2'
+          AND NOT EXISTS (SELECT 1 FROM public.schools_granttransitionevent ge
+              WHERE ge.grant_kind='HOUSEHOLD' AND ge.grant_id=v_grant.id AND ge.created_at>cc.created_at)
+          AND r.questionnaire_revision=q.revision AND r.state_digest=v_prior.review_digest
+          AND r.actor_user_id=p_actor_id AND r.disclosure_version='fictional-review-v1'
+          AND p.invalidated_at IS NULL AND p.fee_amount_cents=5500 AND p.fee_currency='USD'
+          AND p.fee_obligation_key='jireh:household-application-fee:v1:' || a.id::text
+          AND p.created_at>=w.opens_at AND p.created_at<w.closes_at
+          AND pg_catalog.clock_timestamp()>=w.opens_at AND pg_catalog.clock_timestamp()<w.closes_at
+          AND w.version=(SELECT MAX(version) FROM public.financial_aid_syntheticintakewindow WHERE academic_year_id=y.id)
+          AND e.kind='SETTLED' AND e.amount_cents=5500 AND e.currency='USD'
+          AND NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticpaymentevent rev WHERE rev.original_id=e.id)
+          AND 1=(SELECT COUNT(*) FROM public.financial_aid_syntheticpaymentevent ev
+              JOIN public.financial_aid_syntheticpendingpayment ep ON ep.id=ev.attempt_id
+              WHERE ep.application_id=a.id AND ev.kind='SETTLED')
+          AND NOT EXISTS (SELECT 1 FROM public.schools_fictionalcontributorexception marker
+              WHERE marker.application_id=a.id AND NOT EXISTS (
+                  SELECT 1 FROM public.schools_fictionalcontributordecision decision WHERE decision.marker_id=marker.id));
+        IF NOT FOUND THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted submission retry evidence changed';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    IF v_app.status<>'DRAFT' OR EXISTS (SELECT 1 FROM public.financial_aid_syntheticfinalsubmission WHERE application_id=v_app.id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted submission requires current draft';
+    END IF;
+    SELECT * INTO v_questionnaire FROM public.financial_aid_syntheticquestionnairedraft
+      WHERE application_id=v_app.id AND id=p_questionnaire_id AND revision=p_questionnaire_revision;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted questionnaire changed'; END IF;
+    SELECT id INTO v_plan FROM public.financial_aid_fictionalschoolplanrevision
+      WHERE school_id=v_app.school_id AND academic_year_id=v_app.academic_year_id ORDER BY revision DESC LIMIT 1;
+    IF v_plan IS DISTINCT FROM p_plan_id THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted plan changed';
+    END IF;
+    SELECT jsonb_agg(id::text ORDER BY id::text) INTO v_selections
+      FROM public.financial_aid_aidapplicationstudent WHERE application_id=v_app.id AND removed_at IS NULL;
+    SELECT jsonb_agg(id::text ORDER BY id::text) INTO v_documents
+      FROM public.financial_aid_financialdocument WHERE application_id=v_app.id AND state='ACTIVE';
+    v_now:=pg_catalog.clock_timestamp();
+    INSERT INTO public.financial_aid_syntheticfinalsubmission
+      (id,created_at,updated_at,action_id,application_id,actor_user_id,consent_id,settlement_id,questionnaire_id,
+       questionnaire_revision,review_digest,questionnaire_ciphertext,evidence_ciphertext,selection_ids,document_ids,plan_id)
+      VALUES(p_snapshot_id,v_now,v_now,p_action_id,v_app.id,p_actor_id,v_consent.id,p_settlement_id,v_questionnaire.id,
+       v_questionnaire.revision,p_review_digest,v_questionnaire.ciphertext,p_evidence_ciphertext,v_selections,v_documents,v_plan);
+    INSERT INTO public.financial_aid_syntheticfinalsubmissionaudit(id,created_at,updated_at,submission_id,actor_user_id)
+      VALUES(pg_catalog.gen_random_uuid(),v_now,v_now,p_snapshot_id,p_actor_id);
+    UPDATE public.financial_aid_aidapplication SET status='SUBMITTED',updated_at=v_now WHERE id=v_app.id;
+    RETURN p_snapshot_id;
+END;
+"""),
+]
+
+OPERATIONS.append(operation("amend_collect", (
+    ("p_receipt_id", "uuid"), ("p_action_id", "uuid"), ("p_submission_id", "uuid"),
+    ("p_actor_id", "integer"), ("p_grant_id", "uuid"), ("p_expected_grant_epoch", T)),
+    "DECLARE " + FAMILY_DECLARATIONS + " v_prior public.financial_aid_syntheticamendmentreceipt;\nBEGIN\n"
+    "    v_grant_id:=p_grant_id; v_grant_epoch:=p_expected_grant_epoch;\n" + family_locks("false") + r"""
+    IF p_receipt_id IS NULL OR p_receipt_id='00000000-0000-0000-0000-000000000000'::uuid THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted collection identity invalid';
+    END IF;
+    SELECT * INTO v_prior FROM public.financial_aid_syntheticamendmentreceipt WHERE action_id=p_action_id;
+    IF FOUND THEN
+        IF ROW(v_prior.id,v_prior.submission_id,v_prior.actor_user_id,v_prior.grant_id,v_prior.grant_epoch,v_prior.purpose)
+           IS DISTINCT FROM ROW(p_receipt_id,v_final.id,p_actor_id,v_grant.id,v_grant.updated_at,'COLLECTION'::varchar)
+           OR v_prior.withdrawn_at IS NOT NULL
+           OR NOT public.jireh_amendment_family(v_final.id,v_grant.id,p_actor_id,v_grant.updated_at,v_prior.created_at) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted collection action conflict';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    PERFORM public.jireh_amendment_scope(v_final.id,true);
+    INSERT INTO public.financial_aid_syntheticamendmentreceipt
+      (id,created_at,updated_at,action_id,submission_id,purpose,actor_user_id,grant_id,grant_epoch,base_version,
+       collection_id,proposal_id,review_digest,use_version,use_digest,accuracy_version,accuracy_digest,reason_ciphertext,withdrawn_at)
+      VALUES(p_receipt_id,v_now,v_now,p_action_id,v_final.id,'COLLECTION',p_actor_id,v_grant.id,v_grant.updated_at,NULL,
+       NULL,NULL,'','jireh-financial-aid-consent-v1','098edcffb11db892939ff61b48f0c951eca976f35562a815f4b6604b302ddeff',
+       '','',''::bytea,NULL);
+    RETURN p_receipt_id;
+END;
+"""))
+
+OPERATIONS.append(operation("amend_propose", (
+    ("p_proposal_id", "uuid"), ("p_action_id", "uuid"), ("p_submission_id", "uuid"), ("p_actor_id", "integer"),
+    ("p_collection_id", "uuid"), ("p_expected_base_version", "integer"), ("p_expected_base_decision_id", "uuid"),
+    ("p_review_digest", "text"), ("p_answers_ciphertext", "bytea"), ("p_evidence_ciphertext", "bytea")),
+    "DECLARE " + FAMILY_DECLARATIONS + """
+    v_collection public.financial_aid_syntheticamendmentreceipt;
+    v_prior public.financial_aid_syntheticamendmentproposal; v_base_decision uuid;
+BEGIN
+    SELECT * INTO v_collection FROM public.financial_aid_syntheticamendmentreceipt
+      WHERE id=p_collection_id AND submission_id=p_submission_id AND purpose='COLLECTION' AND actor_user_id=p_actor_id;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted collection unavailable'; END IF;
+    v_grant_id:=v_collection.grant_id; v_grant_epoch:=v_collection.grant_epoch;
+""" + family_locks("false") + r"""
+    SELECT * INTO v_collection FROM public.financial_aid_syntheticamendmentreceipt WHERE id=p_collection_id;
+    IF v_collection.withdrawn_at IS NOT NULL OR NOT public.jireh_amendment_family(v_final.id,v_grant.id,p_actor_id,
+       v_grant.updated_at,v_collection.created_at)
+       OR v_collection.use_version<>'jireh-financial-aid-consent-v1'
+       OR v_collection.use_digest<>'098edcffb11db892939ff61b48f0c951eca976f35562a815f4b6604b302ddeff'
+       OR p_expected_base_version IS NULL OR p_expected_base_version<1 OR p_expected_base_version>v_base
+       OR public.jireh_amendment_base_created(v_final.id,p_expected_base_version) IS NULL THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted proposal source changed';
+    END IF;
+    SELECT id INTO v_base_decision FROM public.financial_aid_syntheticamendmentdecision
+      WHERE submission_id=v_final.id AND outcome='APPROVED' AND applied_version=p_expected_base_version;
+    IF v_base_decision IS DISTINCT FROM p_expected_base_decision_id
+       OR p_proposal_id IS NULL OR p_proposal_id='00000000-0000-0000-0000-000000000000'::uuid THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted proposal binding changed';
+    END IF;
+    SELECT * INTO v_prior FROM public.financial_aid_syntheticamendmentproposal WHERE action_id=p_action_id;
+    IF FOUND THEN
+        IF ROW(v_prior.id,v_prior.submission_id,v_prior.collection_id,v_prior.base_version,v_prior.base_decision_id,
+               v_prior.review_digest,v_prior.answers_ciphertext,v_prior.evidence_ciphertext)
+           IS DISTINCT FROM ROW(p_proposal_id,v_final.id,v_collection.id,p_expected_base_version,v_base_decision,
+               p_review_digest,p_answers_ciphertext,p_evidence_ciphertext) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted proposal action conflict';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    v_base:=public.jireh_amendment_scope(v_final.id,true);
+    IF v_base IS DISTINCT FROM p_expected_base_version THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted proposal base changed';
+    END IF;
+    INSERT INTO public.financial_aid_syntheticamendmentproposal
+      (id,created_at,updated_at,action_id,submission_id,collection_id,base_version,base_decision_id,review_digest,
+       answers_ciphertext,evidence_ciphertext,selection_ids,document_ids)
+      VALUES(p_proposal_id,v_now,v_now,p_action_id,v_final.id,v_collection.id,v_base,v_base_decision,p_review_digest,
+       p_answers_ciphertext,p_evidence_ciphertext,v_final.selection_ids,v_final.document_ids);
+    RETURN p_proposal_id;
+END;
+"""))
+
+OPERATIONS.append(operation("amend_correct", (
+    ("p_receipt_id", "uuid"), ("p_action_id", "uuid"), ("p_submission_id", "uuid"), ("p_actor_id", "integer"),
+    ("p_grant_id", "uuid"), ("p_expected_grant_epoch", T), ("p_proposal_id", "uuid"),
+    ("p_expected_review_digest", "text"), ("p_reason_ciphertext", "bytea")),
+    "DECLARE " + FAMILY_DECLARATIONS + """
+    v_proposal public.financial_aid_syntheticamendmentproposal;
+    v_collection public.financial_aid_syntheticamendmentreceipt;
+    v_prior public.financial_aid_syntheticamendmentreceipt;
+BEGIN
+    v_grant_id:=p_grant_id; v_grant_epoch:=p_expected_grant_epoch;
+""" + family_locks("false") + r"""
+    SELECT * INTO v_proposal FROM public.financial_aid_syntheticamendmentproposal
+      WHERE id=p_proposal_id AND submission_id=v_final.id;
+    IF NOT FOUND OR v_proposal.review_digest IS DISTINCT FROM p_expected_review_digest
+       OR p_receipt_id IS NULL
+       OR p_receipt_id='00000000-0000-0000-0000-000000000000'::uuid THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted correction proposal changed';
+    END IF;
+    SELECT * INTO v_collection FROM public.financial_aid_syntheticamendmentreceipt
+      WHERE id=v_proposal.collection_id AND submission_id=v_final.id AND purpose='COLLECTION'
+        AND actor_user_id=p_actor_id AND grant_id=v_grant.id AND grant_epoch=v_grant.updated_at
+        AND withdrawn_at IS NULL AND use_version='jireh-financial-aid-consent-v1'
+        AND use_digest='098edcffb11db892939ff61b48f0c951eca976f35562a815f4b6604b302ddeff';
+    IF NOT FOUND OR NOT public.jireh_amendment_family(v_final.id,v_grant.id,p_actor_id,
+       v_grant.updated_at,v_collection.created_at) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted correction collection changed';
+    END IF;
+    SELECT * INTO v_prior FROM public.financial_aid_syntheticamendmentreceipt WHERE action_id=p_action_id;
+    IF FOUND THEN
+        IF ROW(v_prior.id,v_prior.submission_id,v_prior.purpose,v_prior.actor_user_id,v_prior.grant_id,v_prior.grant_epoch,
+               v_prior.base_version,v_prior.collection_id,v_prior.proposal_id,v_prior.review_digest,v_prior.reason_ciphertext)
+           IS DISTINCT FROM ROW(p_receipt_id,v_final.id,'CORRECTION_REQUEST'::varchar,p_actor_id,v_grant.id,v_grant.updated_at,
+               v_proposal.base_version,v_collection.id,v_proposal.id,p_expected_review_digest,p_reason_ciphertext)
+           OR v_prior.withdrawn_at IS NOT NULL OR NOT public.jireh_amendment_family(v_final.id,v_grant.id,p_actor_id,
+               v_grant.updated_at,v_prior.created_at) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted correction action conflict';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    v_base:=public.jireh_amendment_scope(v_final.id,true);
+    IF v_proposal.base_version IS DISTINCT FROM v_base THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted correction base changed';
+    END IF;
+    INSERT INTO public.financial_aid_syntheticamendmentreceipt
+      (id,created_at,updated_at,action_id,submission_id,purpose,actor_user_id,grant_id,grant_epoch,base_version,
+       collection_id,proposal_id,review_digest,use_version,use_digest,accuracy_version,accuracy_digest,reason_ciphertext,withdrawn_at)
+      VALUES(p_receipt_id,v_now,v_now,p_action_id,v_final.id,'CORRECTION_REQUEST',p_actor_id,v_grant.id,v_grant.updated_at,v_base,
+       v_proposal.collection_id,v_proposal.id,v_proposal.review_digest,'jireh-financial-aid-consent-v1',
+       '098edcffb11db892939ff61b48f0c951eca976f35562a815f4b6604b302ddeff','jireh-accuracy-attestation-v1',
+       '429e0891b0a08dc33d54a8edf2c8aa47fe4fcc954f8d4ea948109d581c20a6e2',p_reason_ciphertext,NULL);
+    RETURN p_receipt_id;
+END;
+"""))
+
+OPERATIONS.append(operation("amend_request_withdraw", (
+    ("p_receipt_id", "uuid"), ("p_action_id", "uuid"), ("p_submission_id", "uuid"), ("p_actor_id", "integer"),
+    ("p_grant_id", "uuid"), ("p_expected_grant_epoch", T), ("p_expected_base_version", "integer"), ("p_reason_ciphertext", "bytea")),
+    "DECLARE " + FAMILY_DECLARATIONS + " v_prior public.financial_aid_syntheticamendmentreceipt;\nBEGIN\n"
+    "    v_grant_id:=p_grant_id; v_grant_epoch:=p_expected_grant_epoch;\n" + family_locks("false") + r"""
+    IF p_expected_base_version IS NULL OR p_expected_base_version<1 OR p_receipt_id IS NULL
+       OR p_receipt_id='00000000-0000-0000-0000-000000000000'::uuid THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted withdrawal source changed';
+    END IF;
+    SELECT * INTO v_prior FROM public.financial_aid_syntheticamendmentreceipt WHERE action_id=p_action_id;
+    IF FOUND THEN
+        IF ROW(v_prior.id,v_prior.submission_id,v_prior.purpose,v_prior.actor_user_id,v_prior.grant_id,v_prior.grant_epoch,
+               v_prior.base_version,v_prior.reason_ciphertext)
+           IS DISTINCT FROM ROW(p_receipt_id,v_final.id,'WITHDRAWAL_REQUEST'::varchar,p_actor_id,v_grant.id,v_grant.updated_at,
+               p_expected_base_version,p_reason_ciphertext) OR v_prior.withdrawn_at IS NOT NULL
+           OR NOT public.jireh_amendment_family(v_final.id,v_grant.id,p_actor_id,v_grant.updated_at,v_prior.created_at) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted withdrawal action conflict';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    v_base:=public.jireh_amendment_scope(v_final.id,true);
+    IF v_base IS DISTINCT FROM p_expected_base_version THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted withdrawal base changed';
+    END IF;
+    INSERT INTO public.financial_aid_syntheticamendmentreceipt
+      (id,created_at,updated_at,action_id,submission_id,purpose,actor_user_id,grant_id,grant_epoch,base_version,
+       collection_id,proposal_id,review_digest,use_version,use_digest,accuracy_version,accuracy_digest,reason_ciphertext,withdrawn_at)
+      VALUES(p_receipt_id,v_now,v_now,p_action_id,v_final.id,'WITHDRAWAL_REQUEST',p_actor_id,v_grant.id,v_grant.updated_at,v_base,
+       NULL,NULL,'','','','','',p_reason_ciphertext,NULL);
+    RETURN p_receipt_id;
+END;
+"""))
+
+OPERATIONS.append(operation("amend_decide", (
+    ("p_decision_id", "uuid"), ("p_action_id", "uuid"), ("p_request_id", "uuid"), ("p_reviewer_id", "integer"),
+    ("p_reviewer_grant_id", "uuid"), ("p_expected_base_version", "integer"), ("p_outcome", "text"), ("p_reason_ciphertext", "bytea")), r"""
+DECLARE v_request public.financial_aid_syntheticamendmentreceipt;
+    v_final public.financial_aid_syntheticfinalsubmission; v_app public.financial_aid_aidapplication;
+    v_grant public.schools_schoolstaffaccess; v_prior public.financial_aid_syntheticamendmentdecision;
+    v_base integer; v_applied integer; v_now timestamptz;
+BEGIN
+    SELECT * INTO v_request FROM public.financial_aid_syntheticamendmentreceipt WHERE id=p_request_id;
+    IF NOT FOUND OR v_request.purpose NOT IN ('CORRECTION_REQUEST','WITHDRAWAL_REQUEST') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted amendment request unavailable';
+    END IF;
+    SELECT * INTO v_final FROM public.financial_aid_syntheticfinalsubmission WHERE id=v_request.submission_id;
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=v_final.application_id;
+    IF NOT public.jireh_restricted_lock_authority_v1(p_reviewer_id,v_app.school_id,'AMENDMENT_REVIEW') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted amendment authority unavailable';
+    END IF;
+    SELECT * INTO v_grant FROM public.schools_schoolstaffaccess WHERE id=p_reviewer_grant_id
+      AND school_id=v_app.school_id AND user_id=p_reviewer_id AND is_active AND role='AID_DIRECTOR';
+    IF NOT FOUND OR v_request.actor_user_id=p_reviewer_id OR v_final.actor_user_id=p_reviewer_id
+       OR EXISTS (SELECT 1 FROM public.schools_householdaccess
+          WHERE household_id=v_app.household_id AND user_id=p_reviewer_id AND is_active) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Independent restricted amendment reviewer required';
+    END IF;
+    PERFORM 1 FROM public.schools_householdaccess WHERE id=v_request.grant_id FOR UPDATE;
+    PERFORM 1 FROM public.auth_user WHERE id=v_request.actor_user_id FOR UPDATE;
+    IF p_outcome IS NULL OR p_outcome NOT IN ('APPROVED','REJECTED')
+       OR p_expected_base_version IS DISTINCT FROM v_request.base_version
+       OR p_decision_id IS NULL OR p_decision_id='00000000-0000-0000-0000-000000000000'::uuid THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted amendment decision input invalid';
+    END IF;
+    v_base:=public.jireh_amendment_scope(v_final.id,false);
+    SELECT * INTO v_prior FROM public.financial_aid_syntheticamendmentdecision WHERE action_id=p_action_id;
+    IF FOUND THEN
+        IF ROW(v_prior.id,v_prior.request_id,v_prior.reviewer_user_id,v_prior.reviewer_grant_id,v_prior.outcome,v_prior.reason_ciphertext)
+           IS DISTINCT FROM ROW(p_decision_id,v_request.id,p_reviewer_id,v_grant.id,p_outcome::varchar,p_reason_ciphertext) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted amendment decision action conflict';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    IF p_outcome='APPROVED' THEN
+        v_base:=public.jireh_amendment_scope(v_final.id,true);
+        IF v_base IS DISTINCT FROM p_expected_base_version THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted amendment decision base changed';
+        END IF;
+        v_applied:=v_base+1;
+    END IF;
+    v_now:=pg_catalog.clock_timestamp();
+    INSERT INTO public.financial_aid_syntheticamendmentdecision
+      (id,created_at,updated_at,action_id,submission_id,request_id,reviewer_user_id,reviewer_grant_id,outcome,applied_version,reason_ciphertext)
+      VALUES(p_decision_id,v_now,v_now,p_action_id,v_final.id,v_request.id,p_reviewer_id,v_grant.id,p_outcome,v_applied,p_reason_ciphertext);
+    RETURN p_decision_id;
+END;
+"""))
+
+OPERATIONS.append(operation("amend_revoke", (("p_receipt_id", "uuid"), ("p_actor_id", "integer"),
+    ("p_expected_grant_epoch", T)),
+    "DECLARE " + FAMILY_DECLARATIONS + """
+    p_submission_id uuid; v_receipt public.financial_aid_syntheticamendmentreceipt;
+BEGIN
+    SELECT * INTO v_receipt FROM public.financial_aid_syntheticamendmentreceipt WHERE id=p_receipt_id AND actor_user_id=p_actor_id;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted receipt unavailable'; END IF;
+    p_submission_id:=v_receipt.submission_id; v_grant_id:=v_receipt.grant_id; v_grant_epoch:=p_expected_grant_epoch;
+""" + family_locks("false") + r"""
+    SELECT * INTO v_receipt FROM public.financial_aid_syntheticamendmentreceipt WHERE id=p_receipt_id;
+    IF v_receipt.grant_epoch IS DISTINCT FROM v_grant.updated_at
+       OR EXISTS (SELECT 1 FROM public.financial_aid_syntheticamendmentdecision WHERE request_id=v_receipt.id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted receipt cannot be withdrawn';
+    END IF;
+    IF v_receipt.withdrawn_at IS NULL THEN
+        UPDATE public.financial_aid_syntheticamendmentreceipt SET withdrawn_at=v_now,updated_at=v_now
+          WHERE id=v_receipt.id AND withdrawn_at IS NULL;
+    END IF;
+    RETURN v_receipt.id;
+END;
+"""))
+
+OPERATIONS.append(operation("need_decide", (
+    ("p_decision_id", "uuid"), ("p_actor_id", "integer"), ("p_application_id", "uuid"), ("p_expected_revision", "integer"),
+    ("p_questionnaire_id", "uuid"), ("p_expected_questionnaire_revision", "integer"), ("p_plan_id", "uuid"),
+    ("p_expected_plan_revision", "integer"), ("p_handoff_id", "uuid"), ("p_amount_cents", "bigint"), ("p_need_cents", "bigint")), r"""
+DECLARE v_app public.financial_aid_aidapplication; v_plan public.financial_aid_fictionalschoolplanrevision;
+    v_questionnaire public.financial_aid_syntheticquestionnairedraft; v_prior public.financial_aid_fictionalneeddecision;
+    v_revision integer; v_other numeric; v_budget numeric; v_now timestamptz;
+BEGIN
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=p_application_id;
+    IF NOT FOUND OR NOT public.jireh_restricted_lock_authority_v1(p_actor_id,v_app.school_id,'NEED_DECISION') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted need decision authority unavailable';
+    END IF;
+    PERFORM 1 FROM public.schools_academicyear WHERE id=v_app.academic_year_id AND school_id=v_app.school_id FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted need year unavailable'; END IF;
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=p_application_id AND status='DRAFT' FOR UPDATE;
+    IF NOT FOUND OR EXISTS (SELECT 1 FROM public.schools_householdaccess
+       WHERE household_id=v_app.household_id AND user_id=p_actor_id AND is_active) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Independent restricted draft decision required';
+    END IF;
+    SELECT * INTO v_questionnaire FROM public.financial_aid_syntheticquestionnairedraft
+      WHERE id=p_questionnaire_id AND application_id=v_app.id AND revision=p_expected_questionnaire_revision;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted need questionnaire changed'; END IF;
+    SELECT * INTO v_plan FROM public.financial_aid_fictionalschoolplanrevision
+      WHERE school_id=v_app.school_id AND academic_year_id=v_app.academic_year_id ORDER BY revision DESC LIMIT 1;
+    IF NOT FOUND OR v_plan.id IS DISTINCT FROM p_plan_id OR v_plan.revision IS DISTINCT FROM p_expected_plan_revision
+       OR p_handoff_id IS NULL OR p_expected_revision IS NULL OR p_expected_revision<0
+       OR p_amount_cents IS NULL OR p_amount_cents<0 OR p_need_cents IS NULL OR p_need_cents<0
+       OR p_amount_cents>p_need_cents OR p_decision_id IS NULL
+       OR p_decision_id='00000000-0000-0000-0000-000000000000'::uuid THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted need decision input changed';
+    END IF;
+    -- Both fresh writes and retries require the handed-off actor's current
+    -- household authority. Python additionally authenticates review contents.
+    PERFORM 1 FROM public.financial_aid_syntheticprepaymenthandoff handoff
+      JOIN public.financial_aid_syntheticapplicationreview review ON review.id=handoff.confirmation_id
+      JOIN public.schools_household household ON household.id=v_app.household_id
+        AND household.school_id=v_app.school_id
+      JOIN public.schools_householdaccess family_grant ON family_grant.household_id=household.id
+        AND family_grant.user_id=review.actor_user_id
+      JOIN public.auth_user family_user ON family_user.id=family_grant.user_id
+      WHERE handoff.id=p_handoff_id AND review.questionnaire_id=v_questionnaire.id
+        AND review.questionnaire_revision=v_questionnaire.revision AND review.disclosure_version='fictional-review-v1'
+        AND household.is_active AND family_grant.is_active AND family_user.is_active
+        AND NOT family_user.is_staff AND NOT family_user.is_superuser
+        AND NOT EXISTS (SELECT 1 FROM public.auth_user_groups ug WHERE ug.user_id=family_user.id)
+        AND NOT EXISTS (SELECT 1 FROM public.auth_user_user_permissions up WHERE up.user_id=family_user.id)
+        AND NOT EXISTS (SELECT 1 FROM public.schools_schoolstaffaccess staff WHERE staff.user_id=family_user.id AND staff.is_active)
+        AND NOT EXISTS (SELECT 1 FROM public.schools_fictionalcontributorexception marker
+            WHERE marker.application_id=v_app.id AND NOT EXISTS (
+                SELECT 1 FROM public.schools_fictionalcontributordecision decision WHERE decision.marker_id=marker.id))
+      FOR UPDATE OF family_grant,family_user;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted need handoff authority changed';
+    END IF;
+    SELECT * INTO v_prior FROM public.financial_aid_fictionalneeddecision
+      WHERE application_id=v_app.id ORDER BY revision DESC LIMIT 1;
+    v_revision:=COALESCE(v_prior.revision,0);
+    IF v_revision=p_expected_revision+1 AND v_prior.id=p_decision_id THEN
+        IF ROW(v_prior.actor_user_id,v_prior.questionnaire_id,v_prior.questionnaire_revision,v_prior.plan_id,
+               v_prior.handoff_id,v_prior.amount_cents,v_prior.need_cents)
+           IS DISTINCT FROM ROW(p_actor_id,v_questionnaire.id,v_questionnaire.revision,v_plan.id,p_handoff_id,p_amount_cents,p_need_cents) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted need retry conflict';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    IF v_revision<>p_expected_revision THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted need revision changed';
+    END IF;
+    SELECT COALESCE(SUM(x.amount_cents),0) INTO v_other FROM (
+      SELECT DISTINCT ON (d.application_id) d.amount_cents FROM public.financial_aid_fictionalneeddecision d
+      JOIN public.financial_aid_aidapplication a ON a.id=d.application_id
+      WHERE a.school_id=v_app.school_id AND a.academic_year_id=v_app.academic_year_id AND a.id<>v_app.id
+      ORDER BY d.application_id,d.revision DESC) x;
+    v_budget:=(v_plan.plan_payload->>'annual_aid_budget_cents')::numeric;
+    IF v_budget IS NULL OR v_other+p_amount_cents>v_budget THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted need budget exceeded';
+    END IF;
+    v_now:=pg_catalog.clock_timestamp();
+    INSERT INTO public.financial_aid_fictionalneeddecision
+      (id,created_at,updated_at,application_id,questionnaire_id,questionnaire_revision,plan_id,receipt_id,handoff_id,
+       actor_user_id,revision,amount_cents,need_cents,remaining_budget_cents,calculation_version,dataset_sha256)
+      VALUES(p_decision_id,v_now,v_now,v_app.id,v_questionnaire.id,v_questionnaire.revision,v_plan.id,NULL,p_handoff_id,
+       p_actor_id,v_revision+1,p_amount_cents,p_need_cents,v_budget-v_other-p_amount_cents,'fictional-regional-need-v1',
+       '10dc4f12ec5be0757c04de8237e9bb4c96d3a136ade0be55add75f2418d71fae');
+    RETURN p_decision_id;
+END;
+"""))
+
+OPERATIONS.append(operation("income_review", (
+    ("p_review_id", "uuid"), ("p_actor_id", "integer"), ("p_application_id", "uuid"),
+    ("p_expected_questionnaire_revision", "integer"), ("p_expected_plan_revision", "integer"), ("p_evidence_id", "uuid")), r"""
+DECLARE v_app public.financial_aid_aidapplication; v_plan public.financial_aid_fictionalschoolplanrevision;
+    v_questionnaire public.financial_aid_syntheticquestionnairedraft;
+    v_prior public.financial_aid_fictionalincomeevidencereview; v_now timestamptz;
+BEGIN
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=p_application_id;
+    IF NOT FOUND OR NOT public.jireh_restricted_lock_authority_v1(p_actor_id,v_app.school_id,'NEED_DECISION') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted income review authority unavailable';
+    END IF;
+    PERFORM 1 FROM public.schools_academicyear WHERE id=v_app.academic_year_id AND school_id=v_app.school_id FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted income year unavailable'; END IF;
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=p_application_id AND status='DRAFT' FOR UPDATE;
+    IF NOT FOUND OR EXISTS (SELECT 1 FROM public.schools_householdaccess
+        WHERE household_id=v_app.household_id AND user_id=p_actor_id AND is_active) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Independent restricted income review required';
+    END IF;
+    SELECT * INTO v_questionnaire FROM public.financial_aid_syntheticquestionnairedraft
+      WHERE application_id=v_app.id AND revision=p_expected_questionnaire_revision;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted income questionnaire changed'; END IF;
+    SELECT * INTO v_plan FROM public.financial_aid_fictionalschoolplanrevision
+      WHERE school_id=v_app.school_id AND academic_year_id=v_app.academic_year_id ORDER BY revision DESC LIMIT 1;
+    IF NOT FOUND OR v_plan.revision IS DISTINCT FROM p_expected_plan_revision
+       OR p_evidence_id IS DISTINCT FROM '6255463a-c364-4c88-a32f-7f4d4eb38fa1'::uuid
+       OR p_review_id IS NULL OR p_review_id='00000000-0000-0000-0000-000000000000'::uuid THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted income scenario changed';
+    END IF;
+    SELECT * INTO v_prior FROM public.financial_aid_fictionalincomeevidencereview
+      WHERE questionnaire_id=v_questionnaire.id AND questionnaire_revision=v_questionnaire.revision
+        AND plan_id=v_plan.id AND evidence_id=p_evidence_id;
+    IF FOUND THEN
+        IF v_prior.actor_user_id<>p_actor_id OR v_prior.accepted_on<>'2026-11-25'::date
+           OR v_prior.reassess_on<>'2026-12-01'::date THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted income review conflict';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    v_now:=pg_catalog.clock_timestamp();
+    INSERT INTO public.financial_aid_fictionalincomeevidencereview
+      (id,created_at,updated_at,questionnaire_id,questionnaire_revision,plan_id,actor_user_id,evidence_id,accepted_on,reassess_on)
+      VALUES(p_review_id,v_now,v_now,v_questionnaire.id,v_questionnaire.revision,v_plan.id,p_actor_id,p_evidence_id,
+       '2026-11-25'::date,'2026-12-01'::date);
+    RETURN p_review_id;
+END;
+"""))
+
+OPERATIONS.append(operation("contributor_decide", (
+    ("p_decision_id", "uuid"), ("p_actor_id", "integer"), ("p_application_id", "uuid"),
+    ("p_academic_year_id", "uuid"), ("p_outcome", "text")), r"""
+DECLARE v_app public.financial_aid_aidapplication; v_school uuid; v_marker uuid;
+    v_prior public.schools_fictionalcontributordecision; v_now timestamptz;
+BEGIN
+    IF p_decision_id IS NULL OR p_decision_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_outcome IS NULL OR p_outcome NOT IN ('alternate_evidence_accepted','contributor_exception_approved') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor decision input invalid';
+    END IF;
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=p_application_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor application unavailable';
+    END IF;
+    v_school:=v_app.school_id;
+    IF NOT public.jireh_restricted_lock_authority_v1(p_actor_id,v_school,'CONTRIBUTOR_REVIEW') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor authority unavailable';
+    END IF;
+    SELECT a.* INTO v_app FROM public.financial_aid_aidapplication a
+      JOIN public.schools_academicyear y ON y.id=a.academic_year_id AND y.school_id=a.school_id
+      JOIN public.schools_household h ON h.id=a.household_id AND h.school_id=a.school_id
+      WHERE a.id=p_application_id AND a.school_id=v_school AND a.academic_year_id=p_academic_year_id
+        AND a.status='DRAFT' AND h.is_active FOR UPDATE OF a;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor draft scope changed';
+    END IF;
+    SELECT id INTO v_marker FROM public.schools_fictionalcontributorexception WHERE application_id=v_app.id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor marker unavailable';
+    END IF;
+    SELECT * INTO v_prior FROM public.schools_fictionalcontributordecision WHERE marker_id=v_marker;
+    IF FOUND THEN
+        IF v_prior.decided_by_id IS DISTINCT FROM p_actor_id OR v_prior.outcome IS DISTINCT FROM p_outcome THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor decision already recorded';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    v_now:=pg_catalog.clock_timestamp();
+    INSERT INTO public.schools_fictionalcontributordecision
+      (id,created_at,updated_at,marker_id,decided_by_id,outcome)
+      VALUES(p_decision_id,v_now,v_now,v_marker,p_actor_id,p_outcome);
+    RETURN p_decision_id;
+END;
+"""))
+
+OPERATIONS.append(operation("policy_publish", (
+    ("p_policy_id", "uuid"), ("p_action_id", "uuid"), ("p_actor_id", "integer"), ("p_school_id", "uuid"),
+    ("p_academic_year_id", "uuid"), ("p_plan_id", "uuid"), ("p_expected_revision", "integer"),
+    ("p_version", "text"), ("p_policy_payload", "jsonb")), r"""
+DECLARE v_grant uuid; v_revision integer; v_sha text; v_prior public.financial_aid_syntheticaidpolicyrevision; v_now timestamptz;
+BEGIN
+    IF NOT public.jireh_restricted_lock_authority_v1(p_actor_id,p_school_id,'CONFIGURE_POLICY') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted policy authority unavailable';
+    END IF;
+    SELECT id INTO v_grant FROM public.schools_schoolstaffaccess WHERE school_id=p_school_id AND user_id=p_actor_id
+      AND is_active AND role='AID_DIRECTOR';
+    PERFORM 1 FROM public.schools_academicyear WHERE id=p_academic_year_id AND school_id=p_school_id FOR UPDATE;
+    IF NOT FOUND OR p_policy_id IS NULL OR p_policy_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_expected_revision IS NULL OR p_expected_revision<0
+       OR NOT public.jireh_sub_aid_audited(p_school_id,p_academic_year_id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted policy scope unavailable';
+    END IF;
+    PERFORM 1 FROM public.financial_aid_fictionalschoolplanrevision
+      WHERE id=p_plan_id AND school_id=p_school_id AND academic_year_id=p_academic_year_id;
+    IF NOT FOUND OR NOT public.jireh_sub_aid_policy_valid(p_policy_payload) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted policy or plan invalid';
+    END IF;
+    v_sha:=pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(public.jireh_sub_aid_canonical(p_policy_payload),'UTF8')),'hex');
+    SELECT * INTO v_prior FROM public.financial_aid_syntheticaidpolicyrevision WHERE action_id=p_action_id;
+    IF FOUND THEN
+        IF ROW(v_prior.id,v_prior.created_by_id,v_prior.actor_grant_id,v_prior.school_id,v_prior.academic_year_id,
+               v_prior.plan_id,v_prior.revision,v_prior.version,v_prior.policy_payload,v_prior.policy_sha256)
+           IS DISTINCT FROM ROW(p_policy_id,p_actor_id,v_grant,p_school_id,p_academic_year_id,p_plan_id,
+               p_expected_revision+1,p_version::varchar,p_policy_payload,v_sha) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted policy action conflict';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    SELECT COALESCE(MAX(revision),0) INTO v_revision FROM public.financial_aid_syntheticaidpolicyrevision
+      WHERE school_id=p_school_id AND academic_year_id=p_academic_year_id;
+    IF v_revision<>p_expected_revision THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted policy revision changed';
+    END IF;
+    v_now:=pg_catalog.clock_timestamp();
+    INSERT INTO public.financial_aid_syntheticaidpolicyrevision
+      (id,created_at,updated_at,action_id,school_id,academic_year_id,plan_id,revision,version,created_by_id,actor_grant_id,
+       policy_payload,policy_sha256)
+      VALUES(p_policy_id,v_now,v_now,p_action_id,p_school_id,p_academic_year_id,p_plan_id,v_revision+1,p_version,p_actor_id,
+       v_grant,p_policy_payload,v_sha);
+    RETURN p_policy_id;
+END;
+"""))
+
+OPERATIONS.append(operation("assessment_append", (
+    ("p_assessment_id", "uuid"), ("p_action_id", "uuid"), ("p_actor_id", "integer"), ("p_submission_id", "uuid"),
+    ("p_expected_source_version", "integer"), ("p_policy_id", "uuid"), ("p_fixture_id", "uuid"),
+    ("p_fixture_revision", "integer"), ("p_assessed_at", T), ("p_valid_until", T),
+    ("p_evidence_ciphertext", "bytea"), ("p_result_payload", "jsonb")), r"""
+DECLARE v_final public.financial_aid_syntheticfinalsubmission; v_app public.financial_aid_aidapplication;
+    v_policy public.financial_aid_syntheticaidpolicyrevision; v_prior public.financial_aid_syntheticsubmittedassessment;
+    v_grant uuid; v_source_version integer; v_source_decision uuid; v_now timestamptz; v_sha text;
+BEGIN
+    SELECT * INTO v_final FROM public.financial_aid_syntheticfinalsubmission WHERE id=p_submission_id;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted assessment submission unavailable'; END IF;
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=v_final.application_id;
+    IF NOT public.jireh_restricted_lock_authority_v1(p_actor_id,v_app.school_id,'ASSESS_SUBMITTED')
+       OR v_final.actor_user_id=p_actor_id OR EXISTS (SELECT 1 FROM public.schools_householdaccess
+          WHERE household_id=v_app.household_id AND user_id=p_actor_id AND is_active) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Independent restricted assessment authority required';
+    END IF;
+    SELECT id INTO v_grant FROM public.schools_schoolstaffaccess WHERE school_id=v_app.school_id AND user_id=p_actor_id
+      AND is_active AND role='AID_DIRECTOR';
+    PERFORM 1 FROM public.schools_academicyear WHERE id=v_app.academic_year_id AND school_id=v_app.school_id FOR UPDATE;
+    IF NOT FOUND OR NOT public.jireh_sub_aid_audited(v_app.school_id,v_app.academic_year_id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted assessment year or audit unavailable';
+    END IF;
+    v_source_version:=public.jireh_amendment_scope(v_final.id,true);
+    SELECT * INTO v_policy FROM public.financial_aid_syntheticaidpolicyrevision
+      WHERE school_id=v_app.school_id AND academic_year_id=v_app.academic_year_id ORDER BY revision DESC LIMIT 1;
+    IF NOT FOUND OR v_policy.id IS DISTINCT FROM p_policy_id OR v_policy.plan_id IS DISTINCT FROM v_final.plan_id
+       OR v_source_version IS DISTINCT FROM p_expected_source_version OR p_assessment_id IS NULL
+       OR p_assessment_id='00000000-0000-0000-0000-000000000000'::uuid THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted assessment source or policy changed';
+    END IF;
+    SELECT d.id INTO v_source_decision FROM public.financial_aid_syntheticamendmentdecision d
+      JOIN public.financial_aid_syntheticamendmentreceipt r ON r.id=d.request_id
+      WHERE d.submission_id=v_final.id AND d.applied_version=v_source_version AND d.outcome='APPROVED'
+        AND r.purpose='CORRECTION_REQUEST';
+    v_sha:=pg_catalog.encode(pg_catalog.sha256(p_evidence_ciphertext),'hex');
+    SELECT * INTO v_prior FROM public.financial_aid_syntheticsubmittedassessment WHERE action_id=p_action_id;
+    IF FOUND THEN
+        IF ROW(v_prior.id,v_prior.submission_id,v_prior.actor_user_id,v_prior.actor_grant_id,v_prior.source_version,
+               v_prior.source_decision_id,v_prior.policy_id,v_prior.plan_id,v_prior.fixture_id,v_prior.fixture_revision,
+               v_prior.assessed_at,v_prior.valid_until,v_prior.evidence_ciphertext,v_prior.evidence_sha256,v_prior.result_payload)
+           IS DISTINCT FROM ROW(p_assessment_id,v_final.id,p_actor_id,v_grant,v_source_version,v_source_decision,v_policy.id,
+               v_policy.plan_id,p_fixture_id,p_fixture_revision,p_assessed_at,p_valid_until,p_evidence_ciphertext,v_sha,p_result_payload) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted assessment action conflict';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    -- Assessed/expiry instants are authenticated AAD inputs produced by the
+    -- locked Python evaluator. Changing them after encryption would corrupt it.
+    v_now:=pg_catalog.clock_timestamp();
+    IF p_assessed_at IS NULL OR p_valid_until IS NULL OR p_assessed_at>v_now OR p_valid_until<=p_assessed_at
+       OR p_assessed_at<public.jireh_amendment_base_created(v_final.id,v_source_version)
+       OR p_assessed_at<v_policy.created_at
+       OR p_valid_until>p_assessed_at+(v_policy.policy_payload->>'assessment_max_age_seconds')::double precision*interval '1 second' THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted authenticated assessment time invalid';
+    END IF;
+    INSERT INTO public.financial_aid_syntheticsubmittedassessment
+      (id,created_at,updated_at,action_id,submission_id,source_version,source_decision_id,policy_id,plan_id,
+       actor_user_id,actor_grant_id,fixture_id,fixture_revision,assessed_at,valid_until,evidence_ciphertext,evidence_sha256,result_payload)
+      VALUES(p_assessment_id,v_now,v_now,p_action_id,v_final.id,v_source_version,v_source_decision,v_policy.id,v_policy.plan_id,
+       p_actor_id,v_grant,p_fixture_id,p_fixture_revision,p_assessed_at,p_valid_until,p_evidence_ciphertext,v_sha,p_result_payload);
+    RETURN p_assessment_id;
+END;
+"""))
+
+OPERATIONS.append(operation("student_decide", (
+    ("p_decision_id", "uuid"), ("p_action_id", "uuid"), ("p_actor_id", "integer"), ("p_submission_id", "uuid"),
+    ("p_assessment_id", "uuid"), ("p_selection_id", "uuid"), ("p_bucket", "text"),
+    ("p_expected_revision", "integer"), ("p_amount_cents", "bigint"), ("p_reason_ciphertext", "bytea")), r"""
+DECLARE v_final public.financial_aid_syntheticfinalsubmission; v_app public.financial_aid_aidapplication;
+    v_assessment public.financial_aid_syntheticsubmittedassessment; v_policy public.financial_aid_syntheticaidpolicyrevision;
+    v_head public.financial_aid_syntheticaidpolicyrevision; v_prior public.financial_aid_syntheticstudentaiddecision;
+    v_retry public.financial_aid_syntheticstudentaiddecision; v_grant uuid; v_revision integer; v_base integer;
+    v_allocated numeric; v_household numeric; v_student numeric; v_budget numeric; v_release boolean;
+    v_now timestamptz; v_metadata jsonb;
+BEGIN
+    SELECT * INTO v_final FROM public.financial_aid_syntheticfinalsubmission WHERE id=p_submission_id;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted student decision submission unavailable'; END IF;
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=v_final.application_id;
+    IF NOT public.jireh_restricted_lock_authority_v1(p_actor_id,v_app.school_id,'DECIDE_STUDENT')
+       OR v_final.actor_user_id=p_actor_id OR EXISTS (SELECT 1 FROM public.schools_householdaccess
+          WHERE household_id=v_app.household_id AND user_id=p_actor_id AND is_active) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Independent restricted student decision authority required';
+    END IF;
+    SELECT id INTO v_grant FROM public.schools_schoolstaffaccess WHERE school_id=v_app.school_id AND user_id=p_actor_id
+      AND is_active AND role='AID_DIRECTOR';
+    PERFORM 1 FROM public.schools_academicyear WHERE id=v_app.academic_year_id AND school_id=v_app.school_id FOR UPDATE;
+    IF NOT FOUND OR NOT public.jireh_sub_aid_audited(v_app.school_id,v_app.academic_year_id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted student decision year or audit unavailable';
+    END IF;
+    v_base:=public.jireh_amendment_scope(v_final.id,false);
+    SELECT * INTO v_assessment FROM public.financial_aid_syntheticsubmittedassessment
+      WHERE id=p_assessment_id AND submission_id=v_final.id;
+    IF NOT FOUND OR p_expected_revision IS NULL OR p_expected_revision<0 OR p_amount_cents IS NULL OR p_amount_cents<0
+       OR p_bucket IS NULL OR p_bucket NOT IN ('need','mission','marketing','merit','hardship')
+       OR p_decision_id IS NULL OR p_decision_id='00000000-0000-0000-0000-000000000000'::uuid THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted student decision input invalid';
+    END IF;
+    SELECT * INTO v_policy FROM public.financial_aid_syntheticaidpolicyrevision WHERE id=v_assessment.policy_id;
+    SELECT * INTO v_head FROM public.financial_aid_syntheticaidpolicyrevision
+      WHERE school_id=v_app.school_id AND academic_year_id=v_app.academic_year_id ORDER BY revision DESC LIMIT 1;
+    SELECT * INTO v_retry FROM public.financial_aid_syntheticstudentaiddecision WHERE action_id=p_action_id;
+    IF FOUND THEN
+        IF ROW(v_retry.id,v_retry.submission_id,v_retry.assessment_id,v_retry.selection_id,v_retry.bucket,v_retry.revision,
+               v_retry.amount_cents,v_retry.actor_user_id,v_retry.actor_grant_id,v_retry.reason_ciphertext)
+           IS DISTINCT FROM ROW(p_decision_id,v_final.id,v_assessment.id,p_selection_id,p_bucket::varchar,p_expected_revision+1,
+               p_amount_cents,p_actor_id,v_grant,p_reason_ciphertext) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted student decision action conflict';
+        END IF;
+        IF NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticstudentaiddecisionaudit audit
+             WHERE audit.decision_id=v_retry.id AND audit.actor_user_id=p_actor_id AND audit.action_id=p_action_id
+             AND (audit.metadata->'release'='true'::jsonb OR
+               (v_assessment.source_version=v_base AND v_assessment.policy_id=v_head.id
+                AND v_assessment.valid_until>pg_catalog.clock_timestamp() AND v_assessment.result_payload->'ready'='true'::jsonb
+                AND v_assessment.id=(SELECT id FROM public.financial_aid_syntheticsubmittedassessment
+                   WHERE submission_id=v_final.id ORDER BY created_at DESC,id DESC LIMIT 1)
+                AND NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticamendmentdecision d
+                   JOIN public.financial_aid_syntheticamendmentreceipt r ON r.id=d.request_id
+                   WHERE d.submission_id=v_final.id AND d.outcome='APPROVED' AND r.purpose='WITHDRAWAL_REQUEST')))) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted student decision retry unavailable';
+        END IF;
+        RETURN v_retry.id;
+    END IF;
+    SELECT * INTO v_prior FROM public.jireh_sub_aid_latest(v_app.school_id,v_app.academic_year_id)
+      WHERE submission_id=v_final.id AND selection_id=p_selection_id AND bucket=p_bucket;
+    v_revision:=COALESCE(v_prior.revision,0);
+    IF v_revision<>p_expected_revision THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted student slot revision changed';
+    END IF;
+    v_now:=pg_catalog.clock_timestamp();
+    -- The BEFORE guard rechecks normalized assessment, positive predecessor for
+    -- historical release, all student/household caps and the same-year budget.
+    INSERT INTO public.financial_aid_syntheticstudentaiddecision
+      (id,created_at,updated_at,action_id,submission_id,assessment_id,selection_id,bucket,revision,supersedes_id,
+       amount_cents,actor_user_id,actor_grant_id,reason_ciphertext)
+      VALUES(p_decision_id,v_now,v_now,p_action_id,v_final.id,v_assessment.id,p_selection_id,p_bucket,v_revision+1,v_prior.id,
+       p_amount_cents,p_actor_id,v_grant,p_reason_ciphertext);
+    SELECT COALESCE(SUM(amount_cents),0),
+      COALESCE(SUM(amount_cents) FILTER(WHERE submission_id=v_final.id),0),
+      COALESCE(SUM(amount_cents) FILTER(WHERE submission_id=v_final.id AND selection_id=p_selection_id),0)
+      INTO v_allocated,v_household,v_student FROM public.jireh_sub_aid_latest(v_app.school_id,v_app.academic_year_id);
+    SELECT public.jireh_sub_aid_cents(plan_payload->'annual_aid_budget_cents') INTO v_budget
+      FROM public.financial_aid_fictionalschoolplanrevision WHERE id=v_head.plan_id;
+    v_release:=p_amount_cents=0 AND v_prior.id IS NOT NULL AND v_prior.amount_cents>0 AND v_prior.assessment_id=v_assessment.id
+      AND v_policy.policy_payload->'adjustments'->'allow_zero_release_from_historical_assessment'='true'::jsonb;
+    v_metadata:=pg_catalog.jsonb_build_object('schema','synthetic-student-aid-decision-audit-v1',
+      'submission_id',v_final.id::text,'assessment_id',v_assessment.id::text,'policy_id',v_policy.id::text,
+      'selection_id',p_selection_id::text,'bucket',p_bucket,'revision',v_revision+1,'supersedes_id',v_prior.id::text,
+      'source_version',v_assessment.source_version,'previous_amount_cents',COALESCE(v_prior.amount_cents,0),
+      'amount_cents',p_amount_cents,'student_total_cents',v_student,'household_total_cents',v_household,
+      'school_allocated_cents',v_allocated,'school_budget_cents',v_budget,'release',v_release);
+    INSERT INTO public.financial_aid_syntheticstudentaiddecisionaudit
+      (id,created_at,updated_at,action_id,decision_id,actor_user_id,metadata)
+      VALUES(pg_catalog.gen_random_uuid(),v_now,v_now,p_action_id,p_decision_id,p_actor_id,v_metadata);
+    RETURN p_decision_id;
+END;
+"""))
+
+OPERATIONS = tuple(OPERATIONS)

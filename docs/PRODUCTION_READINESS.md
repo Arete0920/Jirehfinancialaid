@@ -1,5 +1,60 @@
 # Standalone Jireh production readiness — NO-GO
 
+## November 29 sprint — persistent restricted runtime integration
+
+**Commercial status remains NO-GO.** Priorities 1–3 are integrated through
+protected PRs #189–#191. The subsequent browser synchronization fix,
+[PR #192](https://github.com/Arete0920/Jirehfinancialaid/pull/192), merged as
+`6ced577043f8bf15b6c09b73c70de607eb884730`. All six checks on that exact main
+commit passed: [Python, Django and PostgreSQL](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46253997506),
+[the changed Chromium journey](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46253997509),
+SonarCloud and [presentation](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46253997585).
+The preceding main browser run failed on a logout/navigation race; the fix waits
+for the observed signed-out screen. It does not remove a required assertion.
+Issue #45 records both the failure and the replacement exact-main evidence.
+
+Priority 4 adds explicit customer and operator acceptance profiles on retained
+PostgreSQL 16 with verified TLS, external encryption keys and objects, real
+ClamAV wiring, separate database logins and hash-locked Gunicorn. Every request
+checks its configured profile and actual catalog boundary. Fixed, reviewed SQL
+transitions preserve the Python authorization/validation and the same outer
+transaction while denying raw protected-history writes to the customer login.
+The separate offline fixture worker supplies explicit intake/payment fixtures;
+it exposes no HTTP application or commercial payment capability.
+
+Independent review found that shared `django_session` access exposed bearer
+identifiers across the two HTTP roles. Migration 0031 and separate Django
+session backends now use distinct tables and signing contexts. Each runtime
+role can access only its own store; neither can access the default store.
+Existing sessions are not copied. Restored users must sign in afresh.
+
+| Evidence / requirement | Observed status |
+| --- | --- |
+| Retained database and application server | Local PostgreSQL 16.16 with SCRAM, TLS 1.3 verify-full, checksums/fsync, distinct migration/customer/operator/journal roles, and actual Gunicorn TLS processes. This is isolated fictional acceptance, not Azure. |
+| Actual role and transition boundary | Customer protected-history/authority writes and operator financial reads denied. The exact 71-table inventory, reviewed functions and grants were installed and reinstalled. Snapshot/state/audit forced rollback left no partial submission. |
+| Session isolation | Both actual runtime logins completed their own Django session lifecycle. All 16 counterpart/default read, insert, update and delete probes were denied; synthetic sentinels were unchanged and removed. Fresh family, signed director and signed operator authentication passed. |
+| Retained changed user journey | Over HTTPS: encrypted questionnaire/document save and restart; review/consent/pending attempt; dedicated offline settlement; final submission and exact/conflicting retry; separately reviewed version-2 correction; all-five-bucket assessment; separate fictional $100 NEED decision. Original/effective evidence and family/director/school totals agree after reload. |
+| Catalog drift | Extra or disabled payment guards, database CREATE privileges and reverse HTTP-to-fixture-role membership caused the required refusals. Every bounded fault was removed and the actual-role baseline passed again. |
+| Access and invitation lifecycle | Wrong host, origin, school and suspended-account requests were denied without changing financial/grant history. A separately created fictional invitee redeemed independent invitation/mailbox proofs over HTTPS, read the retained case, and lost existing/new-session access after offline revocation of only the new grant. The primary family's grant, consent, case and last-login evidence remained unchanged. This does not establish real mailbox delivery or institutional identity. |
+| Offline inactive provisioning | The separate sixth login passed its catalog and ten raw-access refusals. Actual two-connection probes denied bound-challenge mutation in both READ COMMITTED orderings and older REPEATABLE READ/SERIALIZABLE snapshots. Two real signed fictional assertions then completed; a forced post-write failure rolled back the school, receipt and both consumptions together. The successful command created one inactive school/receipt; exact retry agreed and conflicting proofs were refused. Both freshly signed operators then read the same receipt-linked registry row over HTTPS; owner-only preparation detail and closed activation routes were verified, with authority/grants/financial history unchanged. |
+| Dependency failures | Real scanner outage refused document writes and readiness while preserving authorized historical reads. Missing/wrong encryption keys failed closed; correct-key restart restored reads without failed-write residue. |
+| Scanner completeness | **BLOCKED:** real ClamAV 1.5.5 clean-PDF/EICAR/outage checks passed using official daily/bytecode databases. Official main.cvd download returned HTTP 429 with a cooldown. These results do not establish full signature availability or currency. |
+| Operational recovery and exact final package | Remain open until backup/restore/restart and extracted installation identify the final clean merged source. Local working-tree observations are integration evidence, not final-main certification. |
+| Protected delivery of this runtime change | Independent source review is closed. The focused Django run completed 64 cases: 62 passed and two PostgreSQL-only cases skipped. Model/migration agreement passed. Profile/provisioner/server contracts passed; the dependency inventory expectation was updated for the verified Gunicorn lock and the 11 affected dependency/bundle tests passed. Required PR checks, protected merge and exact-main results must be recorded in issue #45 before Priority 4 is called delivered. |
+| Azure, CompuWerx and commercial release | Remain held. No cloud mutation, provider integration, live settlement, real-school activation or commercial award authorization. |
+
+See [RESTRICTED_ACCEPTANCE_RUNTIME.md](RESTRICTED_ACCEPTANCE_RUNTIME.md) for
+configuration, installation, role boundaries and the limits of local results.
+The customer database login retains the existing initial household-grant
+INSERT needed by invitation redemption; this is not complete row isolation
+or proof against arbitrary grant insertion by a database-credential holder.
+Institutional identity enrollment, named responders, approved recovery
+objectives, full scanner readiness, live policy/retention acceptance and human
+release approval remain separate requirements. All eleven target gates retain
+their local-versus-Azure distinction. Older sprint sections below preserve the
+evidence and pending conditions as they stood when each change was prepared;
+the current section and newer issue evidence govern present status.
+
 ## November 29 sprint — submitted assessment and school decisions
 
 **Commercial status remains NO-GO.** Priority 2 was delivered through protected
