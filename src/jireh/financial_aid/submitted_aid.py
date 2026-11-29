@@ -1,4 +1,5 @@
 """Scoped fictional assessments and atomic submitted student/bucket decisions."""
+from dataclasses import replace
 from functools import wraps
 from datetime import datetime
 from hashlib import sha256
@@ -185,7 +186,9 @@ def _questionnaire_policy_for_revision(*, policy_id, school_id, year_id, expecte
     row = _policy(policy_id, school_id, year_id)
     if not compare_digest(row.policy_sha256, expected_digest):
         fail("questionnaire_policy_binding_mismatch")
-    return project_questionnaire_policy(row.policy_payload, member_ids=member_ids)
+    policy, balance_date = project_questionnaire_policy(row.policy_payload, member_ids=member_ids)
+    return replace(policy, revision_id=str(row.pk), revision_sha256=row.policy_sha256,
+                   balance_date=balance_date.isoformat()), balance_date
 
 
 def _latest(school_id, year_id, *, exclude_id=None):

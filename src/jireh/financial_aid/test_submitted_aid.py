@@ -346,10 +346,15 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             **scope, policy_id=original.pk, expected_digest=original.policy_sha256)
         self.assertEqual(policy.reporting_year, 2026)
         self.assertEqual(balance.isoformat(), "2026-06-30")
+        self.assertEqual(policy.revision_id, str(original.pk))
+        self.assertEqual(policy.revision_sha256, original.policy_sha256)
+        self.assertEqual(policy.balance_date, balance.isoformat())
         current, current_balance = _questionnaire_policy_for_revision(
             **scope, policy_id=newer.pk, expected_digest=newer.policy_sha256)
         self.assertEqual(current.reporting_year, 2025)
         self.assertEqual(current_balance.isoformat(), "2025-12-31")
+        self.assertEqual(current.revision_id, str(newer.pk))
+        self.assertNotEqual(current.revision_sha256, policy.revision_sha256)
 
     def test_pinned_questionnaire_policy_rejects_wrong_scope_or_digest(self):
         record = self.policy_record

@@ -36,6 +36,9 @@ class FictionalQuestionnairePolicy:
     max_cents: int
     categories: tuple
     member_ids: tuple
+    revision_id: str | None = None
+    revision_sha256: str | None = None
+    balance_date: str | None = None
 
 
 def _guard(key):
@@ -97,6 +100,7 @@ def _encode(answers, catalog, policy, *, draft, previous):
         raise QuestionnaireValidationError("questionnaire_sections_invalid")
     if type(policy.categories) is not tuple or len(policy.categories) != 4:
         raise QuestionnaireValidationError("questionnaire_policy_invalid")
+    _validate_policy_reference(policy, draft)
     # Empty snapshots also require the frozen development catalog.
     validate_v1_field_catalog(catalog)
     for section, rows in answers.items():
@@ -112,6 +116,9 @@ def _encode(answers, catalog, policy, *, draft, previous):
                 reporting_year=policy.reporting_year,
                 authorized_member_ids=policy.member_ids,
             )
+            if (policy.balance_date is not None and section in ("assets", "liabilities")
+                    and row["as_of_date"] != policy.balance_date):
+                raise QuestionnaireValidationError("questionnaire_balance_date_mismatch")
     if "school_questions" in answers or "school_questions" in previous:
         saved_questions = previous.get("school_questions", [])
         question_rows = answers.get("school_questions", saved_questions)
@@ -135,11 +142,42 @@ def _aad(draft, revision):
     ).encode("ascii")
 
 
+def _validate_policy_reference(policy, draft):
+    """Validate optional revision provenance against the exact application scope."""
+    reference = (policy.revision_id, policy.revision_sha256, policy.balance_date)
+    if all(value is None for value in reference):
+        return
+    if any(type(value) is not str for value in reference):
+        raise QuestionnaireValidationError("questionnaire_policy_invalid")
+    from uuid import UUID
+    from .submitted_aid import _questionnaire_policy_for_revision
+    from .submitted_aid_policy import SubmittedAidError
+
+    try:
+        revision_id = UUID(policy.revision_id)
+        if str(revision_id) != policy.revision_id:
+            raise ValueError()
+        resolved, _ = _questionnaire_policy_for_revision(
+            policy_id=revision_id, school_id=draft.school_id,
+            year_id=draft.academic_year_id, expected_digest=policy.revision_sha256,
+            member_ids=policy.member_ids,
+        )
+    except (ValueError, Http404, SubmittedAidError):
+        raise QuestionnaireValidationError("questionnaire_policy_invalid") from None
+    if resolved != policy:
+        raise QuestionnaireValidationError("questionnaire_policy_binding_mismatch")
+
+
 def _policy_fingerprint(policy):
     if type(policy) is not FictionalQuestionnairePolicy:
         raise QuestionnaireValidationError("questionnaire_policy_invalid")
     try:
-        encoded = json.dumps(asdict(policy), sort_keys=True, separators=(",", ":"),
+        fields = asdict(policy)
+        # Preserve fingerprints of the existing unreferenced fixture format.
+        for name in ("revision_id", "revision_sha256", "balance_date"):
+            if fields[name] is None:
+                del fields[name]
+        encoded = json.dumps(fields, sort_keys=True, separators=(",", ":"),
                              allow_nan=False).encode("utf-8")
     except (TypeError, ValueError):
         raise QuestionnaireValidationError("questionnaire_policy_invalid") from None
