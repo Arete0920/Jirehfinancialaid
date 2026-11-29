@@ -2,6 +2,7 @@
 from uuid import UUID
 
 from django.db import connections
+from psycopg import sql
 
 from .provisioner_admission import ProvisionerUnavailable, _actor, operation_context
 from .restricted_sql.provisioning.operations import PROOF_APPEND, PROVISION
@@ -9,7 +10,8 @@ from .restricted_sql.provisioning.operations import PROOF_APPEND, PROVISION
 
 def _execute(routine, values):
     connection = connections["default"]
-    if (connection.vendor != "postgresql" or connection.alias != "default" or not connection.in_atomic_block
+    if ((routine is not PROOF_APPEND and routine is not PROVISION)
+            or connection.vendor != "postgresql" or connection.alias != "default" or not connection.in_atomic_block
             or len(values) != len(routine.arguments)):
         raise ProvisionerUnavailable()
     for value, (_, kind) in zip(values, routine.arguments, strict=True):
@@ -17,9 +19,9 @@ def _execute(routine, values):
                 or (kind == "integer" and (type(value) is not int or not 0 < value < 2**31))
                 or (kind == "text" and (type(value) is not str or not 0 < len(value.encode("utf-8")) <= 4096))):
             raise ProvisionerUnavailable()
-    casts = ",".join("%s::" + kind for _, kind in routine.arguments)
+    casts = sql.SQL(",").join(sql.SQL("%s::{}").format(sql.SQL(kind)) for _, kind in routine.arguments)
     with connection.cursor() as cursor:
-        cursor.execute(f"SELECT public.{routine.name}({casts})", values)
+        cursor.execute(sql.SQL("SELECT {}({})").format(sql.Identifier("public", routine.name), casts), values)
         result = cursor.fetchone()
     if type(result) is not tuple or len(result) != 1 or type(result[0]) is not UUID or not result[0].int:
         raise ProvisionerUnavailable()

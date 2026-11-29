@@ -11,6 +11,7 @@ import re
 from uuid import UUID
 
 from django.db import DatabaseError, connection
+from psycopg import sql
 
 from .restricted_admission import restricted_profile_configured
 from .restricted_transition_contract import CORE_OPERATIONS, SUBMITTED_AID_OPERATIONS
@@ -79,10 +80,12 @@ def _execute(name, values):
                 raise RestrictedTransitionUnavailable("Restricted transition unavailable") from None
         else:
             _require(False)
-    placeholders = ", ".join("%s::" + kind for kind in operation.argument_types)
+    placeholders = sql.SQL(", ").join(
+        sql.SQL("%s::{}").format(sql.SQL(kind)) for kind in operation.argument_types)
     # The function identifier and casts come only from the fixed code contract.
     with connection.cursor() as cursor:
-        cursor.execute(f"SELECT public.{operation.name}({placeholders})", tuple(encoded))
+        cursor.execute(sql.SQL("SELECT {}({})").format(
+            sql.Identifier("public", operation.name), placeholders), tuple(encoded))
         result = cursor.fetchone()
     _require(type(result) is tuple and len(result) == 1)
     _require(type(result[0]) is (UUID if operation.result_type == "uuid" else bool))

@@ -23,6 +23,7 @@ def install_boundary(*, customer_role, operator_role, journal_role, migration_ro
     from django.conf import settings
     from django.db import connection, transaction
     from django.db.migrations.executor import MigrationExecutor
+    from psycopg import sql
     from . import restricted_sql
     from .restricted_sql.role_grants import _schema, acl_statements
     from .restricted_sql.fixture_worker_grants import acl_statements as fixture_acl_statements
@@ -100,7 +101,8 @@ def install_boundary(*, customer_role, operator_role, journal_role, migration_ro
                 raise RestrictedInstallationError("Installed table columns differ from the reviewed source schema")
             # PostgreSQL requires CREATE on the containing schema during an
             # ownership transfer. The same transaction revokes it before commit.
-            cursor.execute(f'GRANT CREATE ON SCHEMA "public" TO "{journal_role}"')
+            cursor.execute(sql.SQL('GRANT CREATE ON SCHEMA "public" TO {}').format(
+                sql.Identifier(journal_role)))
             for statement in restricted_sql.installation_statements(journal_role=journal_role):
                 cursor.execute(statement)
             for statement in provisioning_sql:
@@ -110,9 +112,11 @@ def install_boundary(*, customer_role, operator_role, journal_role, migration_ro
                     cursor.execute(statement)
             # Per-schema defaults add to global defaults; both must be cleared.
             # https://www.postgresql.org/docs/16/sql-alterdefaultprivileges.html
-            for schema_clause in ("", ' IN SCHEMA "public"'):
-                cursor.execute(f'ALTER DEFAULT PRIVILEGES FOR ROLE "{migration_role}"{schema_clause} '
-                               'REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC')
+            for statement in (
+                    sql.SQL('ALTER DEFAULT PRIVILEGES FOR ROLE {} REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC'),
+                    sql.SQL('ALTER DEFAULT PRIVILEGES FOR ROLE {} IN SCHEMA "public" '
+                            'REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC')):
+                cursor.execute(statement.format(sql.Identifier(migration_role)))
             cursor.execute("SELECT pg_catalog.has_schema_privilege(%s,'public','CREATE')", (journal_role,))
             if cursor.fetchone()[0]:
                 raise RestrictedInstallationError("Journal-owner schema creation privilege was not removed")

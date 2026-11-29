@@ -542,9 +542,12 @@ class AdmissionAndClientTests(unittest.TestCase):
             self.assertEqual(client._execute(PROOF_APPEND, args), IDS[3])
             cursor = self.connection.cursor.return_value.__enter__.return_value
             query, parameters = cursor.execute.call_args.args
+            query = query.as_string()
             self.assertEqual(parameters, args)
             self.assertNotIn(REFERENCE, query)
             self.assertEqual(query.count("%s::"), 10)
+            with self.assertRaises(admission.ProvisionerUnavailable):
+                client._execute(replace(PROOF_APPEND, name="unreviewed_operation"), args)
             for invalid in ((str(IDS[3]), *args[1:]), (args[0], True, *args[2:]), (*args[:-1], "x" * 4097)):
                 with self.assertRaises(admission.ProvisionerUnavailable):
                     client._execute(PROOF_APPEND, invalid)

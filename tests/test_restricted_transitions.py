@@ -35,7 +35,8 @@ class TransitionClientTests(unittest.TestCase):
     def test_submission_uses_existing_connection_parameterized_operation_and_uuid_result(self):
         self.assertEqual(client.submit(**self.inputs), self.row_id)
         sql, values = self.cursor.execute.call_args.args
-        self.assertIn("public.jireh_restricted_submit_v1(", sql)
+        sql = sql.as_string()
+        self.assertIn('"public"."jireh_restricted_submit_v1"(', sql)
         self.assertEqual(values, tuple(self.inputs.values()))
         self.assertEqual(sql.count("%s"), 11)
         self.assertNotIn("a" * 64, sql)
@@ -101,6 +102,7 @@ class TransitionClientTests(unittest.TestCase):
             result_payload={"schema": "synthetic-submitted-assessment-v1", "ready": False})
         self.assertEqual(client.assessment_append(**inputs), self.row_id)
         sql, parameters = self.cursor.execute.call_args.args
+        sql = sql.as_string()
         self.assertEqual(parameters[8:10], (assessed, expiry))
         self.assertEqual(json.loads(parameters[-1]), inputs["result_payload"])
         self.assertIn("%s::jsonb", sql)

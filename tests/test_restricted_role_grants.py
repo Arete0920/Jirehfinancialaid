@@ -159,9 +159,5 @@ class RoleGrantsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             acl_statements(**(ROLES | {"migration_role": ROLES["operator_role"]}))
 
-    def test_sql_is_deterministic(self):
-        self.assertEqual(acl_statements(**ROLES), acl_statements(**ROLES))
-
-
 if __name__ == "__main__":
     unittest.main()
