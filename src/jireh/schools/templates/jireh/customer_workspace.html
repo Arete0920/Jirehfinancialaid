@@ -339,7 +339,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p class="muted">Fictional reporting year {{ reporting_year }}. This is a partial rehearsal, not approved financial policy or verified financial information.</p>
 {% if not amendment_editor %}<p id="questionnaire-revision" class="tag">Saved revision: {{ saved_revision }}</p>{% endif %}
 {% if questionnaire_error %}<p class="notice" role="alert">{{ questionnaire_error }}</p>{% endif %}
-<form method="post" id="questionnaire-form">{% csrf_token %}{% if amendment_editor %}{{ correction_form.as_p }}{% else %}{{ revision_form.revision }}{% endif %}
+<form method="post" id="questionnaire-form">{% csrf_token %}{% if amendment_editor %}{{ correction_form.as_p }}{% else %}{{ revision_form.revision }}{{ revision_form.policy_sha256 }}{% endif %}
 {% for group in questionnaire_groups %}
 <section class="panel" data-financial-section="{{ group.section }}">
 <h2>{{ group.title }}</h2><p class="muted">Saved rows: {{ group.count }}</p>

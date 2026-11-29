@@ -291,3 +291,32 @@ The contract tests enforce the approved seven-section set, path uniqueness,
 candidate-only status, stock/flow separation, server timestamps, explicit
 consent and unresolved policy gates. **Passing tests does not approve the
 individual field choices or validate a submitted financial response.**
+
+## Saved policy revisions in the fictional customer workflow
+
+For a new questionnaire, the server uses the latest school/year policy published
+through the existing configure-authorized policy service. The family cannot
+choose a policy ID or supply its rules. The form displays that policy's reporting
+year, allowed categories, amount bounds and valuation date. First save checks the
+displayed fingerprint while holding the same school lock used by publication;
+a changed publication requires a reload. Reading the initial form makes no
+questionnaire or audit record. When no policy has been published, the existing
+explicit fictional fixture remains available within its existing runtime gates.
+An invalid published policy fails closed rather than selecting fixture defaults.
+
+New referenced snapshots use the authenticated encrypted
+`fictional-questionnaire-policy-v2` envelope. It retains the exact revision ID,
+policy digest and validation fingerprint. Resuming, clearing or editing answers
+retains that binding. Final submission preserves the encrypted snapshot, and
+correction proposals resolve the original submitted binding. Member identities
+still come from the authorized application's server-derived contributor roster.
+Legacy raw snapshots and v1 fingerprint-only snapshots retain their existing
+formats; their historical revision provenance is not inferred or backfilled.
+
+This binds collection rules, not the later assessment methodology. Existing
+assessment still requires a compatible current school policy and the plan pinned
+at final submission. A subsequent incompatible policy or plan can leave a new
+assessment unavailable while questionnaire and submitted history remain readable.
+Commercial policy values, retention/key operations, hosted acceptance and live
+activation remain separate release requirements. The frozen development catalog
+and runtime activation controls are unchanged.

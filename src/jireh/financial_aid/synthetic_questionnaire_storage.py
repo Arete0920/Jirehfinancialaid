@@ -1,7 +1,10 @@
 """Disposable encrypted questionnaire persistence; no runtime route."""
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from hashlib import sha256
+from hmac import compare_digest
+from uuid import UUID
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -14,7 +17,7 @@ from jireh.schools.models import HouseholdAccess, School
 from .fictional_school_questions import school_questions_for_draft
 from .models import AidApplication, SyntheticQuestionnaireDraft, SyntheticQuestionnaireEvent
 from .questionnaire_candidate import (
-    validate_v1_field_catalog, validate_v1_financial_candidate,
+    V1_ENUM_CHOICES, validate_v1_field_catalog, validate_v1_financial_candidate,
 )
 from .questionnaire_validation import QuestionnaireValidationError
 from .services import _require_existing_application, _require_existing_draft
@@ -34,6 +37,16 @@ class FictionalQuestionnairePolicy:
     max_cents: int
     categories: tuple
     member_ids: tuple
+    revision_id: str | None = None
+    revision_sha256: str | None = None
+    balance_date: str | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class _PolicyBinding:
+    fingerprint: str
+    revision_id: str | None = None
+    revision_sha256: str | None = None
 
 
 def _guard(key):
@@ -95,6 +108,7 @@ def _encode(answers, catalog, policy, *, draft, previous):
         raise QuestionnaireValidationError("questionnaire_sections_invalid")
     if type(policy.categories) is not tuple or len(policy.categories) != 4:
         raise QuestionnaireValidationError("questionnaire_policy_invalid")
+    _validate_policy_reference(policy, draft)
     # Empty snapshots also require the frozen development catalog.
     validate_v1_field_catalog(catalog)
     for section, rows in answers.items():
@@ -110,6 +124,9 @@ def _encode(answers, catalog, policy, *, draft, previous):
                 reporting_year=policy.reporting_year,
                 authorized_member_ids=policy.member_ids,
             )
+            if (policy.balance_date is not None and section in ("assets", "liabilities")
+                    and row["as_of_date"] != policy.balance_date):
+                raise QuestionnaireValidationError("questionnaire_balance_date_mismatch")
     if "school_questions" in answers or "school_questions" in previous:
         saved_questions = previous.get("school_questions", [])
         question_rows = answers.get("school_questions", saved_questions)
@@ -133,15 +150,136 @@ def _aad(draft, revision):
     ).encode("ascii")
 
 
-def _decrypt(row, draft, key):
+def _validate_policy_reference(policy, draft):
+    """Validate optional revision provenance against the exact application scope."""
+    reference = (policy.revision_id, policy.revision_sha256, policy.balance_date)
+    if all(value is None for value in reference):
+        return
+    if any(type(value) is not str for value in reference):
+        raise QuestionnaireValidationError("questionnaire_policy_invalid")
+    resolved = _resolve_policy_reference(policy.revision_id, policy.revision_sha256, draft, policy.member_ids)
+    if resolved != policy:
+        raise QuestionnaireValidationError("questionnaire_policy_binding_mismatch")
+
+
+def _resolve_policy_reference(revision_id, digest, draft, member_ids):
+    from .submitted_aid import _questionnaire_policy_for_revision
+
+    try:
+        identifier = UUID(revision_id)
+        if str(identifier) != revision_id:
+            raise ValueError()
+        policy, _ = _questionnaire_policy_for_revision(
+            policy_id=identifier, school_id=draft.school_id,
+            year_id=draft.academic_year_id, expected_digest=digest, member_ids=member_ids,
+        )
+        if any(not set(categories).issubset(V1_ENUM_CHOICES[f"{section}.items[].category"])
+               for section, categories in zip(_SECTIONS, policy.categories)):
+            raise ValueError()
+    except (TypeError, ValueError, Http404):
+        raise QuestionnaireValidationError("questionnaire_policy_invalid") from None
+    return policy
+
+
+def _policy_fingerprint(policy):
+    if type(policy) is not FictionalQuestionnairePolicy:
+        raise QuestionnaireValidationError("questionnaire_policy_invalid")
+    try:
+        fields = asdict(policy)
+        # Preserve fingerprints of the existing unreferenced fixture format.
+        for name in ("revision_id", "revision_sha256", "balance_date"):
+            if fields[name] is None:
+                del fields[name]
+        encoded = json.dumps(fields, sort_keys=True, separators=(",", ":"),
+                             allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError):
+        raise QuestionnaireValidationError("questionnaire_policy_invalid") from None
+    return sha256(encoded).hexdigest()
+
+
+def _decode_snapshot(row, draft, key):
     data = bytes(row.ciphertext)
     if not 28 < len(data) <= _MAX_BYTES + 28:
         raise QuestionnaireValidationError("questionnaire_integrity_failed")
     try:
         plain = AESGCM(key).decrypt(data[:12], data[12:], _aad(draft, row.revision))
-        return json.loads(plain)
+        decoded = json.loads(plain)
     except (InvalidTag, ValueError, UnicodeDecodeError):
         raise QuestionnaireValidationError("questionnaire_integrity_failed") from None
+
+
+    if type(decoded) is not dict:
+        raise QuestionnaireValidationError("questionnaire_integrity_failed")
+    if "schema" not in decoded:
+        if set(decoded) - {*_SECTIONS, "school_questions"}:
+            raise QuestionnaireValidationError("questionnaire_integrity_failed")
+        return decoded, None
+    schema = decoded["schema"]
+    fields = {"schema", "answers", "policy_sha256"}
+    if schema == "fictional-questionnaire-policy-v2":
+        fields.add("policy_revision")
+    if (schema not in ("fictional-questionnaire-policy-v1", "fictional-questionnaire-policy-v2")
+            or set(decoded) != fields
+            or type(decoded["answers"]) is not dict
+            or set(decoded["answers"]) - {*_SECTIONS, "school_questions"}
+            or type(decoded["policy_sha256"]) is not str
+            or len(decoded["policy_sha256"]) != 64
+            or any(c not in "0123456789abcdef" for c in decoded["policy_sha256"])):
+        raise QuestionnaireValidationError("questionnaire_integrity_failed")
+    binding = _PolicyBinding(decoded["policy_sha256"])
+    if schema == "fictional-questionnaire-policy-v2":
+        reference = decoded["policy_revision"]
+        if (type(reference) is not dict or set(reference) != {"id", "sha256"}
+                or type(reference["id"]) is not str or type(reference["sha256"]) is not str
+                or len(reference["sha256"]) != 64
+                or any(c not in "0123456789abcdef" for c in reference["sha256"])):
+            raise QuestionnaireValidationError("questionnaire_integrity_failed")
+        try:
+            identifier = UUID(reference["id"])
+            if not identifier.int or str(identifier) != reference["id"]:
+                raise ValueError()
+        except ValueError:
+            raise QuestionnaireValidationError("questionnaire_integrity_failed") from None
+        binding = _PolicyBinding(binding.fingerprint, reference["id"], reference["sha256"])
+    return decoded["answers"], binding
+
+
+def _decrypt(row, draft, key):
+    return _decode_snapshot(row, draft, key)[0]
+
+
+def _require_bound_policy(binding, policy):
+    if binding is not None and (
+        not compare_digest(binding.fingerprint, _policy_fingerprint(policy))
+        or (binding.revision_id is not None
+            and (binding.revision_id, binding.revision_sha256) != (policy.revision_id, policy.revision_sha256))
+    ):
+        raise QuestionnaireValidationError("questionnaire_policy_binding_mismatch")
+
+
+def _policy_for_snapshot(row, draft, key, fixture_policy):
+    """Recover exact provenance; the caller must authorize scope and members."""
+    _, binding = _decode_snapshot(row, draft, key)
+    policy = fixture_policy
+    if binding is not None and binding.revision_id is not None:
+        policy = _resolve_policy_reference(
+            binding.revision_id, binding.revision_sha256, draft, fixture_policy.member_ids)
+    _require_bound_policy(binding, policy)
+    return policy
+
+
+def _policy_for_draft(draft, key, fixture_policy):
+    """Resolve under the caller's school lock; only new snapshots use publication head."""
+    _guard(key)
+    row = SyntheticQuestionnaireDraft.objects.filter(application=draft).first()
+    if row is not None:
+        return _policy_for_snapshot(row, draft, key, fixture_policy)
+    from .submitted_aid import _policy_head
+
+    published = _policy_head(draft.school_id, draft.academic_year_id)
+    if published is None:
+        return fixture_policy
+    return _resolve_policy_reference(str(published.pk), published.policy_sha256, draft, fixture_policy.member_ids)
 
 
 @transaction.atomic
@@ -165,8 +303,24 @@ def save_fictional_questionnaire(
     current = row.revision if row else 0
     if current != expected_revision:
         raise QuestionnaireValidationError("questionnaire_revision_conflict")
-    previous = _decrypt(row, draft, key) if row is not None else {}
+    previous, binding = _decode_snapshot(row, draft, key) if row is not None else ({}, None)
+    _require_bound_policy(binding, policy)
     payload = _encode(answers, catalog, policy, draft=draft, previous=previous)
+    # Never retroactively assign a policy to legacy answers. New snapshots
+    # authenticate their exact validation rules inside the existing AEAD scope.
+    if row is None or binding is not None:
+        envelope = {"schema": "fictional-questionnaire-policy-v1", "answers": json.loads(payload),
+                    "policy_sha256": _policy_fingerprint(policy)}
+        if ((row is None and policy.revision_id is not None)
+                or (binding is not None and binding.revision_id is not None)):
+            envelope.update(schema="fictional-questionnaire-policy-v2", policy_revision={
+                "id": policy.revision_id, "sha256": policy.revision_sha256})
+        payload = json.dumps(
+            envelope,
+            sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+        if len(payload) > _MAX_BYTES:
+            raise QuestionnaireValidationError("questionnaire_size_invalid")
     revision = current + 1
     nonce = os.urandom(12)
     ciphertext = nonce + AESGCM(key).encrypt(nonce, payload, _aad(draft, revision))

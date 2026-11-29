@@ -2,10 +2,10 @@
 import json
 import secrets
 from datetime import date
-from pathlib import Path
 from urllib.parse import urlencode
 from uuid import uuid5
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
@@ -13,7 +13,7 @@ from django.urls import reverse
 from jireh.financial_aid.models import SyntheticQuestionnaireDraft, SyntheticQuestionnaireEvent
 from jireh.financial_aid.services import get_or_create_annual_draft
 from jireh.financial_aid.synthetic_questionnaire_storage import (
-    FictionalQuestionnairePolicy, read_fictional_questionnaire, save_fictional_questionnaire,
+    _aad, read_fictional_questionnaire,
 )
 from .demo_seed import DEMO_SCHOOL_B_CODE, seed_synthetic_browser_demo
 from .grant_admin import revoke_household_access
@@ -96,19 +96,18 @@ class WorkspaceQuestionnaireContributorTests(TestCase):
 
     def test_existing_contributor_reads_back_and_can_be_corrected(self):
         legacy = str(uuid5(self.draft.pk, "fictional-contributor-v1"))
-        catalog = json.loads((Path(__file__).resolve().parents[3] / "docs/questionnaire_v1_field_catalog.json")
-                             .read_text(encoding="utf-8"))
-        save_fictional_questionnaire(
-            user=self.parent, **self.ids, key=_KEY, expected_revision=0, catalog=catalog,
-            policy=FictionalQuestionnairePolicy(
-                reporting_year=2026, min_cents=0, max_cents=100_000_000,
-                categories=(("EMPLOYMENT",), ("CASH",), ("MORTGAGE",), ("HOUSING",)),
-                member_ids=(legacy,),
-            ),
-            answers={"income": [{"category": "EMPLOYMENT", "amount": 12345,
-                                 "period_start": "2026-01-01", "period_end": "2026-12-31",
-                                 "contributor_id": legacy}]},
-        )
+        # Reproduce the pre-binding encrypted format, rather than using the
+        # current writer (which must bind new snapshots to their exact policy).
+        answers = {"income": [{"category": "EMPLOYMENT", "amount": 12345,
+                               "period_start": "2026-01-01", "period_end": "2026-12-31",
+                               "contributor_id": legacy}]}
+        nonce = secrets.token_bytes(12)
+        ciphertext = nonce + AESGCM(_KEY).encrypt(
+            nonce, json.dumps(answers).encode("utf-8"), _aad(self.draft, 1))
+        row = SyntheticQuestionnaireDraft.objects.create(
+            application=self.draft, revision=1, ciphertext=ciphertext)
+        SyntheticQuestionnaireEvent.objects.create(
+            questionnaire=row, actor_user=self.parent, revision=1)
         page = self.client.get(self.url, secure=True)
         self.assertContains(page, "Saved revision: 1")
         primary, secondary = self._choices(page)
@@ -145,6 +144,18 @@ class WorkspaceQuestionnaireContributorTests(TestCase):
                 self.assertContains(self._post(member), "Correct the highlighted fictional rows.", status_code=400)
         self.assertEqual(self._read(), (0, {}))
         self.assertFalse(SyntheticQuestionnaireEvent.objects.exists())
+
+    def test_unreferenced_balance_dates_remain_editable_outside_reporting_year(self):
+        member = self._choices(self.client.get(self.url, secure=True))[0]
+        dates = {"assets-0-as_of_date": "2025-12-31", "liabilities-0-as_of_date": "2024-12-31"}
+        self.assertEqual(self._post(member, balances=True, school_fields=dates).status_code, 302)
+        self.assertEqual(self._post(member, revision=1, previous_rows=1, balances=True,
+                                    school_fields=dates | {"assets-INITIAL_FORMS": 1,
+                                                          "liabilities-INITIAL_FORMS": 1}).status_code, 302)
+        revision, answers = self._read()
+        self.assertEqual(revision, 2)
+        self.assertEqual(answers["assets"][0]["as_of_date"], "2025-12-31")
+        self.assertEqual(answers["liabilities"][0]["as_of_date"], "2024-12-31")
 
     def test_csrf_and_revoked_grant_deny_contributor_writes(self):
         secondary = self._choices(self.client.get(self.url, secure=True))[1]

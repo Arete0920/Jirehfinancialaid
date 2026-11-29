@@ -4,13 +4,17 @@ The server derives the fixture policy and the allowed contributors for each draf
 No live collection, attestation, submission, assessment or payment is enabled.
 """
 import json
+from datetime import date
 from decimal import Decimal
+from hmac import compare_digest
 from pathlib import Path
 from uuid import uuid5
 
 from django import forms
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
+from django.core.validators import MaxValueValidator, MinValueValidator
+from django.db import transaction
 from django.forms import formset_factory
 from django.http import HttpResponse
 from django.shortcuts import redirect
@@ -23,7 +27,7 @@ from jireh.financial_aid.fictional_school_questions import (
 from jireh.financial_aid.questionnaire_candidate import V1_ENUM_CHOICES
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
 from jireh.financial_aid.models import AidApplication
-from jireh.financial_aid.services import _require_existing_application, selected_student_ids_for_draft
+from jireh.financial_aid.services import _require_existing_application
 from jireh.financial_aid.submission_contract import SubmissionContractError
 from .customer_workspace import _page
 
@@ -75,31 +79,46 @@ def fictional_questionnaire_policy(draft):
     return policy, contributors
 
 
-def _date_field(label):
+def _date_field(label, earliest=None, latest=None):
+    validators, attrs = [], {"type": "date"}
+    if earliest is not None:
+        validators.append(MinValueValidator(earliest))
+        attrs["min"] = earliest.isoformat()
+    if latest is not None:
+        validators.append(MaxValueValidator(latest))
+        attrs["max"] = latest.isoformat()
     return forms.DateField(
         label=label, input_formats=["%Y-%m-%d"],
-        widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}),
+        validators=validators,
+        widget=forms.DateInput(format="%Y-%m-%d", attrs=attrs),
     )
 
 
 class FictionalAmountForm(forms.Form):
     category = forms.ChoiceField()
-    value = forms.DecimalField(
-        label="Amount (USD)", max_digits=9, decimal_places=2,
-        min_value=Decimal("0"), max_value=Decimal("1000000"),
-    )
+    value = forms.DecimalField(label="Amount (USD)")
 
-    def __init__(self, *args, section, contributors, **kwargs):
+    def __init__(self, *args, section, contributors, policy, **kwargs):
         super().__init__(*args, **kwargs)
+        categories = dict(zip((name for name, _ in _SECTIONS), policy.categories))[section]
         self.fields["category"].choices = [
             ("", "Choose category"),
-            *((value, value.replace("_", " ").title()) for value in _categories(section)),
+            *((value, value.replace("_", " ").title()) for value in categories),
         ]
+        self.fields["value"] = forms.DecimalField(
+            label="Amount (USD)", max_digits=max(3, len(str(policy.max_cents))), decimal_places=2,
+            min_value=Decimal(policy.min_cents) / 100, max_value=Decimal(policy.max_cents) / 100,
+        )
+        earliest, latest = date(policy.reporting_year, 1, 1), date(policy.reporting_year, 12, 31)
         if section in _FLOW:
-            self.fields["period_start"] = _date_field("Period start")
-            self.fields["period_end"] = _date_field("Period end")
+            self.fields["period_start"] = _date_field("Period start", earliest, latest)
+            self.fields["period_end"] = _date_field("Period end", earliest, latest)
         else:
-            self.fields["as_of_date"] = _date_field("Balance as of")
+            earliest = latest = None
+            if policy.balance_date is not None:
+                earliest = latest = date.fromisoformat(policy.balance_date)
+                self.initial.setdefault("as_of_date", earliest)
+            self.fields["as_of_date"] = _date_field("Balance as of", earliest, latest)
         if section in _MEMBER_FIELD:
             self.fields["member"] = forms.ChoiceField(
                 label=_MEMBER_LABEL[section], choices=contributors,
@@ -112,6 +131,8 @@ class RevisionForm(forms.Form):
     revision = forms.IntegerField(
         min_value=0, max_value=2147483646, widget=forms.HiddenInput(),
     )
+    policy_sha256 = forms.RegexField(regex=r"\A[0-9a-f]{64}\Z", max_length=64, strip=False,
+                                    required=False, widget=forms.HiddenInput())
 
 
 _BOOLEAN_INPUTS = {"yes": True, "no": False}
@@ -178,7 +199,7 @@ def _initial(section, rows):
     return result
 
 
-def _formsets(saved, contributors, data=None):
+def _formsets(saved, contributors, data=None, *, policy):
     return [
         {
             "section": section,
@@ -186,7 +207,7 @@ def _formsets(saved, contributors, data=None):
             "count": len(saved.get(section, [])),
             "formset": _AmountFormSet(
                 data=data, prefix=section, initial=_initial(section, saved.get(section, [])),
-                form_kwargs={"section": section, "contributors": contributors},
+                form_kwargs={"section": section, "contributors": contributors, "policy": policy},
             ),
         }
         for section, title in _SECTIONS
@@ -231,13 +252,13 @@ def _rows(groups):
     return answers
 
 
-def _render(request, draft, groups, revision_form, revision, *, school_form, error="", status=200):
+def _render(request, draft, groups, revision_form, revision, *, school_form, policy, error="", status=200):
     response = _page(
         request, "questionnaire", household=draft.household, year=draft.academic_year,
         questionnaire_groups=groups, revision_form=revision_form, saved_revision=revision,
         school_question_form=school_form,
         questionnaire_error=error, max_questionnaire_rows=_MAX_ROWS,
-        reporting_year=_REPORTING_YEAR,
+        reporting_year=policy.reporting_year,
     )
     response.status_code = status
     # Native same-origin form POSTs need an Origin/Referer accepted by CSRF.
@@ -253,6 +274,7 @@ def _unavailable():
 @ensure_csrf_cookie
 @csrf_protect
 @require_http_methods(["GET", "POST", "HEAD"])
+@transaction.atomic
 def workspace_questionnaire(request, school_id, household_id, academic_year_id):
     if getattr(settings, "JIREH_SYNTHETIC_QUESTIONNAIRE_STORAGE", False) is not True:
         raise PermissionDenied("Fictional questionnaire disabled.")
@@ -283,19 +305,25 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
             submitted_sections=_proposal_sections(evidence["answers"], draft),
             submitted_school_questions=evidence["school_questions"],
         )
-    draft, _ = selected_student_ids_for_draft(**scope)
     # This optional dependency must not break the existing basic local demo.
     try:
         from jireh.financial_aid.synthetic_questionnaire_storage import (
+            _locked_draft, _policy_fingerprint, _policy_for_draft,
             read_fictional_questionnaire,
             save_fictional_questionnaire,
         )
     except ImportError:
         return _unavailable()
     key = getattr(settings, "JIREH_SYNTHETIC_QUESTIONNAIRE_KEY", None)
-    policy, contributors = fictional_questionnaire_policy(draft)
     try:
+        # Publication and grant revocation use this same school-first lock.
+        # Hold it through first-save assignment so the displayed policy cannot
+        # be replaced between the server's comparison and persistence.
+        draft = _locked_draft(**scope)
         revision, saved = read_fictional_questionnaire(**scope, key=key)
+        fixture_policy, contributors = fictional_questionnaire_policy(draft)
+        policy = _policy_for_draft(draft, key, fixture_policy)
+        fingerprint = _policy_fingerprint(policy)
         questions = school_questions_for_draft(draft, saved.get("school_questions", []))
         catalog = json.loads(_CATALOG.read_text(encoding="utf-8"))
         # Never silently substitute a different contributor on correction.
@@ -306,9 +334,9 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
     except (QuestionnaireValidationError, OSError, UnicodeError, json.JSONDecodeError):
         return _unavailable()
     if request.method != "POST":
-        return _render(request, draft, _formsets(saved, contributors),
-                       RevisionForm(initial={"revision": revision}), revision,
-                       school_form=SchoolQuestionForm(questions))
+        return _render(request, draft, _formsets(saved, contributors, policy=policy),
+                       RevisionForm(initial={"revision": revision, "policy_sha256": fingerprint}), revision,
+                       school_form=SchoolQuestionForm(questions), policy=policy)
     if request.content_type != "application/x-www-form-urlencoded":
         return HttpResponse("Invalid fictional form.", status=400)
     revision_form = RevisionForm(request.POST)
@@ -316,11 +344,17 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
         return HttpResponse("Invalid revision.", status=400)
     if revision_form.cleaned_data["revision"] != revision:
         return HttpResponse("Saved draft changed. Return to the questionnaire and reload.", status=409)
-    groups = _formsets(saved, contributors, request.POST)
+    posted_policy = revision_form.cleaned_data["policy_sha256"]
+    if len(request.POST.getlist("policy_sha256")) > 1:
+        return HttpResponse("Invalid fictional form.", status=400)
+    if ((policy.revision_id is not None or posted_policy)
+            and not compare_digest(posted_policy, fingerprint)):
+        return HttpResponse("School policy changed. Reload the questionnaire before saving.", status=409)
+    groups = _formsets(saved, contributors, request.POST, policy=policy)
     school_form = SchoolQuestionForm(questions)
     expected_school_fields = {school_form.add_prefix(name) for name in school_form.fields}
     posted_fields = set(request.POST)
-    allowed_fields = {"revision", "csrfmiddlewaretoken"} | expected_school_fields | _financial_field_names(groups)
+    allowed_fields = set(revision_form.fields) | {"csrfmiddlewaretoken"} | expected_school_fields | _financial_field_names(groups)
     if posted_fields - allowed_fields or any(len(request.POST.getlist(name)) != 1 for name in posted_fields):
         return HttpResponse("Invalid fictional form.", status=400)
     school_fields = posted_fields & expected_school_fields
@@ -336,7 +370,8 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
         for group in groups
     ):
         return _render(request, draft, groups, revision_form, revision,
-                       school_form=school_form, error="Correct the highlighted fictional rows.", status=400)
+                       school_form=school_form, policy=policy,
+                       error="Correct the highlighted fictional rows.", status=400)
     try:
         answers = _rows(groups)
         if school_fields:
@@ -355,6 +390,6 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
         if code == "school_question_binding_invalid":
             error = "School question versions do not match. Reload the questionnaire and try again."
         return _render(request, draft, groups, revision_form, revision,
-                       school_form=school_form, error=error, status=400)
+                       school_form=school_form, policy=policy, error=error, status=400)
     # Never render uncommitted form input as success. GET reloads encrypted DB state.
     return redirect("jireh_workspace_questionnaire", school_id, household_id, academic_year_id)

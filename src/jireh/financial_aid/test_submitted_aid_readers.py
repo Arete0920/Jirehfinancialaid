@@ -2,12 +2,16 @@
 from copy import deepcopy
 from dataclasses import replace
 from datetime import date
+from decimal import Decimal
 from hashlib import sha256
+import json
 from unittest.mock import patch
 from urllib.parse import urlencode
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from django.conf import settings
 from django.contrib.auth.models import Permission
 from django.db import OperationalError
 from django.test import Client, TestCase, TransactionTestCase, override_settings
@@ -16,18 +20,25 @@ from django.utils import timezone
 from fido2.cose import ES256
 from fido2.webauthn import AttestedCredentialData
 
-from jireh.schools.models import AcademicYear, DirectorWebAuthnCredential, HouseholdAccess, SchoolStaffAccess
+from jireh.schools.models import AcademicYear, DirectorWebAuthnCredential, Household, HouseholdAccess, SchoolStaffAccess
+from jireh.schools.grant_admin import revoke_household_access
+from jireh.schools.services import link_student_to_household
 from . import test_customer_director_sessions as sessions
 from . import test_customer_financial_portal as financial
 from . import test_final_submission_readers as final_readers
 from . import test_submitted_aid as core
 from .models import (
-    FictionalNeedDecision, SyntheticAidOffer, SyntheticPaymentEvent, SyntheticStudentAidDecision,
+    FictionalNeedDecision, FictionalSchoolPlanRevision, SyntheticAidOffer, SyntheticPaymentEvent, SyntheticStudentAidDecision,
     SyntheticStudentAidDecisionAudit, SyntheticSubmittedAssessment,
+    SyntheticQuestionnaireDraft, SyntheticQuestionnaireEvent,
 )
-from .submitted_aid import SubmittedAidError
+from .services import get_or_create_annual_draft, select_student_for_draft
+from .submission_contract import USE_CONSENT_VERSION
+from .submitted_aid import SubmittedAidError, record_synthetic_aid_policy
 from .submitted_aid_policy import canonical, fixture_json
 from .synthetic_amendments import request_withdrawal, review_amendment_request
+from .synthetic_consent import record_collection_consent
+from .synthetic_questionnaire_storage import _aad, read_fictional_questionnaire
 
 
 class SubmittedAidReaderFixture(core.SubmittedAidFixtureMixin):
@@ -115,6 +126,261 @@ class SubmittedAidReaderFixture(core.SubmittedAidFixtureMixin):
             page = self.get(client, url)
             self.assertContains(page, display)
             self.assertNotContains(page, "FICTIONAL private school decision reason.")
+
+
+@override_settings(**(financial.CustomerFinancialPortalTests._overridden_settings | core._SETTINGS))
+class QuestionnairePolicyReaderTests(SubmittedAidReaderFixture, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.household = Household.objects.create(school=self.school, name="Fictional policy-bound household")
+        self.household_grant = HouseholdAccess.objects.create(user=self.parent, household=self.household)
+        self.scope = dict(user=self.parent, school_id=self.school.pk, household_id=self.household.pk,
+                          academic_year_id=self.year.pk)
+        link_student_to_household(school_id=self.school.pk, household_id=self.household.pk,
+                                  student_id=self.fixture["student_a1"].pk)
+        self.draft = get_or_create_annual_draft(**self.scope)
+        select_student_for_draft(**self.scope, student_id=self.fixture["student_a1"].pk)
+        identifiers = (self.school.pk, self.household.pk, self.year.pk)
+        self.enterContext(self.settings(JIREH_FINANCIAL_FIXTURE_SCOPES=(
+            *settings.JIREH_FINANCIAL_FIXTURE_SCOPES, identifiers,
+        )))
+        self.collection = record_collection_consent(**self.scope, action_id=uuid4(),
+            use_affirmed=True, use_version=USE_CONSENT_VERSION)
+        self.questionnaire_payload = deepcopy(self.payload)
+        self.questionnaire_payload["financial"].update(
+            reporting_year=2025, balance_date="2025-12-31", min_cents=100, max_cents=10000000,
+        )
+        self.next_policy(self.questionnaire_payload)
+
+    def qurl(self, *, household=None, year=None):
+        return reverse("jireh_workspace_questionnaire", args=(
+            self.school.pk, (household or self.household).pk, (year or self.year).pk,
+        ))
+
+    def questionnaire_fields(self, page, revision=0, value="765.43", *,
+                             reporting_year=2025, balance_date="2025-12-31"):
+        fields = financial.CustomerFinancialPortalTests.rows(self, revision, value)
+        fields["policy_sha256"] = page.context["revision_form"]["policy_sha256"].value()
+        for section in ("income", "expenses"):
+            fields[f"{section}-0-period_start"] = f"{reporting_year}-01-01"
+            fields[f"{section}-0-period_end"] = f"{reporting_year}-12-31"
+        for section in ("assets", "liabilities"):
+            fields[f"{section}-0-as_of_date"] = balance_date
+        return fields
+
+    def assert_no_questionnaire(self):
+        self.assertFalse(SyntheticQuestionnaireDraft.objects.filter(application=self.draft).exists())
+        self.assertFalse(SyntheticQuestionnaireEvent.objects.filter(questionnaire__application=self.draft).exists())
+
+    def questionnaire_envelope(self, row):
+        ciphertext = bytes(row.ciphertext)
+        return json.loads(AESGCM(settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY).decrypt(
+            ciphertext[:12], ciphertext[12:], _aad(self.draft, row.revision),
+        ))
+
+    def test_initial_get_uses_published_policy_without_writing_answers(self):
+        page = self.get(self.family_client, self.qurl())
+        self.assertContains(page, "2025")
+        self.assertEqual(page.context["reporting_year"], 2025)
+        self.assertRegex(page.context["revision_form"]["policy_sha256"].value(), r"^[0-9a-f]{64}$")
+        self.assertContains(page, 'name="policy_sha256"')
+        expected_categories = {"income": ["EMPLOYMENT"], "assets": ["CASH"],
+                               "liabilities": ["MORTGAGE"], "expenses": ["HOUSING"]}
+        for group in page.context["questionnaire_groups"]:
+            with self.subTest(section=group["section"]):
+                form = group["formset"].forms[0]
+                self.assertEqual([value for value, _ in form.fields["category"].choices if value],
+                                 expected_categories[group["section"]])
+                self.assertEqual(form.fields["value"].min_value, Decimal("1.00"))
+                self.assertEqual(form.fields["value"].max_value, Decimal("100000.00"))
+                if group["section"] in ("assets", "liabilities"):
+                    self.assertEqual(str(form["as_of_date"].value()), "2025-12-31")
+        self.assert_no_questionnaire()
+
+    def test_saved_policy_and_attribution_survive_new_publication_and_edit(self):
+        page = self.get(self.family_client, self.qurl())
+        fields = self.questionnaire_fields(page)
+        contributors = page.context["questionnaire_groups"][0]["formset"].forms[0].fields["member"].choices
+        fields["assets-0-member"] = contributors[1][0]
+        response = self.html_post(self.qurl(), fields, client=self.family_client)
+        self.assertEqual(response.status_code, 302, response.content)
+        row = SyntheticQuestionnaireDraft.objects.get(application=self.draft)
+        self.assertEqual(row.revision, 1)
+        first = self.questionnaire_envelope(row)
+        self.assertEqual(first["schema"], "fictional-questionnaire-policy-v2")
+        self.assertEqual(first["policy_sha256"], fields["policy_sha256"])
+        self.assertEqual(first["policy_revision"]["id"], str(self.policy_record.pk))
+        self.assertEqual(first["answers"]["assets"][0]["owner_member_id"], contributors[1][0])
+        self.assertNotIn(b"76543", bytes(row.ciphertext))
+
+        newer = deepcopy(self.questionnaire_payload)
+        newer["financial"].update(reporting_year=2024, balance_date="2024-12-31", min_cents=200)
+        newer["financial"]["categories"]["income"] = ["SELF_EMPLOYMENT"]
+        self.next_policy(newer)
+        resumed = self.get(self.family_client, self.qurl())
+        self.assertEqual(resumed.context["reporting_year"], 2025)
+        self.assertContains(resumed, "765.43")
+        self.assertEqual(resumed.context["revision_form"]["policy_sha256"].value(), fields["policy_sha256"])
+        groups = {group["section"]: group["formset"].forms[0] for group in resumed.context["questionnaire_groups"]}
+        self.assertEqual(groups["assets"]["member"].value(), contributors[1][0])
+        self.assertEqual([value for value, _ in groups["income"].fields["category"].choices if value], ["EMPLOYMENT"])
+        row.refresh_from_db()
+        self.assertEqual(self.questionnaire_envelope(row), first)
+        edited = self.questionnaire_fields(resumed, revision=1, value="800.00")
+        edited["assets-0-member"] = contributors[1][0]
+        response = self.html_post(self.qurl(), edited, client=self.family_client)
+        self.assertEqual(response.status_code, 302, response.content)
+        row.refresh_from_db()
+        second = self.questionnaire_envelope(row)
+        self.assertEqual(row.revision, 2)
+        self.assertEqual(second["policy_revision"], first["policy_revision"])
+        self.assertEqual(second["policy_sha256"], first["policy_sha256"])
+        self.assertEqual(second["answers"]["income"][0]["amount"], 80000)
+        self.assertEqual(second["answers"]["assets"][0]["owner_member_id"], contributors[1][0])
+        revision, saved = read_fictional_questionnaire(**self.scope, key=settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+        self.assertEqual((revision, saved), (2, second["answers"]))
+        self.assertEqual(SyntheticQuestionnaireEvent.objects.filter(questionnaire=row).count(), 2)
+
+    def test_initial_form_is_stale_after_new_policy_publication(self):
+        page = self.get(self.family_client, self.qurl())
+        fields = self.questionnaire_fields(page)
+        newer = deepcopy(self.questionnaire_payload)
+        newer["financial"].update(reporting_year=2024, balance_date="2024-12-31")
+        self.next_policy(newer)
+        response = self.html_post(self.qurl(), fields, client=self.family_client)
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assert_no_questionnaire()
+        reloaded = self.get(self.family_client, self.qurl())
+        self.assertEqual(reloaded.context["reporting_year"], 2024)
+        self.assertNotEqual(reloaded.context["revision_form"]["policy_sha256"].value(), fields["policy_sha256"])
+
+    def test_fallback_form_is_stale_when_first_school_policy_is_published(self):
+        self.year = AcademicYear.objects.create(school=self.school, name="2027-28",
+            start_date=date(2027, 8, 1), end_date=date(2028, 6, 30))
+        self.scope = self.scope | {"academic_year_id": self.year.pk}
+        self.draft = get_or_create_annual_draft(**self.scope)
+        select_student_for_draft(**self.scope, student_id=self.fixture["student_a1"].pk)
+        self.enterContext(self.settings(JIREH_FINANCIAL_FIXTURE_SCOPES=(
+            *settings.JIREH_FINANCIAL_FIXTURE_SCOPES, (self.school.pk, self.household.pk, self.year.pk),
+        )))
+        record_collection_consent(**self.scope, action_id=uuid4(), use_affirmed=True, use_version=USE_CONSENT_VERSION)
+        page = self.get(self.family_client, self.qurl())
+        self.assertEqual(page.context["reporting_year"], 2026)
+        fields = self.questionnaire_fields(page, reporting_year=2026, balance_date="2026-01-31")
+        plan = FictionalSchoolPlanRevision.objects.create(school=self.school, academic_year=self.year,
+            created_by=self.actor, revision=1, plan_payload=deepcopy(self.plan.plan_payload))
+        record_synthetic_aid_policy(user=self.actor, school_id=self.school.pk, academic_year_id=self.year.pk,
+            plan_id=plan.pk, action_id=uuid4(), expected_revision=0, version="fixture-policy-v1",
+            policy_payload=self.questionnaire_payload)
+        response = self.html_post(self.qurl(), fields, client=self.family_client)
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assert_no_questionnaire()
+        self.assertEqual(self.get(self.family_client, self.qurl()).context["reporting_year"], 2025)
+
+    def test_forged_missing_duplicate_tokens_and_posted_policy_id_cannot_write(self):
+        page = self.get(self.family_client, self.qurl())
+        fields = self.questionnaire_fields(page)
+        missing = {name: value for name, value in fields.items() if name != "policy_sha256"}
+        for label, payload, status in (
+            ("forged", fields | {"policy_sha256": "0" * 64}, 409),
+            ("missing", missing, 409),
+            ("non-ASCII", fields | {"policy_sha256": "\u00e9" * 64}, 400),
+            ("duplicate", fields | {"policy_sha256": [fields["policy_sha256"], fields["policy_sha256"]]}, 400),
+            ("posted policy", fields | {"policy_id": str(self.policy_record.pk)}, 400),
+        ):
+            with self.subTest(label=label):
+                response = self.html_post(self.qurl(), payload, client=self.family_client)
+                self.assertEqual(response.status_code, status, response.content)
+                self.assert_no_questionnaire()
+
+    def test_unsupported_configured_category_is_unavailable_without_fallback(self):
+        unsupported = deepcopy(self.questionnaire_payload)
+        unsupported["financial"]["categories"]["income"] = ["UNSUPPORTED_POLICY_CATEGORY"]
+        self.next_policy(unsupported)
+        page = self.get(self.family_client, self.qurl())
+        self.assertEqual(page.status_code, 503)
+        self.assertNotContains(page, "2026", status_code=503)
+        self.assert_no_questionnaire()
+
+    def test_published_categories_bounds_year_and_balance_date_are_enforced(self):
+        fields = self.questionnaire_fields(self.get(self.family_client, self.qurl()))
+        for changes in (
+            {"income-0-category": "SELF_EMPLOYMENT"}, {"assets-0-category": "PROPERTY"},
+            {"liabilities-0-category": "OTHER_DEBT"}, {"expenses-0-category": "UTILITIES"},
+            {"income-0-value": "0.99"}, {"assets-0-value": "100000.01"},
+            {"income-0-period_start": "2026-01-01", "income-0-period_end": "2026-12-31"},
+            {"expenses-0-period_start": "2024-01-01", "expenses-0-period_end": "2024-12-31"},
+            {"assets-0-as_of_date": "2025-12-30"}, {"liabilities-0-as_of_date": "2025-12-30"},
+        ):
+            with self.subTest(changes=changes):
+                response = self.html_post(self.qurl(), fields | changes, client=self.family_client)
+                self.assertEqual(response.status_code, 400, response.content)
+                self.assert_no_questionnaire()
+
+    def test_policy_binding_preserves_csrf_and_household_authorization(self):
+        fields = self.questionnaire_fields(self.get(self.family_client, self.qurl()))
+        response = self.html_post(self.qurl(), fields, client=self.family_client, csrf=False)
+        self.assertEqual(response.status_code, 403)
+        denied = Household.objects.create(school=self.school, name="Fictional ungranted household")
+        self.assertEqual(self.get(self.family_client, self.qurl(household=denied)).status_code, 404)
+        response = self.html_post(self.qurl(household=denied), fields, client=self.family_client)
+        self.assertEqual(response.status_code, 404)
+        revoke_household_access(actor=self.actor, school_id=self.school.pk,
+            household_id=self.household.pk, subject_user_id=self.parent.pk)
+        self.assertEqual(self.get(self.family_client, self.qurl()).status_code, 404)
+        response = self.html_post(self.qurl(), fields, client=self.family_client)
+        self.assertEqual(response.status_code, 404)
+        self.assert_no_questionnaire()
+
+    def test_final_ciphertext_and_correction_editor_keep_saved_policy(self):
+        page = self.get(self.family_client, self.qurl())
+        fields = self.questionnaire_fields(page)
+        response = self.html_post(self.qurl(), fields, client=self.family_client)
+        self.assertEqual(response.status_code, 302, response.content)
+        row = SyntheticQuestionnaireDraft.objects.get(application=self.draft)
+        ciphertext = bytes(row.ciphertext)
+        self.assertEqual(self.questionnaire_envelope(row)["schema"], "fictional-questionnaire-policy-v2")
+        arguments = (self.school.pk, self.household.pk, self.year.pk)
+        upload = self.family_client.post(reverse("jireh_workspace_document_upload", args=arguments),
+            data=financial._ALLOWED_FIXTURES[0], content_type="application/pdf", secure=True,
+            HTTP_HOST=sessions.RP, HTTP_ORIGIN=sessions.ORIGIN,
+            HTTP_X_CSRFTOKEN=self.csrf(self.family_client), HTTP_X_DOCUMENT_REQUEST_KEY=str(uuid4()))
+        self.assertEqual(upload.status_code, 200, upload.content)
+        self.confirm()
+        self.attempt = self.prepare()
+        self.event()
+        snapshot = self.submit()
+        self.assertEqual(bytes(snapshot.questionnaire_ciphertext), ciphertext)
+
+        newer = deepcopy(self.questionnaire_payload)
+        newer["financial"].update(reporting_year=2024, balance_date="2024-12-31", min_cents=200)
+        newer["financial"]["categories"]["income"] = ["SELF_EMPLOYMENT"]
+        self.next_policy(newer)
+        collection = self.html_post(reverse("jireh_workspace_amendment_collection", args=arguments),
+            {"action_id": str(uuid4()), "use_version": USE_CONSENT_VERSION, "use_affirmed": "yes"},
+            client=self.family_client)
+        self.assertEqual(collection.status_code, 302, collection.content)
+        editor_url = reverse("jireh_workspace_amendment_editor", args=arguments)
+        editor = self.get(self.family_client, editor_url)
+        self.assertEqual(editor.status_code, 200, editor.content)
+        self.assertEqual(editor.context["reporting_year"], 2025)
+        groups = {group["section"]: group["formset"].forms[0] for group in editor.context["questionnaire_groups"]}
+        self.assertEqual([value for value, _ in groups["income"].fields["category"].choices if value], ["EMPLOYMENT"])
+        self.assertEqual(groups["assets"]["as_of_date"].value(), "2025-12-31")
+        self.assertEqual(groups["income"].fields["value"].min_value, Decimal("1.00"))
+        correction = self.questionnaire_fields(page, revision=1, value="900.00")
+        correction.pop("revision")
+        correction.pop("policy_sha256")
+        correction.update({field.name: field.value() for field in editor.context["correction_form"]})
+        saved = self.html_post(editor_url, correction, client=self.family_client)
+        self.assertEqual(saved.status_code, 302, saved.content)
+        self.assertContains(self.get(self.family_client, saved.url), "900.00")
+        snapshot.refresh_from_db()
+        row.refresh_from_db()
+        self.assertEqual(bytes(snapshot.questionnaire_ciphertext), ciphertext)
+        self.assertEqual(bytes(row.ciphertext), ciphertext)
+        self.assertEqual(row.revision, 1)
+        self.assertEqual(SyntheticQuestionnaireEvent.objects.filter(questionnaire=row).count(), 1)
 
 
 @override_settings(**(financial.CustomerFinancialPortalTests._overridden_settings | core._SETTINGS))

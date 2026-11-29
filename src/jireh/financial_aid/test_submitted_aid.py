@@ -32,17 +32,19 @@ from .regional_need import FictionalLivingAllowance, FictionalLivingAllowanceTab
 from .submitted_aid import (
     record_synthetic_aid_policy, record_submitted_assessment, record_student_bucket_decision,
     read_submitted_assessment, read_family_aid_decisions, read_director_aid_decisions, read_school_aid_totals,
-    read_submitted_aid_fixture_choices,
+    read_submitted_aid_fixture_choices, _questionnaire_policy_for_revision,
 )
 from .submitted_aid_policy import (
     SubmittedAidBucketEvidence, SubmittedAidError, SubmittedAidFixture, SubmittedAidStudent, fixture_digest,
-    household_cost_supported, validate_policy,
+    household_cost_supported, project_questionnaire_policy, validate_policy,
 )
 from .synthetic_amendments import (
     record_amendment_collection_consent, request_correction, request_withdrawal, review_amendment_request,
     save_correction_proposal,
 )
 from .submission_contract import ACCURACY_VERSION, USE_CONSENT_VERSION
+from .questionnaire_validation import QuestionnaireValidationError
+from .synthetic_questionnaire_storage import _encode, _policy_fingerprint
 
 
 _SETTINGS = submission_fixture._FINAL_SETTINGS | {
@@ -310,6 +312,160 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             with self.subTest(change=changes.index(change)), self.assertRaises(SubmittedAidError):
                 self.next_policy(payload)
         self.assertEqual(SyntheticAidPolicyRevision.objects.count(), 1)
+
+    def test_questionnaire_policy_projection_preserves_explicit_financial_rules(self):
+        payload = deepcopy(self.payload)
+        payload["financial"].update(reporting_year=2025, balance_date="2025-12-31",
+                                    min_cents=10, max_cents=900000)
+        members = self.aid_fixture.authorized_member_ids
+        policy, balance_date = project_questionnaire_policy(payload, member_ids=members)
+        self.assertEqual(policy.reporting_year, 2025)
+        self.assertEqual(balance_date.isoformat(), "2025-12-31")
+        self.assertEqual((policy.min_cents, policy.max_cents), (10, 900000))
+        self.assertEqual(policy.categories, (("EMPLOYMENT",), ("CASH",), ("MORTGAGE",), ("HOUSING",)))
+        self.assertEqual(policy.member_ids, members)
+        payload["financial"]["categories"]["income"].clear()
+        self.assertEqual(policy.categories[0], ("EMPLOYMENT",))
+
+    def test_questionnaire_policy_projection_rejects_invalid_policy_and_members(self):
+        members = self.aid_fixture.authorized_member_ids
+        for invalid in ((), list(members), (str(uuid4()),) * 2, ("invalid",)):
+            with self.subTest(invalid=invalid), self.assertRaises(SubmittedAidError):
+                project_questionnaire_policy(self.payload, member_ids=invalid)
+        payload = deepcopy(self.payload)
+        payload["financial"]["balance_date"] = "2025-12-31"
+        with self.assertRaises(SubmittedAidError):
+            project_questionnaire_policy(payload, member_ids=members)
+
+    def test_pinned_questionnaire_policy_survives_new_school_revision(self):
+        original = self.policy_record
+        scope = dict(school_id=self.scope["school_id"], year_id=self.scope["academic_year_id"],
+                     member_ids=self.aid_fixture.authorized_member_ids)
+        payload = deepcopy(self.payload)
+        payload["financial"].update(reporting_year=2025, balance_date="2025-12-31")
+        newer = self.next_policy(payload)
+        policy, balance = _questionnaire_policy_for_revision(
+            **scope, policy_id=original.pk, expected_digest=original.policy_sha256)
+        self.assertEqual(policy.reporting_year, 2026)
+        self.assertEqual(balance.isoformat(), "2026-06-30")
+        self.assertEqual(policy.revision_id, str(original.pk))
+        self.assertEqual(policy.revision_sha256, original.policy_sha256)
+        self.assertEqual(policy.balance_date, balance.isoformat())
+        current, current_balance = _questionnaire_policy_for_revision(
+            **scope, policy_id=newer.pk, expected_digest=newer.policy_sha256)
+        self.assertEqual(current.reporting_year, 2025)
+        self.assertEqual(current_balance.isoformat(), "2025-12-31")
+        self.assertEqual(current.revision_id, str(newer.pk))
+        self.assertNotEqual(current.revision_sha256, policy.revision_sha256)
+
+    def test_pinned_questionnaire_policy_rejects_wrong_scope_or_digest(self):
+        record = self.policy_record
+        args = dict(policy_id=record.pk, school_id=self.scope["school_id"],
+                    year_id=self.scope["academic_year_id"], expected_digest=record.policy_sha256,
+                    member_ids=self.aid_fixture.authorized_member_ids)
+        for field, value in (("school_id", self.fixture["school_b"].pk),
+                             ("year_id", uuid4()), ("policy_id", uuid4())):
+            with self.subTest(field=field), self.assertRaises(Http404):
+                _questionnaire_policy_for_revision(**(args | {field: value}))
+        with self.assertRaisesRegex(SubmittedAidError, "^submitted_aid_questionnaire_policy_binding_mismatch$"):
+            _questionnaire_policy_for_revision(**(args | {"expected_digest": "0" * 64}))
+
+    def test_revision_bound_questionnaire_validation_rejects_forged_provenance(self):
+        record = self.policy_record
+        policy, _ = _questionnaire_policy_for_revision(
+            policy_id=record.pk, school_id=self.draft.school_id,
+            year_id=self.draft.academic_year_id, expected_digest=record.policy_sha256,
+            member_ids=self.aid_fixture.authorized_member_ids)
+        self.assertEqual(json.loads(_encode({}, self.catalog, policy,
+                                           draft=self.draft, previous={})), {})
+        for changed, code in (
+            (replace(policy, revision_id=str(uuid4())), "questionnaire_policy_invalid"),
+            (replace(policy, revision_sha256="0" * 64), "questionnaire_policy_invalid"),
+            (replace(policy, revision_id=None), "questionnaire_policy_invalid"),
+            (replace(policy, max_cents=policy.max_cents + 1), "questionnaire_policy_binding_mismatch"),
+            (replace(policy, balance_date="2026-07-01"), "questionnaire_policy_binding_mismatch"),
+        ):
+            with self.subTest(code=code), self.assertRaisesRegex(QuestionnaireValidationError, "^" + code + "$"):
+                _encode({}, self.catalog, changed, draft=self.draft, previous={})
+        projected, _ = project_questionnaire_policy(self.payload, member_ids=policy.member_ids)
+        self.assertNotEqual(_policy_fingerprint(policy), _policy_fingerprint(projected))
+
+    def test_revision_bound_questionnaire_enforces_valuation_date(self):
+        record = self.policy_record
+        policy, _ = _questionnaire_policy_for_revision(
+            policy_id=record.pk, school_id=self.draft.school_id,
+            year_id=self.draft.academic_year_id, expected_digest=record.policy_sha256,
+            member_ids=self.aid_fixture.authorized_member_ids)
+        for section, category, member_field in (
+            ("assets", "CASH", "owner_member_id"),
+            ("liabilities", "MORTGAGE", "responsible_member_id"),
+        ):
+            row = {"category": category, "balance": 100,
+                   "as_of_date": policy.balance_date, member_field: policy.member_ids[0]}
+            self.assertEqual(json.loads(_encode({section: [row]}, self.catalog, policy,
+                                               draft=self.draft, previous={})), {section: [row]})
+            with self.subTest(section=section), self.assertRaisesRegex(
+                    QuestionnaireValidationError, "^questionnaire_balance_date_mismatch$"):
+                _encode({section: [row | {"as_of_date": "2026-07-01"}]}, self.catalog,
+                        policy, draft=self.draft, previous={})
+
+    def test_revision_bound_snapshot_recovers_policy_after_new_publication(self):
+        import secrets
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from jireh.schools.models import Household
+        from .models import SyntheticQuestionnaireDraft, SyntheticQuestionnaireEvent
+        from .services import get_or_create_annual_draft
+        from .synthetic_consent import record_collection_consent
+        from .synthetic_questionnaire_storage import _aad, save_fictional_questionnaire
+
+        household = Household.objects.create(school=self.fixture["school_a"], name="Fictional policy household")
+        HouseholdAccess.objects.create(household=household, user=self.fixture["parent"])
+        scope = self.scope | {"household_id": household.pk}
+        draft = get_or_create_annual_draft(**scope)
+        identifiers = (draft.school_id, draft.household_id, draft.academic_year_id)
+        self.enterContext(self.settings(JIREH_FINANCIAL_FIXTURE_SCOPES=(
+            *settings.JIREH_FINANCIAL_FIXTURE_SCOPES, identifiers)))
+        record_collection_consent(**scope, action_id=uuid4(), use_affirmed=True, use_version=USE_CONSENT_VERSION)
+        record = self.policy_record
+        policy, _ = _questionnaire_policy_for_revision(
+            policy_id=record.pk, school_id=draft.school_id, year_id=draft.academic_year_id,
+            expected_digest=record.policy_sha256, member_ids=self.policy.member_ids)
+        key = settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY
+        save = dict(scope, key=key, catalog=self.catalog, policy=policy)
+        self.assertEqual(save_fictional_questionnaire(**save, expected_revision=0, answers=self.answers), 1)
+        row = SyntheticQuestionnaireDraft.objects.get(application=draft)
+        ciphertext = bytes(row.ciphertext)
+        plain = json.loads(AESGCM(key).decrypt(ciphertext[:12], ciphertext[12:], _aad(draft, 1)))
+        self.assertEqual(plain["schema"], "fictional-questionnaire-policy-v2")
+        self.assertEqual(plain["policy_revision"], {"id": str(record.pk), "sha256": record.policy_sha256})
+        self.assertNotIn(str(record.pk).encode(), ciphertext)
+
+        from .synthetic_questionnaire_storage import _policy_for_snapshot
+
+        changed = deepcopy(self.payload)
+        changed["financial"].update(reporting_year=2025, balance_date="2025-12-31")
+        self.next_policy(changed)
+        self.assertEqual(_policy_for_snapshot(row, draft, key, self.policy), policy)
+        self.assertEqual(save_fictional_questionnaire(**save, expected_revision=1, answers={}), 2)
+        row.refresh_from_db()
+        self.assertEqual(_policy_for_snapshot(row, draft, key, self.policy), policy)
+        self.assertEqual(SyntheticQuestionnaireEvent.objects.filter(questionnaire=row).count(), 2)
+
+        original = bytes(row.ciphertext)
+        for revision in ({"id": str(uuid4()), "sha256": record.policy_sha256},
+                         {"id": str(record.pk), "sha256": "0" * 64},
+                         {"id": str(record.pk)},
+                         {"id": "{" + str(record.pk) + "}", "sha256": record.policy_sha256}):
+            with self.subTest(revision=revision):
+                invalid = plain | {"answers": {}, "policy_revision": revision}
+                nonce = secrets.token_bytes(12)
+                row.ciphertext = nonce + AESGCM(key).encrypt(
+                    nonce, json.dumps(invalid).encode(), _aad(draft, row.revision))
+                with self.assertRaises(QuestionnaireValidationError):
+                    _policy_for_snapshot(row, draft, key, self.policy)
+        row.refresh_from_db()
+        self.assertEqual(bytes(row.ciphertext), original)
+        self.assertEqual(SyntheticQuestionnaireEvent.objects.filter(questionnaire=row).count(), 2)
 
     def test_need_grade_and_sibling_allocations_are_checked_against_submitted_answers(self):
         initial = self.aid_fixture
