@@ -4,8 +4,8 @@ This is separate from the ordinary closed-runtime zero-privilege probe. The
 candidate needs SELECT, but cannot directly mutate protected history. A passing
 catalog check is not transaction acceptance, scanner readiness, persistence,
 backup evidence, or authorization to deploy. No migration or role changes occur.
-Invitation redemption and actor/session authorization remain application checks;
-this catalog envelope does not prove a complete actor-isolated database.
+Invitation proof consumption is private; actor/session authentication remains an
+application check. This envelope does not prove a complete actor-isolated database.
 """
 from dataclasses import dataclass, field
 import json
@@ -46,8 +46,7 @@ WITH RECURSIVE principals AS (""" + _PRINCIPALS + """), wanted AS (
     WHERE d.refclassid='pg_catalog.pg_class'::regclass AND d.classid='pg_catalog.pg_rewrite'::regclass
       AND v.relkind IN ('v','m')
 ), authority_tables AS (
-    SELECT name, (w.surface='customer' AND name='schools_householdaccess')
-        OR (w.surface='operator' AND name='schools_schoolsetupintent') AS allow_insert,
+    SELECT name, (w.surface='operator' AND name='schools_schoolsetupintent') AS allow_insert,
         CASE WHEN name='auth_user' THEN ARRAY['last_login']::text[]
              WHEN name='schools_school' THEN ARRAY['updated_at']::text[]
              WHEN w.surface='customer' AND name='schools_schoolstaffaccess' THEN ARRAY['id']::text[]
@@ -56,7 +55,8 @@ WITH RECURSIVE principals AS (""" + _PRINCIPALS + """), wanted AS (
              ELSE ARRAY[]::text[] END AS update_columns
     FROM (VALUES ('auth_user'),('auth_permission'),('django_content_type'),('auth_group'),
                  ('schools_schoolstaffaccess'),('schools_householdaccess'),
-                 ('schools_school'),('schools_schoolsetupintent')) AS names(name), wanted w
+                 ('schools_school'),('schools_schoolsetupintent'),('schools_householdinvitation'),
+                 ('schools_mailboxchallenge'),('schools_schoolinvitationevent')) AS names(name), wanted w
 )
 SELECT pg_catalog.jsonb_build_object(
     'current_user', CURRENT_USER, 'session_user', SESSION_USER,
@@ -107,7 +107,7 @@ SELECT pg_catalog.jsonb_build_object(
         WHERE n.nspname='public' AND c.relname IN ('auth_user_user_permissions','auth_user_groups','auth_group_permissions')
           AND (c.relowner=p.oid OR pg_catalog.has_table_privilege(p.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
                OR pg_catalog.has_any_column_privilege(p.oid,c.oid,'INSERT,UPDATE,REFERENCES'))),
-    'authority_tables_present', (SELECT count(*)=8 FROM authority_tables a
+    'authority_tables_present', (SELECT count(*)=11 FROM authority_tables a
         JOIN pg_catalog.pg_class c ON c.relname=a.name AND c.relkind='r'
         JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace AND n.nspname='public'),
     'authority_write_reachable', EXISTS (SELECT 1 FROM authority_tables a

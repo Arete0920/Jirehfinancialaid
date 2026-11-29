@@ -79,6 +79,32 @@ class TransitionClientTests(unittest.TestCase):
                 with self.assertRaises(client.RestrictedTransitionUnavailable):
                     client.submit(**self.inputs)
 
+    def test_household_redemption_binds_raw_proofs_without_interpolating_or_hashing_them(self):
+        arguments = dict(actor_id=7, school_id=uuid4(), household_id=uuid4(),
+            invitation_token="Ab_-0123" * 8, mailbox_token="Cz09_-xy" * 8)
+        self.assertEqual(client.redeem_household(**arguments), self.row_id)
+        sql, values = self.cursor.execute.call_args.args
+        sql = sql.as_string()
+        self.assertIn('"public"."jireh_restricted_redeem_household_v1"(', sql)
+        self.assertEqual(values, tuple(arguments.values()))
+        self.assertEqual(sql.count("%s"), 5)
+        self.assertNotIn(arguments["invitation_token"], sql)
+        self.assertNotIn(arguments["mailbox_token"], sql)
+        self.connection.commit.assert_not_called()
+        self.connection.rollback.assert_not_called()
+
+    def test_household_redemption_rejects_invalid_raw_proofs_before_sql(self):
+        arguments = dict(actor_id=7, school_id=uuid4(), household_id=uuid4(),
+            invitation_token="Ab_-0123" * 8, mailbox_token="Cz09_-xy" * 8)
+        for name in ("invitation_token", "mailbox_token"):
+            for token in (None, b"a" * 64, "a" * 63, "a" * 65, "é" + "a" * 63,
+                          "+" + "a" * 63, "a" * 63 + "\n"):
+                with self.subTest(name=name, token_type=type(token).__name__):
+                    self.cursor.execute.reset_mock()
+                    with self.assertRaises(client.RestrictedTransitionUnavailable):
+                        client.redeem_household(**(arguments | {name: token}))
+                    self.cursor.execute.assert_not_called()
+
     def test_authority_lock_has_fixed_scope_boolean_result_and_no_caller_permission_identifier(self):
         self.cursor.fetchone.return_value = (False,)
         self.assertIs(client.lock_authority(actor_id=7, school_id=self.row_id,

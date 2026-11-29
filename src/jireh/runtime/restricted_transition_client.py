@@ -25,6 +25,7 @@ _OPERATIONS = {operation.name.removeprefix("jireh_restricted_").removesuffix("_v
                for operation in (*CORE_OPERATIONS, *SUBMITTED_AID_OPERATIONS)}
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+_OPAQUE_PROOF = re.compile(r"[A-Za-z0-9_-]{64}\Z")
 
 
 def _require(condition):
@@ -58,7 +59,9 @@ def _execute(name, values):
                     32796 if (name, index) == ("amend_propose", 8) else 16412))
             _require(type(value) is bytes and 29 <= len(value) <= maximum)
         elif kind == "text":
-            if name == "amend_decide":
+            if name == "redeem_household":
+                _require(type(value) is str and _OPAQUE_PROOF.fullmatch(value) is not None)
+            elif name == "amend_decide":
                 _require(type(value) is str and value in ("APPROVED", "REJECTED"))
             elif name == "lock_authority":
                 _require(type(value) is str and value in ("NEED_DECISION", "AMENDMENT_REVIEW",
@@ -92,6 +95,10 @@ def _execute(name, values):
     if operation.result_type == "uuid":
         _require(result[0].int != 0)
     return result[0]
+
+
+def redeem_household(*, actor_id, school_id, household_id, invitation_token, mailbox_token):
+    return _execute("redeem_household", (actor_id, school_id, household_id, invitation_token, mailbox_token))
 
 
 def submit(*, snapshot_id, action_id, actor_id, application_id, consent_id, settlement_id,

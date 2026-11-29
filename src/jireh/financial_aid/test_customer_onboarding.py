@@ -5,11 +5,13 @@ from datetime import date
 from threading import Barrier
 from unittest import skipUnless
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.contrib.sessions.models import Session
 from django.core.exceptions import PermissionDenied
-from django.db import DatabaseError, close_old_connections, connection
+from django.db import DatabaseError, IntegrityError, close_old_connections, connection
+from django.http import Http404
 from django.test import Client, TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 
@@ -170,6 +172,101 @@ class CustomerOnboardingTests(TestCase):
         self.assertEqual(response.status_code, 429)
         self.assertGreater(int(response["Retry-After"]), 0)
         self.assertFalse(HouseholdAccess.objects.filter(user=self.parent).exists())
+
+    def test_restricted_adapter_passes_raw_proofs_and_reads_the_exact_new_grant(self):
+        _, _, payload = self.invite()
+
+        def operation(**arguments):
+            self.assertTrue(connection.in_atomic_block)
+            self.assertEqual(arguments, dict(actor_id=self.parent.pk, school_id=self.school.pk,
+                household_id=self.household.pk, **payload))
+            return HouseholdAccess.objects.create(user=self.parent, household=self.household).pk
+
+        with patch("jireh.runtime.customer_onboarding.restricted_profile_configured", return_value=True, create=True), \
+                patch("jireh.runtime.restricted_transition_client.redeem_household", side_effect=operation, create=True) as call, \
+                patch("jireh.runtime.customer_onboarding.redeem_household_invitation") as generic:
+            grant = _redeem_first_household(user=self.parent, school_id=self.school.pk,
+                household_id=self.household.pk, **payload)
+        call.assert_called_once()
+        generic.assert_not_called()
+        self.assertEqual((grant.household_id, grant.user_id, grant.is_active),
+                         (self.household.pk, self.parent.pk, True))
+
+    def test_restricted_adapter_refusal_and_database_failure_preserve_generic_http_results(self):
+        from psycopg.errors import CheckViolation, UniqueViolation
+
+        invitation, proof, payload = self.invite()
+        client = Client(enforce_csrf_checks=True)
+        self.assertEqual(self.login(client, self.parent).status_code, 200)
+        csrf = self.token(client)
+        for cause, expected in ((CheckViolation("private database detail"), 404),
+                                (UniqueViolation("private database detail"), 503),
+                                (None, 503)):
+            error = IntegrityError("private database detail") if cause else DatabaseError("private database detail")
+            error.__cause__ = cause
+            with self.subTest(expected=expected, cause=type(cause).__name__), \
+                    patch("jireh.runtime.customer_onboarding.restricted_profile_configured", return_value=True, create=True), \
+                    patch("jireh.runtime.restricted_transition_client.redeem_household", side_effect=error, create=True), \
+                    patch("jireh.runtime.customer_onboarding.redeem_household_invitation") as generic:
+                response = self.post(client, self.redeem_url(), payload, csrf)
+            self.assertEqual(response.status_code, expected)
+            self.assertEqual(response.json(), {"detail": "Not found." if expected == 404 else "Service unavailable."})
+            generic.assert_not_called()
+            self.assertNotIn("private database detail", response.content.decode())
+            self.assertFalse(HouseholdAccess.objects.exists())
+            invitation.refresh_from_db()
+            proof.refresh_from_db()
+            self.assertIsNone(invitation.redeemed_at)
+            self.assertIsNone(proof.consumed_at)
+
+    def test_restricted_adapter_invalid_characters_return_not_found_without_sql(self):
+        _, _, payload = self.invite()
+        client = Client(enforce_csrf_checks=True)
+        self.assertEqual(self.login(client, self.parent).status_code, 200)
+        with patch("jireh.runtime.customer_onboarding.restricted_profile_configured", return_value=True, create=True), \
+                patch("jireh.runtime.restricted_transition_client.redeem_household", create=True) as operation, \
+                patch("jireh.runtime.customer_onboarding.redeem_household_invitation") as generic:
+            response = self.post(client, self.redeem_url(), payload | {"mailbox_token": "é" + "a" * 63}, self.token(client))
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json(), {"detail": "Not found."})
+        operation.assert_not_called()
+        generic.assert_not_called()
+        self.assertFalse(HouseholdAccess.objects.exists())
+
+    def test_restricted_adapter_rejects_missing_or_misbound_returned_grant(self):
+        _, _, payload = self.invite()
+        for kind in ("missing", "household", "user", "inactive"):
+            def operation(**arguments):
+                if kind == "missing":
+                    return uuid4()
+                return HouseholdAccess.objects.create(
+                    household=self.other_household if kind == "household" else self.household,
+                    user=self.other if kind == "user" else self.parent, is_active=kind != "inactive").pk
+
+            with self.subTest(kind=kind), \
+                    patch("jireh.runtime.customer_onboarding.restricted_profile_configured", return_value=True, create=True), \
+                    patch("jireh.runtime.restricted_transition_client.redeem_household", side_effect=operation, create=True), \
+                    patch("jireh.runtime.customer_onboarding.redeem_household_invitation") as generic:
+                with self.assertRaises(Http404):
+                    _redeem_first_household(user=self.parent, school_id=self.school.pk,
+                        household_id=self.household.pk, **payload)
+            generic.assert_not_called()
+            self.assertFalse(HouseholdAccess.objects.exists())
+
+    def test_requested_invalid_restricted_profile_cannot_fall_back_to_generic_redemption(self):
+        from jireh.runtime.restricted_transition_client import RestrictedTransitionUnavailable
+
+        _, _, payload = self.invite()
+        with patch("jireh.runtime.customer_onboarding.restricted_profile_requested", return_value=True, create=True), \
+                patch("jireh.runtime.customer_onboarding.restricted_profile_configured", return_value=False), \
+                patch("jireh.runtime.restricted_transition_client.redeem_household") as operation, \
+                patch("jireh.runtime.customer_onboarding.redeem_household_invitation") as generic:
+            with self.assertRaises(RestrictedTransitionUnavailable):
+                _redeem_first_household(user=self.parent, school_id=self.school.pk,
+                    household_id=self.household.pk, **payload)
+        operation.assert_not_called()
+        generic.assert_not_called()
+        self.assertFalse(HouseholdAccess.objects.exists())
 
 
 @skipUnless(connection.vendor == "postgresql", "PostgreSQL row locking required")
