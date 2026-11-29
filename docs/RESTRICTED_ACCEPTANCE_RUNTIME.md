@@ -13,7 +13,7 @@ dependencies fail. Customer readiness checks the real scanner, object root
 and available scoped encrypted records. Authorized historical reads survive
 scanner outages; document writes fail closed. A passing probe does not
 establish antivirus signature currency, institutional identity enrollment,
-recovery objectives or release GO.
+achievement of approved recovery objectives or release GO.
 
 ## Separate processes and origins
 
@@ -276,7 +276,7 @@ and the worker guide. Gunicorn is included in the runtime dependency lock.
 | Separate retained PostgreSQL 16.16, TLS 1.3 verify-full, SCRAM, checksums/fsync and distinct roles | Observed locally; not Azure acceptance |
 | Actual role audits, protected-write/operator-read denial, install/reinstall and default-function privilege denial | Observed on the retained database |
 | Same-connection customer snapshot/state/audit rollback and HTTPS submission/retry/readback | Observed locally; final candidate source identity belongs in the release ledger |
-| Encrypted document and draft persistence across process restart | Observed with external keys and retained objects; complete recovery remains a separate rehearsal |
+| Encrypted document and draft persistence across process restart | Observed with external keys and retained objects; encrypted backup/isolated restore/restart passed for historical candidate 82e1301 in the [sprint ledger](https://github.com/Arete0920/Jirehfinancialaid/issues/45#issuecomment-7255667257); current-source retained readback remains separate |
 | Real ClamAV clean-PDF, EICAR and outage behavior | Observed; complete signature readiness blocked by unavailable official main.cvd |
 | Distinct customer/operator TLS and signed operator identity/preparation | Observed through canonical SNI/Host/Origin and explicit loopback mapping; public DNS/certificate issuance and institutional enrollment not established |
 | Hash-locked Gunicorn startup | Actual server startup and --check-config passed |
@@ -295,8 +295,16 @@ currency. No local probe may convert that external blocker into scanner GO.
 
 Recovery must preserve submitted/payment/decision history using an encrypted
 database/object backup, separate content and backup keys, matching source and
-a fresh restore target. Record measured durations; approved RPO/RTO, offsite
-custody and named responders remain separate requirements. The ordinary
+a fresh restore target. The
+[approved operational policy](https://github.com/Arete0920/Jirehfinancialaid/issues/48#issuecomment-7259034010)
+requires RPO at most 24 hours, RTO at most four hours, daily encrypted database
+backups with 30-day backup retention, and monthly/pre-significant-release
+recovery tests. Measure recoverable-point age and incident-to-restored service
+time using the [existing execution addendum](https://github.com/Arete0920/Jirehfinancialaid/issues/48#issuecomment-7259184446).
+Preserve earlier local measurements and historical policy-state receipts.
+Actual target recovery, offsite custody and named responders remain separate
+requirements; financial-document retention is not approved by the backup
+retention decision. The ordinary
 `verify_restricted_runtime.py` retains its closed zero-table-privilege meaning
 and cannot certify this writable profile.
 

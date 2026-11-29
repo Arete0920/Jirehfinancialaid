@@ -84,8 +84,12 @@ effective evidence, decision readback, actual role refusals and process restart.
 Recover encrypted database and object evidence into a fresh isolated target
 using the retained content keys and separate backup key. Exclude all session
 rows, reinstall the matching reviewed grants after restoration, and require
-fresh sign-in. Keep backup/restore measurements distinct from unapproved
-RPO/RTO objectives. The bundled closed-runtime probe retains its original
-meaning and cannot certify this writable profile.
+fresh sign-in. Compare target measurements against the
+[approved RPO of at most 24 hours and RTO of at most four hours](https://github.com/Arete0920/Jirehfinancialaid/issues/48#issuecomment-7259034010)
+using the [existing execution addendum](https://github.com/Arete0920/Jirehfinancialaid/issues/48#issuecomment-7259184446).
+Keep earlier local timings and policy-state receipts unchanged; those tiny
+fixture observations do not establish target recovery performance. The bundled
+closed-runtime probe retains its original meaning and cannot certify this
+writable profile.
 
 This is a source/dependency installation rehearsal, not a platform-specific release build. It does not prove a production WSGI/ASGI server, TLS termination, least-privilege DB access, migration parity, encrypted persistent storage, customer routes, monitoring, backup, restore or rollback. It does not establish secret scanning or a signed build attestation. No host, cloud resource, real school, payment integration or production database is created or changed. Continue to use the canonical production-readiness ledger; D1–D3 and the other environment gates remain NOT TESTED until their independent evidence is available. Run the final exact-SHA build only when coordinated and authorized.
