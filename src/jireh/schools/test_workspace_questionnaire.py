@@ -2,10 +2,10 @@
 import json
 import secrets
 from datetime import date
-from pathlib import Path
 from urllib.parse import urlencode
 from uuid import uuid5
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
@@ -13,7 +13,7 @@ from django.urls import reverse
 from jireh.financial_aid.models import SyntheticQuestionnaireDraft, SyntheticQuestionnaireEvent
 from jireh.financial_aid.services import get_or_create_annual_draft
 from jireh.financial_aid.synthetic_questionnaire_storage import (
-    FictionalQuestionnairePolicy, read_fictional_questionnaire, save_fictional_questionnaire,
+    _aad, read_fictional_questionnaire,
 )
 from .demo_seed import DEMO_SCHOOL_B_CODE, seed_synthetic_browser_demo
 from .grant_admin import revoke_household_access
@@ -96,19 +96,18 @@ class WorkspaceQuestionnaireContributorTests(TestCase):
 
     def test_existing_contributor_reads_back_and_can_be_corrected(self):
         legacy = str(uuid5(self.draft.pk, "fictional-contributor-v1"))
-        catalog = json.loads((Path(__file__).resolve().parents[3] / "docs/questionnaire_v1_field_catalog.json")
-                             .read_text(encoding="utf-8"))
-        save_fictional_questionnaire(
-            user=self.parent, **self.ids, key=_KEY, expected_revision=0, catalog=catalog,
-            policy=FictionalQuestionnairePolicy(
-                reporting_year=2026, min_cents=0, max_cents=100_000_000,
-                categories=(("EMPLOYMENT",), ("CASH",), ("MORTGAGE",), ("HOUSING",)),
-                member_ids=(legacy,),
-            ),
-            answers={"income": [{"category": "EMPLOYMENT", "amount": 12345,
-                                 "period_start": "2026-01-01", "period_end": "2026-12-31",
-                                 "contributor_id": legacy}]},
-        )
+        # Reproduce the pre-binding encrypted format, rather than using the
+        # current writer (which must bind new snapshots to their exact policy).
+        answers = {"income": [{"category": "EMPLOYMENT", "amount": 12345,
+                               "period_start": "2026-01-01", "period_end": "2026-12-31",
+                               "contributor_id": legacy}]}
+        nonce = secrets.token_bytes(12)
+        ciphertext = nonce + AESGCM(_KEY).encrypt(
+            nonce, json.dumps(answers).encode("utf-8"), _aad(self.draft, 1))
+        row = SyntheticQuestionnaireDraft.objects.create(
+            application=self.draft, revision=1, ciphertext=ciphertext)
+        SyntheticQuestionnaireEvent.objects.create(
+            questionnaire=row, actor_user=self.parent, revision=1)
         page = self.client.get(self.url, secure=True)
         self.assertContains(page, "Saved revision: 1")
         primary, secondary = self._choices(page)
