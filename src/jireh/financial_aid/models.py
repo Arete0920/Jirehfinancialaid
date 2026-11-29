@@ -70,6 +70,9 @@ class AidApplication(UUIDStampedModel):
 
 
 class ApplicationStudentQuerySet(models.QuerySet):
+    def active(self):
+        return self.filter(removed_at__isnull=True)
+
     def for_school(self, school_id):
         if not school_id:
             raise ValueError("school_id is required")
@@ -95,13 +98,31 @@ class AidApplicationStudent(UUIDStampedModel):
         HouseholdStudent, on_delete=models.PROTECT, related_name="aid_selections"
     )
 
+    generation = models.PositiveIntegerField(default=1)
+    removed_at = models.DateTimeField(null=True, blank=True)
+    removed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="jireh_child_selections_removed",
+    )
+
     objects = ApplicationStudentQuerySet.as_manager()
 
     class Meta:
         constraints = [
             models.UniqueConstraint(
                 fields=["application", "household_student"],
-                name="jireh_aid_application_student_unique",
+                condition=Q(removed_at__isnull=True),
+                name="jireh_aid_one_active_child",
+            ),
+            models.UniqueConstraint(
+                fields=["application", "household_student", "generation"],
+                name="jireh_aid_child_generation",
+            ),
+            models.CheckConstraint(condition=Q(generation__gte=1), name="jireh_child_generation_positive"),
+            models.CheckConstraint(
+                condition=Q(removed_at__isnull=True, removed_by__isnull=True)
+                          | Q(removed_at__isnull=False, removed_by__isnull=False),
+                name="jireh_child_removal_pair",
             ),
         ]
 
@@ -122,6 +143,24 @@ class AidApplicationStudent(UUIDStampedModel):
             )
         if application.status != AidApplication.STATUS_DRAFT:
             raise ValidationError("Only a draft application may select students.")
+        if self._state.adding and (self.removed_at is not None or self.removed_by_id is not None):
+            raise ValidationError("A new child selection must be active.")
+        if not self._state.adding:
+            old = type(self).objects.get(pk=self.pk)
+            if (old.application_id, old.household_student_id, old.generation, old.created_at) != (
+                self.application_id, self.household_student_id, self.generation, self.created_at,
+            ) or old.removed_at is not None or self.removed_at is None or self.removed_by_id is None:
+                raise ValidationError("Child selection history is immutable.")
+            from jireh.schools.models import HouseholdAccess
+
+            if (self.removed_at < old.created_at
+                    or not HouseholdAccess.objects.filter(household_id=application.household_id,
+                        user_id=self.removed_by_id, user__is_active=True, is_active=True).exists()
+                    or SyntheticAidSubmission.objects.filter(application_id=application.pk).exists()):
+                raise ValidationError("Child removal is unavailable.")
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Child selection history cannot be deleted.")
 
 
 class AuditQuerySet(models.QuerySet):
@@ -279,7 +318,7 @@ class SyntheticAidSubmission(UUIDStampedModel):
             app.status != AidApplication.STATUS_DRAFT
             or not app.school.is_active
             or not app.household.is_active
-            or not app.student_selections.exists()
+            or not app.student_selections.active().exists()
             or not self.actor_user.is_active
             or not HouseholdAccess.objects.filter(
                 household_id=app.household_id,

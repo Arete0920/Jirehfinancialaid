@@ -125,6 +125,14 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
         for grade in ("Elementary", "Middle"):
             page.get_by_role("button", name=f"Include {grade}").click()
             expect(page.get_by_text(f"{1 if grade == 'Elementary' else 2} selected", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Remove Elementary", exact=True).click()
+        expect(page.locator("#selected-count")).to_have_text("1 selected")
+        page.get_by_role("button", name="Include Elementary again", exact=True).click()
+        expect(page.locator("#selected-count")).to_have_text("2 selected")
+        for width in (320, 390, 768, 1280):
+            page.set_viewport_size({"width": width, "height": 900})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
+                            f"Family roster overflow at {width}px")
         page.get_by_role("checkbox", name="Affirm this collection clause for the fictional rehearsal.").check()
         consent_url = fixtures.ORIGIN + reverse("jireh_workspace_consent", args=self.scope)
         with page.expect_response(lambda response: response.url == consent_url and response.request.method == "POST") as recorded:
@@ -201,6 +209,13 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
                 ).revision), 1)
                 self.assertEqual(_database_readback(SyntheticApplicationReview.objects.count), 1)
                 self._director_login(context, page, expect, case_url)
+                queue_url = fixtures.ORIGIN + reverse("jireh_workspace_director", args=(self.school.pk, self.year.pk))
+                self.assertEqual(page.goto(queue_url).status, 200)
+                expect(page.get_by_role("heading", name="Director workload")).to_be_visible()
+                for width in (320, 390, 768, 1280):
+                    page.set_viewport_size({"width": width, "height": 900})
+                    self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
+                                    f"Director workload overflow at {width}px")
                 self.assertEqual(page.goto(case_page).status, 200)
                 expect(page.locator("#case-child-count")).to_have_text("2")
                 panel = page.get_by_role("region", name="Fictional assessment evidence")

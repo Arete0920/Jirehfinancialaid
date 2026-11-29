@@ -77,9 +77,14 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </section>
 <section class="panel" aria-labelledby="children-included"><h2 id="children-included">Children included</h2>
 <p id="selected-count">{{ selected_count }} selected</p>
+<p class="muted">Include only the children applying for aid. Changing this roster requires a fresh application review.</p>
 {% for child in children %}
 <div class="row"><div><strong>{{ child.first_name }} {{ child.last_name }}</strong></div>
-{% if child.selected %}<span class="tag">Included</span>
+{% if child.selected %}<div><span class="tag">Included</span>
+{% if child.selection_id %}<form data-command="mutation" method="post" action="{% url 'jireh_workspace_remove' household.school_id household.pk year.pk child.selection_id %}">{% csrf_token %}<button class="secondary" type="submit">Remove {{ child.first_name }}</button></form>{% endif %}</div>
+{% elif roster_locked %}<span class="muted">Roster locked by recorded receipt</span>
+{% elif child.removed_selection_id %}
+<form data-command="mutation" method="post" action="{% url 'jireh_workspace_reselect' household.school_id household.pk year.pk child.id child.removed_selection_id %}">{% csrf_token %}<button type="submit">Include {{ child.first_name }} again</button></form>
 {% elif draft %}
 <form data-command="mutation" method="post" action="{% url 'jireh_workspace_select' household.school_id household.pk year.pk child.id %}">{% csrf_token %}<button type="submit">Include {{ child.first_name }}</button></form>
 {% else %}<span class="muted">Create a draft first</span>{% endif %}

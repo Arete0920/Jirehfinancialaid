@@ -266,7 +266,7 @@ def calculate_saved_fictional_need(*, user, context, catalog, key, fixture_scope
         user__is_active=True, is_active=True,
     ).exists():
         raise SavedFictionalNeedError("saved_need_source_grant_unavailable")
-    selected = list(AidApplicationStudent.objects.for_school(school.pk).filter(
+    selected = list(AidApplicationStudent.objects.for_school(school.pk).active().filter(
         application=draft,
         household_student__household_id=draft.household_id,
         household_student__student__school_id=school.pk,

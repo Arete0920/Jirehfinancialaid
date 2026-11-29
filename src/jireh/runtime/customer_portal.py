@@ -15,7 +15,7 @@ from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_POST, require_safe
 
 from jireh.financial_aid.family_views import family_annual_draft
-from jireh.financial_aid.student_views import selected_students
+from jireh.financial_aid.services import child_selection_commands
 from jireh.financial_aid.views import staff_application_detail, staff_application_index, staff_draft_workload
 from jireh.schools.access import require_aid_director_access, require_household_access
 from jireh.schools.fictional_need_decisions import read_signed_family_decision
@@ -168,16 +168,14 @@ def portal_family(request, school_id, household_id, academic_year_id):
     students = household_students(request, school_id, household_id)
     if students.status_code != 200:
         return students
-    ids = set()
+    commands, roster_locked = {}, False
     if draft is not None:
-        selection = selected_students(request, **scope)
-        if selection.status_code != 200:
-            return selection
-        selected = json.loads(selection.content)
-        if selected["application_id"] != draft["id"]:
+        roster_draft, commands, roster_locked = child_selection_commands(user=request.user, **scope)
+        if str(roster_draft.pk) != draft["id"]:
             raise Http404()
-        ids = set(selected["student_ids"])
-    children = [{**student, "selected": student["id"] in ids} for student in json.loads(students.content)["students"]]
+    children = [{**student, "selected": False, **commands.get(student["id"], {})}
+                for student in json.loads(students.content)["students"]]
+    selected_count = sum(child["selected"] for child in children)
     financial = financial_scope_allowed(school_id, household_id, academic_year_id)
     family_decision = read_signed_family_decision(
         user=request.user, school_id=school_id, household_id=household_id, year_id=academic_year_id,
@@ -190,7 +188,7 @@ def portal_family(request, school_id, household_id, academic_year_id):
 
         consent = consent_context(user=request.user, **scope)
     response = _page(request, "family", household=household, year=year, draft=draft, family_decision=family_decision,
-                     children=children, selected_count=len(ids), questionnaire_enabled=financial,
+                     children=children, selected_count=selected_count, roster_locked=roster_locked, questionnaire_enabled=financial,
                      documents_enabled=financial, review_enabled=financial, consent=consent)
     if consent is not None:
         # Native HTTPS consent forms need a same-origin Origin or Referer for CSRF.

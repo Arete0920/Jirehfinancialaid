@@ -52,7 +52,7 @@ def read_fictional_assessment_metadata(*, user, school_id, academic_year_id, app
     documents = FinancialDocument.objects.for_school(school.pk).filter(
         application_id=OuterRef("pk"), household_id=OuterRef("household_id"),
     )
-    students = AidApplicationStudent.objects.for_school(school.pk).filter(
+    students = AidApplicationStudent.objects.for_school(school.pk).active().filter(
         application_id=OuterRef("pk"),
         household_student__household_id=OuterRef("household_id"),
     )
