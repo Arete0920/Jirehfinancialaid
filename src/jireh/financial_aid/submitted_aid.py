@@ -29,7 +29,7 @@ from .models import (
 from .submitted_aid_policy import (
     BUCKETS, PERMISSIONS, SubmittedAidError, SubmittedAidFixture, canonical, digest_value, evaluate_fixture,
     exact, fail, fixture_digest, fixture_from_json, fixture_json, household_cost_supported, integer, instant, policy_digest,
-    uuid_string, uuid_value, validate_policy, version,
+    project_questionnaire_policy, uuid_string, uuid_value, validate_policy, version,
 )
 from .submission_contract import SubmissionContractError
 from .synthetic_amendments import _effective as _read_effective
@@ -171,6 +171,21 @@ def _policy(row_id, school_id, year_id):
     if not compare_digest(policy_digest(row.policy_payload), row.policy_sha256):
         fail("integrity_failed")
     return row
+
+
+def _questionnaire_policy_for_revision(*, policy_id, school_id, year_id, expected_digest, member_ids):
+    """Resolve an explicitly pinned fictional policy, never the latest revision.
+
+    Internal only: caller must already authorize the application and members.
+    This does not grant access or persist a collection-policy binding.
+    """
+    uuid_value(school_id)
+    uuid_value(year_id)
+    digest_value(expected_digest)
+    row = _policy(policy_id, school_id, year_id)
+    if not compare_digest(row.policy_sha256, expected_digest):
+        fail("questionnaire_policy_binding_mismatch")
+    return project_questionnaire_policy(row.policy_payload, member_ids=member_ids)
 
 
 def _latest(school_id, year_id, *, exclude_id=None):

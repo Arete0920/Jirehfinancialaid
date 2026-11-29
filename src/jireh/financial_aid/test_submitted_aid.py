@@ -32,7 +32,7 @@ from .regional_need import FictionalLivingAllowance, FictionalLivingAllowanceTab
 from .submitted_aid import (
     record_synthetic_aid_policy, record_submitted_assessment, record_student_bucket_decision,
     read_submitted_assessment, read_family_aid_decisions, read_director_aid_decisions, read_school_aid_totals,
-    read_submitted_aid_fixture_choices,
+    read_submitted_aid_fixture_choices, _questionnaire_policy_for_revision,
 )
 from .submitted_aid_policy import (
     SubmittedAidBucketEvidence, SubmittedAidError, SubmittedAidFixture, SubmittedAidStudent, fixture_digest,
@@ -334,6 +334,34 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         payload["financial"]["balance_date"] = "2025-12-31"
         with self.assertRaises(SubmittedAidError):
             project_questionnaire_policy(payload, member_ids=members)
+
+    def test_pinned_questionnaire_policy_survives_new_school_revision(self):
+        original = self.policy_record
+        scope = dict(school_id=self.scope["school_id"], year_id=self.scope["academic_year_id"],
+                     member_ids=self.aid_fixture.authorized_member_ids)
+        payload = deepcopy(self.payload)
+        payload["financial"].update(reporting_year=2025, balance_date="2025-12-31")
+        newer = self.next_policy(payload)
+        policy, balance = _questionnaire_policy_for_revision(
+            **scope, policy_id=original.pk, expected_digest=original.policy_sha256)
+        self.assertEqual(policy.reporting_year, 2026)
+        self.assertEqual(balance.isoformat(), "2026-06-30")
+        current, current_balance = _questionnaire_policy_for_revision(
+            **scope, policy_id=newer.pk, expected_digest=newer.policy_sha256)
+        self.assertEqual(current.reporting_year, 2025)
+        self.assertEqual(current_balance.isoformat(), "2025-12-31")
+
+    def test_pinned_questionnaire_policy_rejects_wrong_scope_or_digest(self):
+        record = self.policy_record
+        args = dict(policy_id=record.pk, school_id=self.scope["school_id"],
+                    year_id=self.scope["academic_year_id"], expected_digest=record.policy_sha256,
+                    member_ids=self.aid_fixture.authorized_member_ids)
+        for field, value in (("school_id", self.fixture["school_b"].pk),
+                             ("year_id", uuid4()), ("policy_id", uuid4())):
+            with self.subTest(field=field), self.assertRaises(Http404):
+                _questionnaire_policy_for_revision(**(args | {field: value}))
+        with self.assertRaisesRegex(SubmittedAidError, "^submitted_aid_questionnaire_policy_binding_mismatch$"):
+            _questionnaire_policy_for_revision(**(args | {"expected_digest": "0" * 64}))
 
     def test_need_grade_and_sibling_allocations_are_checked_against_submitted_answers(self):
         initial = self.aid_fixture
