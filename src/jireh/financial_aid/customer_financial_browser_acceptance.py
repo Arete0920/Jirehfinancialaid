@@ -1,9 +1,14 @@
 """Opt-in browser acceptance of the existing fixture-only financial profile."""
 import base64
-from datetime import timedelta
+from dataclasses import asdict
+from datetime import date, timedelta
+from hashlib import sha256
+import json
+from pathlib import Path
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+from django.conf import settings
 from django.contrib.auth.models import Permission
 
 from cryptography.hazmat.primitives import serialization
@@ -24,8 +29,16 @@ from .models import (
     SyntheticAmendmentDecision, SyntheticPaymentEvent,
     SyntheticApplicationReview, SyntheticFinalSubmission, SyntheticFinalSubmissionAudit,
     SyntheticIntakeWindow, SyntheticPendingPayment, SyntheticQuestionnaireDraft,
+    SyntheticSubmittedAssessment, SyntheticStudentAidDecision, SyntheticStudentAidDecisionAudit,
 )
 from .school_plan_revisions import record_fictional_school_plan
+from .buckets import AidBucket
+from .fictional_planning_need import fictional_planning_context
+from .saved_fictional_need import SavedFictionalNeedContext, calculate_saved_fictional_need
+from .submitted_aid import record_synthetic_aid_policy
+from .submitted_aid_policy import SubmittedAidBucketEvidence, SubmittedAidFixture, SubmittedAidStudent, canonical, fixture_json
+from .synthetic_amendments import read_effective_director_submission
+from jireh.schools.workspace_questionnaire import fictional_questionnaire_policy
 from .synthetic_document_views import _ALLOWED_FIXTURES
 from .synthetic_settlement import record_fictional_payment_event
 
@@ -282,6 +295,8 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
                     self._submit_and_read_history(context, page, expect, family_url, case_url, case_page, queue_url)
                     with self.settings(JIREH_SYNTHETIC_AMENDMENT_ACCEPTANCE=True):
                         self._correct_and_read_versions(context, page, expect, family_url, case_url, case_page)
+                        with self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE=True):
+                            self._assess_decide_and_read(context, page, expect, family_url, case_url, case_page, queue_url)
                 self.assertFalse(errors, errors)
                 print("PASS: authenticated family financial browser, saved PDF and review, signed director case readback", flush=True)
             finally:
@@ -418,3 +433,158 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
                       SyntheticAmendmentDecision, FictionalNeedDecision):
             self.assertEqual(_database_readback(model.objects.count), 1)
         print("PASS: separately authorized correction, approved effective version reload, preserved original and payment history", flush=True)
+
+
+    def _prepare_submitted_aid_fixture(self):
+        """Trusted fixture setup for the same approved v2; no browser financial inputs."""
+        for codename, model in (
+            ("configure_synthetic_aid_policy", "syntheticaidpolicyrevision"),
+            ("assess_synthetic_submitted_aid", "syntheticsubmittedassessment"),
+            ("decide_synthetic_student_aid", "syntheticstudentaiddecision"),
+        ):
+            self.actor.user_permissions.add(Permission.objects.get(
+                content_type__app_label="financial_aid", content_type__model=model, codename=codename))
+        source = read_effective_director_submission(user=self.actor, school_id=self.school.pk,
+            academic_year_id=self.year.pk, application_id=self.draft.pk)
+        self.assertEqual(source["version"], 2)
+        self.assertFalse(source["withdrawn"])
+        original, plan = source["original_submission"], source["plan"]
+        configured = settings.JIREH_SAVED_NEED_FIXTURE
+        self.assertEqual((configured.school_id, configured.household_id, configured.academic_year_id), self.scope)
+        grades = dict(configured.grades)
+        self.assertEqual(set(grades), {UUID(child["student_id"]) for child in source["children"]})
+        self.assertEqual(set(grades.values()), {"elementary", "middle"})
+        questionnaire_policy, _ = fictional_questionnaire_policy(original.application)
+        planning = fictional_planning_context()
+        calculated = calculate_saved_fictional_need(user=self.actor,
+            catalog=json.loads((Path(__file__).resolve().parents[3] / "docs/questionnaire_v1_field_catalog.json").read_text()),
+            key=settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY, fixture_scope=self.scope,
+            context=SavedFictionalNeedContext(school_id=self.school.pk, academic_year_id=self.year.pk,
+                application_id=self.draft.pk, questionnaire_revision=original.questionnaire_revision,
+                plan_revision=plan.revision, grade_assignments=configured.grades,
+                questionnaire_policy=questionnaire_policy, balance_date=date(2026, 6, 30),
+                scenario_committed_aid_cents=0, scenario_proposed_aid_cents=0, **planning))
+        # Concrete fixture allocations for this accepted $39,000 v2 scenario.
+        # They are checked against calculated need/cost; no general split rule is introduced.
+        allocations = {"elementary": (117500, 1057500), "middle": (0, 388400)}
+        self.assertEqual(sum(row[0] for row in allocations.values()), calculated.cost.discount_cents)
+        self.assertEqual(sum(row[1] for row in allocations.values()), calculated.regional_need.unmet_tuition_cents)
+        rates = {band.code: band.tuition_cents for band in plan.as_plan().grade_bands}
+        for grade, (discount, need) in allocations.items():
+            self.assertLessEqual(need, rates[grade] - discount)
+        # The explicit arithmetic/caps/nonneed amounts mirror SubmittedAidFixtureMixin.
+        # All values are disposable test declarations, never default school policy.
+        payload = {
+            "schema": "synthetic-submitted-aid-policy-v1", "currency": "USD",
+            "calculation_version": "synthetic-arithmetic-v1",
+            "financial": {"reporting_year": 2026, "balance_date": "2026-06-30", "min_cents": 0,
+                "max_cents": 100000000, "categories": {"income": ["EMPLOYMENT"], "assets": ["CASH"],
+                    "liabilities": ["MORTGAGE"], "expenses": ["HOUSING"]}},
+            "need": asdict(planning["regional_policy"]) | {"crosswalk_sha256": planning["crosswalk_sha256"]},
+            "bucket_rules": {bucket.value: {"criterion_version": f"browser-{bucket.value}-v1",
+                "basis_source": "DERIVED_REGIONAL_NEED_ALLOCATION" if bucket == AidBucket.NEED else "VERIFIED_FIXTURE_AMOUNT",
+                "numerator": 1, "denominator": 1, "rounding": "HALF_UP", "maximum_basis_cents": 2000000,
+                "maximum_recommendation_cents": 100000, "maximum_award_cents": 100000,
+                "maximum_evidence_age_seconds": 3600} for bucket in AidBucket},
+            "limits": {"student_review_ceiling_cents": 500000, "household_review_ceiling_cents": 500000,
+                "student_award_cap_cents": 1000000, "household_award_cap_cents": 1000000},
+            "stacking": {"cost_basis": "NET_TUITION", "mode": "SUM_WITHIN_COST", "allow_above_recommendation": True},
+            "unresolved_evidence": "WITHHOLD_ALL", "budget_source": "PINNED_PLAN_ANNUAL_AID_BUDGET",
+            "context_max_age_seconds": 3600, "assessment_max_age_seconds": 1800,
+            "adjustments": {"allow_zero_release_from_historical_assessment": True},
+            "permissions": {"configure": "configure_synthetic_aid_policy", "assess": "assess_synthetic_submitted_aid",
+                "decide": "decide_synthetic_student_aid"},
+        }
+        policy = record_synthetic_aid_policy(user=self.actor, school_id=self.school.pk, academic_year_id=self.year.pk,
+            plan_id=plan.pk, action_id=uuid4(), expected_revision=0, version="browser-submitted-aid-v1", policy_payload=payload)
+        now = timezone.now() - timedelta(seconds=1)
+        bases = {"need": None, "mission": 10000, "marketing": 0, "merit": 15000, "hardship": 20000}
+        students = []
+        selected = None
+        for child in source["children"]:
+            grade = grades[UUID(child["student_id"])]
+            selection_id = UUID(child["selection_id"])
+            discount, need = allocations[grade]
+            buckets = tuple(SubmittedAidBucketEvidence(bucket=bucket.value,
+                criterion_version=f"browser-{bucket.value}-v1", state="ready", source_id=uuid4(), source_revision=1,
+                source_sha256=sha256(f"browser:{selection_id}:{bucket.value}:v2".encode()).hexdigest(),
+                bound_submission_version=2, observed_at=now, verified_at=now, verified_by_user_id=self.actor.pk,
+                document_ids=(), basis_cents=bases[bucket.value]) for bucket in AidBucket)
+            students.append(SubmittedAidStudent(selection_id, grade, discount, need, buckets))
+            if grade == "elementary":
+                selected = selection_id
+        fixture = SubmittedAidFixture(fixture_id=uuid4(), fixture_revision=1, school_id=self.school.pk,
+            academic_year_id=self.year.pk, household_id=self.household.pk, application_id=self.draft.pk,
+            submission_id=original.pk, source_version=2, policy_id=policy.pk, plan_id=plan.pk,
+            context_source_id=uuid4(), context_source_revision=1, context_observed_at=now, context_verified_at=now,
+            context_verified_by_user_id=self.actor.pk, authorized_member_ids=questionnaire_policy.member_ids,
+            adults=planning["adults"], children=planning["children"], geography=planning["geography"],
+            crosswalk=planning["crosswalk"], allowance_table=planning["allowance_table"], students=tuple(students))
+        fingerprint = (str(original.pk), original.questionnaire_revision, str(plan.pk),
+            sha256(bytes(original.questionnaire_ciphertext)).hexdigest(),
+            sha256(json.dumps(source["answers"], sort_keys=True).encode()).hexdigest())
+        return fixture, selected, fingerprint
+
+    def _assess_decide_and_read(self, context, page, expect, family_url, case_url, case_page, queue_url):
+        """Extend the same submitted correction journey with a separate recorded decision."""
+        fixture, selection_id, fingerprint = _database_readback(self._prepare_submitted_aid_fixture)
+        with self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES={fixture.fixture_id: fixture}):
+            page.goto(fixtures.ORIGIN + "/customer/")
+            page.get_by_role("button", name="Sign out").click()
+            self._director_login(context, page, expect, case_url)
+            self.assertEqual(page.goto(case_page).status, 200)
+            panel = page.get_by_role("region", name="Submitted aid assessment and school decisions")
+            panel.get_by_label("Saved school policy:", exact=True).select_option(str(fixture.policy_id))
+            fixture_choice = f"{fixture.fixture_id}:{fixture.fixture_revision}:{sha256(canonical(fixture_json(fixture))).hexdigest()}"
+            panel.get_by_label("Registered fictional evidence:", exact=True).select_option(fixture_choice)
+            panel.get_by_role("checkbox", name="Record an assessment using this saved policy and registered evidence.", exact=True).check()
+            panel.get_by_role("button", name="Record submitted assessment", exact=True).click()
+            expect(page.get_by_role("heading", name="Saved submitted aid assessment", exact=True)).to_be_visible()
+            zero = page.locator("table").first.locator("tbody tr").filter(has_text="Marketing/enrollment")
+            expect(zero.get_by_role("cell", name="$0.00", exact=True)).to_be_visible()
+            page.get_by_role("link", name="Return to application case", exact=True).click()
+            need = page.locator(f'table[data-aid-student="{selection_id}"] tr[data-aid-bucket="need"]')
+            need.get_by_role("link", name="Record decision", exact=True).click()
+            page.get_by_label("Fictional school decision amount (USD):", exact=True).fill("100.00")
+            page.get_by_label("Reason for this decision or adjustment (fictional only):", exact=True).fill(
+                "FICTIONAL browser decision against the explicitly reviewed submitted v2 assessment.")
+            page.get_by_role("checkbox", name="I reviewed this assessment and explicitly authorize the amount entered.", exact=True).check()
+            page.get_by_role("button", name="Record fictional school decision", exact=True).click()
+            expect(page.locator("#submitted-aid-approved-total")).to_have_text("$100.00")
+            page.reload()
+            expect(page.locator("#submitted-aid-approved-total")).to_have_text("$100.00")
+            response = page.goto(case_url)
+            self.assertEqual(response.status, 200)
+            aid = response.json()["financial_evidence"]["submitted_aid"]
+            self.assertEqual((aid["source_version"], aid["assessment"]["source_version"]), (2, 2))
+            self.assertEqual(aid["approved_total_cents"], 10000)
+            self.assertEqual(aid["recommended_total_cents"], 290000)
+            self.assertEqual(page.goto(queue_url).status, 200)
+            expect(page.locator("#submitted-aid-school-total")).to_have_text("$100.00")
+            page.goto(fixtures.ORIGIN + "/customer/")
+            page.get_by_role("button", name="Sign out").click()
+            self._family_login(page, expect)
+            self.assertEqual(page.goto(family_url).status, 200)
+            expect(page.locator("#submitted-aid-approved-total")).to_have_text("$100.00")
+            page.get_by_role("link", name="Read current effective version", exact=True).click()
+            expect(page.get_by_role("heading", name="Effective submitted version 2", exact=True)).to_be_visible()
+            expect(page.get_by_text("$39,000.00", exact=False)).to_be_visible()
+            page.get_by_role("link", name="Read original version 1", exact=True).click()
+            expect(page.get_by_role("heading", name="Original submitted version 1", exact=True)).to_be_visible()
+            expect(page.get_by_text("$40,000.00", exact=False)).to_be_visible()
+
+            def retained_source():
+                source = read_effective_director_submission(user=self.actor, school_id=self.school.pk,
+                    academic_year_id=self.year.pk, application_id=self.draft.pk)
+                original = source["original_submission"]
+                self.assertEqual(source["version"], 2)
+                return (str(original.pk), original.questionnaire_revision, str(source["plan"].pk),
+                    sha256(bytes(original.questionnaire_ciphertext)).hexdigest(),
+                    sha256(json.dumps(source["answers"], sort_keys=True).encode()).hexdigest())
+
+            self.assertEqual(_database_readback(retained_source), fingerprint)
+            for model in (SyntheticFinalSubmission, SyntheticFinalSubmissionAudit, SyntheticPaymentEvent,
+                          SyntheticAmendmentDecision, FictionalNeedDecision, SyntheticSubmittedAssessment,
+                          SyntheticStudentAidDecision, SyntheticStudentAidDecisionAudit):
+                self.assertEqual(_database_readback(model.objects.count), 1)
+        print("PASS: explicit submitted-v2 assessment, independent student/bucket decision, matching family/case/school totals", flush=True)

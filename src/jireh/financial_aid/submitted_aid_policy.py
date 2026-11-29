@@ -1,0 +1,450 @@
+"""Explicit fictional policy and server-owned submitted evidence contracts."""
+from copy import deepcopy
+from dataclasses import asdict, dataclass, fields
+from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
+import json
+from re import fullmatch
+from types import SimpleNamespace
+from uuid import UUID
+
+from .annual_school_plan import AnnualSchoolPlanError, family_education_cost
+from .assessment_contract import BucketCalculationRule, CandidateAssessmentError, CandidateAssessmentPolicy, _VERSION, calculate_candidate_assessment
+from .buckets import AidBucket
+from .hud_area_lookup import (
+    FictionalHudAddressGeography, FictionalHudAreaCrosswalk, FictionalHudAreaRow, resolve_fictional_hud_area,
+)
+from .regional_need import (
+    FictionalLivingAllowance, FictionalLivingAllowanceTable, FictionalRegionalNeedInput,
+    FictionalRegionalNeedPolicy, calculate_fictional_regional_need,
+)
+from .synthetic_questionnaire_storage import FictionalQuestionnairePolicy
+from .questionnaire_validation import QuestionnaireValidationError
+
+
+BUCKETS = tuple(bucket.value for bucket in AidBucket)
+PERMISSIONS = {"configure": "configure_synthetic_aid_policy", "assess": "assess_synthetic_submitted_aid",
+               "decide": "decide_synthetic_student_aid"}
+MAX_CENTS = 9223372036854775807
+_SECTIONS = ("income", "assets", "liabilities", "expenses")
+_ROUNDING = ("FLOOR", "HALF_UP", "CEILING")
+
+
+class SubmittedAidError(ValueError):
+    """Stable codes only; financial values and reasons never enter diagnostics."""
+
+
+def fail(code):
+    raise SubmittedAidError("submitted_aid_" + code)
+
+
+def exact(value, names):
+    if type(value) is not dict or set(value) != set(names):
+        fail("shape_invalid")
+
+
+def integer(value, minimum=0, maximum=MAX_CENTS):
+    if type(value) is not int or not minimum <= value <= maximum:
+        fail("integer_invalid")
+    return value
+
+
+def uuid_value(value):
+    if type(value) is not UUID or not value.int:
+        fail("identifier_invalid")
+    return value
+
+
+def uuid_string(value):
+    if type(value) is not str:
+        fail("identifier_invalid")
+    try:
+        result = UUID(value)
+    except ValueError:
+        fail("identifier_invalid")
+    if str(result) != value or not result.int:
+        fail("identifier_invalid")
+    return result
+
+
+def version(value):
+    if type(value) is not str or _VERSION.fullmatch(value) is None:
+        fail("version_invalid")
+
+
+def digest_value(value):
+    if type(value) is not str or fullmatch(r"[0-9a-f]{64}", value) is None:
+        fail("digest_invalid")
+
+
+def instant(value):
+    if type(value) is not datetime or value.tzinfo is None or value.utcoffset() != timedelta(0):
+        fail("time_invalid")
+    return value
+
+
+def canonical(value):
+    try:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError):
+        fail("shape_invalid")
+
+
+def policy_digest(payload):
+    validate_policy(payload)
+    return sha256(canonical(payload)).hexdigest()
+
+
+def validate_policy(payload):
+    exact(payload, ("schema", "currency", "calculation_version", "financial", "need", "bucket_rules", "limits",
+                    "stacking", "unresolved_evidence", "budget_source", "context_max_age_seconds",
+                    "assessment_max_age_seconds", "adjustments", "permissions"))
+    if (payload["schema"] != "synthetic-submitted-aid-policy-v1" or payload["currency"] != "USD"
+            or payload["calculation_version"] != "synthetic-arithmetic-v1"
+            or payload["unresolved_evidence"] != "WITHHOLD_ALL"
+            or payload["budget_source"] != "PINNED_PLAN_ANNUAL_AID_BUDGET"
+            or payload["permissions"] != PERMISSIONS):
+        fail("policy_invalid")
+    financial = payload["financial"]
+    exact(financial, ("reporting_year", "balance_date", "min_cents", "max_cents", "categories"))
+    integer(financial["reporting_year"], 1, 9999)
+    integer(financial["min_cents"])
+    integer(financial["max_cents"], financial["min_cents"])
+    try:
+        balance_date = date.fromisoformat(financial["balance_date"])
+    except (TypeError, ValueError):
+        fail("policy_invalid")
+    if balance_date.isoformat() != financial["balance_date"] or balance_date.year != financial["reporting_year"]:
+        fail("policy_invalid")
+    exact(financial["categories"], _SECTIONS)
+    for values in financial["categories"].values():
+        if (type(values) is not list or not values or any(type(value) is not str or not value.strip() for value in values)
+                or len(set(values)) != len(values)):
+            fail("policy_invalid")
+    need = payload["need"]
+    exact(need, ("dataset_version", "dataset_year", "dataset_sha256", "crosswalk_sha256",
+                 "income_contribution_bps", "asset_contribution_bps", "rounding"))
+    version(need["dataset_version"])
+    integer(need["dataset_year"], 1, 9999)
+    digest_value(need["dataset_sha256"])
+    digest_value(need["crosswalk_sha256"])
+    integer(need["income_contribution_bps"], 0, 10000)
+    integer(need["asset_contribution_bps"], 0, 10000)
+    if need["rounding"] not in _ROUNDING:
+        fail("policy_invalid")
+    exact(payload["bucket_rules"], BUCKETS)
+    for bucket, rule in payload["bucket_rules"].items():
+        exact(rule, ("criterion_version", "basis_source", "numerator", "denominator", "rounding", "maximum_basis_cents",
+                    "maximum_recommendation_cents", "maximum_award_cents", "maximum_evidence_age_seconds"))
+        version(rule["criterion_version"])
+        if rule["basis_source"] != ("DERIVED_REGIONAL_NEED_ALLOCATION" if bucket == "need" else "VERIFIED_FIXTURE_AMOUNT"):
+            fail("policy_invalid")
+        integer(rule["denominator"], 1, 1000000)
+        integer(rule["numerator"], 0, rule["denominator"])
+        if rule["rounding"] not in _ROUNDING:
+            fail("policy_invalid")
+        for name in ("maximum_basis_cents", "maximum_recommendation_cents", "maximum_award_cents"):
+            integer(rule[name])
+        integer(rule["maximum_evidence_age_seconds"], 1, 2147483647)
+    exact(payload["limits"], ("student_review_ceiling_cents", "household_review_ceiling_cents",
+                              "student_award_cap_cents", "household_award_cap_cents"))
+    for value in payload["limits"].values():
+        integer(value)
+    stacking = payload["stacking"]
+    exact(stacking, ("cost_basis", "mode", "allow_above_recommendation"))
+    if (stacking["cost_basis"] not in ("NET_TUITION", "NET_TUITION_AND_REQUIRED_FEES")
+            or stacking["mode"] not in ("SUM_WITHIN_COST", "SINGLE_NONZERO_BUCKET")
+            or type(stacking["allow_above_recommendation"]) is not bool):
+        fail("policy_invalid")
+    for name in ("context_max_age_seconds", "assessment_max_age_seconds"):
+        integer(payload[name], 1, 2147483647)
+    exact(payload["adjustments"], ("allow_zero_release_from_historical_assessment",))
+    if type(payload["adjustments"]["allow_zero_release_from_historical_assessment"]) is not bool:
+        fail("policy_invalid")
+    return deepcopy(payload)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class SubmittedAidBucketEvidence:
+    bucket: str
+    criterion_version: str
+    state: str
+    source_id: UUID | None
+    source_revision: int | None
+    source_sha256: str | None
+    bound_submission_version: int | None
+    observed_at: datetime | None
+    verified_at: datetime | None
+    verified_by_user_id: int | None
+    document_ids: tuple[UUID, ...]
+    basis_cents: int | None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class SubmittedAidStudent:
+    selection_id: UUID
+    grade_band_code: str
+    allocated_sibling_discount_cents: int
+    allocated_need_cents: int
+    buckets: tuple[SubmittedAidBucketEvidence, ...]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class SubmittedAidFixture:
+    fixture_id: UUID
+    fixture_revision: int
+    school_id: UUID
+    academic_year_id: UUID
+    household_id: UUID
+    application_id: UUID
+    submission_id: UUID
+    source_version: int
+    policy_id: UUID
+    plan_id: UUID
+    context_source_id: UUID
+    context_source_revision: int
+    context_observed_at: datetime
+    context_verified_at: datetime
+    context_verified_by_user_id: int
+    authorized_member_ids: tuple[str, ...]
+    adults: int
+    children: int
+    geography: FictionalHudAddressGeography
+    crosswalk: FictionalHudAreaCrosswalk
+    allowance_table: FictionalLivingAllowanceTable
+    students: tuple[SubmittedAidStudent, ...]
+
+
+def _json_value(value):
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, datetime):
+        return instant(value).isoformat()
+    if isinstance(value, dict):
+        return {key: _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    return value
+
+
+def fixture_json(fixture):
+    if type(fixture) is not SubmittedAidFixture:
+        fail("fixture_invalid")
+    return _json_value(asdict(fixture))
+
+
+def fixture_digest(fixture):
+    return sha256(canonical(fixture_json(fixture))).hexdigest()
+
+
+def _parse_time(value):
+    if type(value) is not str:
+        fail("time_invalid")
+    try:
+        result = datetime.fromisoformat(value)
+    except ValueError:
+        fail("time_invalid")
+    return instant(result)
+
+
+def fixture_from_json(value):
+    exact(value, (field.name for field in fields(SubmittedAidFixture)))
+    data = deepcopy(value)
+    for name in ("fixture_id", "school_id", "academic_year_id", "household_id", "application_id", "submission_id",
+                 "policy_id", "plan_id", "context_source_id"):
+        data[name] = uuid_string(data[name])
+    for name in ("context_observed_at", "context_verified_at"):
+        data[name] = _parse_time(data[name])
+    if type(data["authorized_member_ids"]) is not list or type(data["students"]) is not list:
+        fail("fixture_invalid")
+    data["authorized_member_ids"] = tuple(data["authorized_member_ids"])
+    students = []
+    for student in data["students"]:
+        exact(student, (field.name for field in fields(SubmittedAidStudent)))
+        student["selection_id"] = uuid_string(student["selection_id"])
+        if type(student["buckets"]) is not list:
+            fail("fixture_invalid")
+        buckets = []
+        for evidence in student["buckets"]:
+            exact(evidence, (field.name for field in fields(SubmittedAidBucketEvidence)))
+            if evidence["source_id"] is not None:
+                evidence["source_id"] = uuid_string(evidence["source_id"])
+            for name in ("observed_at", "verified_at"):
+                if evidence[name] is not None:
+                    evidence[name] = _parse_time(evidence[name])
+            if type(evidence["document_ids"]) is not list:
+                fail("fixture_invalid")
+            evidence["document_ids"] = tuple(uuid_string(item) for item in evidence["document_ids"])
+            buckets.append(SubmittedAidBucketEvidence(**evidence))
+        student["buckets"] = tuple(buckets)
+        students.append(SubmittedAidStudent(**student))
+    data["students"] = tuple(students)
+    exact(data["geography"], (field.name for field in fields(FictionalHudAddressGeography)))
+    data["geography"] = FictionalHudAddressGeography(**data["geography"])
+    crosswalk = data["crosswalk"]
+    exact(crosswalk, ("hud_fiscal_year", "rows"))
+    if type(crosswalk["rows"]) is not list:
+        fail("fixture_invalid")
+    for row in crosswalk["rows"]:
+        exact(row, ("geography_code", "area_code"))
+    data["crosswalk"] = FictionalHudAreaCrosswalk(crosswalk["hud_fiscal_year"], tuple(FictionalHudAreaRow(**row) for row in crosswalk["rows"]))
+    table = data["allowance_table"]
+    exact(table, ("dataset_version", "dataset_year", "allowances"))
+    if type(table["allowances"]) is not list:
+        fail("fixture_invalid")
+    for row in table["allowances"]:
+        exact(row, ("region_code", "adults", "children", "annual_cents"))
+    data["allowance_table"] = FictionalLivingAllowanceTable(table["dataset_version"], table["dataset_year"],
+        tuple(FictionalLivingAllowance(**row) for row in table["allowances"]))
+    return SubmittedAidFixture(**data)
+
+
+def _evidence_state(row, *, rule, fixture, documents, at, context_stale):
+    if type(row) is not SubmittedAidBucketEvidence or row.criterion_version != rule["criterion_version"]:
+        fail("evidence_invalid")
+    if row.state not in ("ready", "missing", "unverified", "ineligible") or type(row.document_ids) is not tuple:
+        fail("evidence_invalid")
+    if len(set(row.document_ids)) != len(row.document_ids) or any(str(uuid_value(item)) not in documents for item in row.document_ids):
+        fail("evidence_scope_mismatch")
+    if row.state == "missing":
+        if row.document_ids or any(getattr(row, name) is not None for name in ("source_id", "source_revision", "source_sha256",
+                "bound_submission_version", "observed_at", "verified_at", "verified_by_user_id", "basis_cents")):
+            fail("evidence_invalid")
+        return "missing", None
+    uuid_value(row.source_id)
+    integer(row.source_revision, 1)
+    digest_value(row.source_sha256)
+    integer(row.bound_submission_version, 1, fixture.source_version)
+    observed = instant(row.observed_at)
+    if observed > at:
+        fail("evidence_invalid")
+    if row.state == "unverified":
+        if any(item is not None for item in (row.verified_at, row.verified_by_user_id, row.basis_cents)):
+            fail("evidence_invalid")
+    else:
+        if not observed <= instant(row.verified_at) <= at:
+            fail("evidence_invalid")
+        integer(row.verified_by_user_id, 1)
+        if row.state == "ineligible" or row.bucket == "need":
+            if row.basis_cents is not None:
+                fail("evidence_invalid")
+        else:
+            integer(row.basis_cents)
+    expires = observed + timedelta(seconds=rule["maximum_evidence_age_seconds"])
+    stale = context_stale or row.bound_submission_version < fixture.source_version or expires <= at
+    return "stale" if stale else row.state, expires
+
+
+def evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog):
+    """Expose stable failures from the existing financial calculation contracts."""
+    from .saved_fictional_need import SavedFictionalNeedError
+
+    try:
+        return _evaluate_fixture(payload=payload, fixture=fixture, evidence=evidence, plan=plan, at=at, catalog=catalog)
+    except (CandidateAssessmentError, SavedFictionalNeedError, QuestionnaireValidationError, AnnualSchoolPlanError):
+        raise SubmittedAidError("submitted_aid_calculation_unavailable") from None
+
+
+def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog):
+    """Recompute exact recommendations from submitted answers and explicit allocations."""
+    from .saved_fictional_need import _financial_totals
+
+    validate_policy(payload)
+    instant(at)
+    if type(fixture) is not SubmittedAidFixture:
+        fail("fixture_invalid")
+    for name in ("fixture_id", "school_id", "academic_year_id", "household_id", "application_id", "submission_id",
+                 "policy_id", "plan_id", "context_source_id"):
+        uuid_value(getattr(fixture, name))
+    for name in ("fixture_revision", "source_version", "context_source_revision", "context_verified_by_user_id", "adults"):
+        integer(getattr(fixture, name), 1)
+    integer(fixture.children)
+    if (type(fixture.authorized_member_ids) is not tuple or not fixture.authorized_member_ids
+            or len(set(fixture.authorized_member_ids)) != len(fixture.authorized_member_ids)):
+        fail("fixture_invalid")
+    for member in fixture.authorized_member_ids:
+        uuid_string(member)
+    if not instant(fixture.context_observed_at) <= instant(fixture.context_verified_at) <= at:
+        fail("fixture_invalid")
+    context_until = fixture.context_observed_at + timedelta(seconds=payload["context_max_age_seconds"])
+    if type(fixture.students) is not tuple or not 1 <= len(fixture.students) <= 2 or len(fixture.students) > fixture.children:
+        fail("fixture_invalid")
+    selected = {child["selection_id"] for child in evidence["children"]}
+    students = sorted(fixture.students, key=lambda row: str(row.selection_id))
+    if (any(type(row) is not SubmittedAidStudent for row in students)
+            or len({row.selection_id for row in students}) != len(students)
+            or {str(uuid_value(row.selection_id)) for row in students} != selected):
+        fail("selection_mismatch")
+    rates = {band.code: band.tuition_cents for band in plan.grade_bands}
+    for row in students:
+        if type(row.grade_band_code) is not str or row.grade_band_code not in rates:
+            fail("grade_invalid")
+        integer(row.allocated_sibling_discount_cents, 0, rates[row.grade_band_code])
+        integer(row.allocated_need_cents, 0, rates[row.grade_band_code] - row.allocated_sibling_discount_cents)
+    cost = family_education_cost(plan, tuple(row.grade_band_code for row in students))
+    if sum(row.allocated_sibling_discount_cents for row in students) != cost.discount_cents:
+        fail("discount_allocation_invalid")
+    financial = payload["financial"]
+    policy = FictionalQuestionnairePolicy(financial["reporting_year"], financial["min_cents"], financial["max_cents"],
+        tuple(tuple(financial["categories"][section]) for section in _SECTIONS), fixture.authorized_member_ids)
+    totals = _financial_totals(evidence["answers"], catalog=catalog,
+        context=SimpleNamespace(questionnaire_policy=policy, balance_date=date.fromisoformat(financial["balance_date"])))
+    need_policy = payload["need"]
+    region = resolve_fictional_hud_area(geography=fixture.geography, crosswalk=fixture.crosswalk,
+        expected_hud_fiscal_year=need_policy["dataset_year"], expected_crosswalk_sha256=need_policy["crosswalk_sha256"])
+    need = calculate_fictional_regional_need(inputs=FictionalRegionalNeedInput(region, fixture.adults, fixture.children, True,
+        totals["income"], totals["assets"], totals["liabilities"], cost.net_tuition_cents), table=fixture.allowance_table,
+        policy=FictionalRegionalNeedPolicy(**{name: need_policy[name] for name in ("dataset_version", "dataset_year",
+            "dataset_sha256", "income_contribution_bps", "asset_contribution_bps", "rounding")}))
+    if sum(row.allocated_need_cents for row in students) != need.unmet_tuition_cents:
+        fail("need_allocation_invalid")
+    rules = payload["bucket_rules"]
+    calculation_policy = CandidateAssessmentPolicy(str(fixture.school_id), str(fixture.academic_year_id), "fixture-evaluation-v1",
+        tuple(BucketCalculationRule(AidBucket(bucket), **{key: rules[bucket][key] for key in ("numerator", "denominator",
+            "rounding", "maximum_basis_cents", "maximum_recommendation_cents")}) for bucket in BUCKETS),
+        payload["limits"]["student_review_ceiling_cents"])
+    documents = {item["id"] for item in evidence["documents"]}
+    output, expirations = [], [at + timedelta(seconds=payload["assessment_max_age_seconds"]), context_until]
+    for student in students:
+        if (type(student.buckets) is not tuple or len(student.buckets) != len(BUCKETS)
+                or any(type(row) is not SubmittedAidBucketEvidence for row in student.buckets)
+                or {row.bucket for row in student.buckets} != set(BUCKETS)):
+            fail("evidence_invalid")
+        rows = {row.bucket: row for row in student.buckets}
+        states, bases = {}, {}
+        for bucket in BUCKETS:
+            state, expiry = _evidence_state(rows[bucket], rule=rules[bucket], fixture=fixture, documents=documents,
+                at=at, context_stale=context_until <= at)
+            states[bucket] = state
+            if expiry is not None:
+                expirations.append(expiry)
+            if state == "ready":
+                basis = student.allocated_need_cents if bucket == "need" else rows[bucket].basis_cents
+                if basis > rules[bucket]["maximum_basis_cents"]:
+                    fail("basis_exceeds_cap")
+                bases[AidBucket(bucket)] = basis
+        ready = all(state == "ready" for state in states.values())
+        calculated = calculate_candidate_assessment(policy=calculation_policy, school_id=str(fixture.school_id),
+            academic_year_id=str(fixture.academic_year_id), basis_cents_by_bucket=bases) if ready else None
+        recommendations = {row.bucket.value: row.recommendation_cents for row in calculated.lines} if calculated else {}
+        net = rates[student.grade_band_code] - student.allocated_sibling_discount_cents
+        ceiling = net + (plan.required_fee_cents if payload["stacking"]["cost_basis"] == "NET_TUITION_AND_REQUIRED_FEES" else 0)
+        output.append({"selection_id": str(student.selection_id), "tuition_cents": rates[student.grade_band_code],
+            "sibling_discount_cents": student.allocated_sibling_discount_cents, "required_fee_cents": plan.required_fee_cents,
+            "cost_ceiling_cents": ceiling, "ready": ready, "buckets": [{"bucket": bucket, "state": states[bucket],
+                "recommendation_cents": recommendations.get(bucket)} for bucket in BUCKETS],
+            "recommendation_cents": calculated.total_recommendation_cents if calculated else None})
+    ready = all(student["ready"] for student in output)
+    total = sum(student["recommendation_cents"] for student in output) if ready else None
+    if ready and total > payload["limits"]["household_review_ceiling_cents"]:
+        fail("household_review_cap")
+    if not ready:
+        for student in output:
+            student["recommendation_cents"] = None
+            for bucket in student["buckets"]:
+                bucket["recommendation_cents"] = None
+    result = {"schema": "synthetic-submitted-assessment-v1", "source_version": fixture.source_version,
+        "policy_sha256": policy_digest(payload), "plan_id": str(fixture.plan_id), "school_budget_cents": plan.annual_aid_budget_cents,
+        "ready": ready, "students": output, "household_recommendation_cents": total}
+    valid_until = min(expirations) if ready else at + timedelta(seconds=payload["assessment_max_age_seconds"])
+    return result, valid_until, {"financial_totals": totals, "regional_need": asdict(need)}

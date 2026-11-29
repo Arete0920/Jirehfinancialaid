@@ -1,0 +1,302 @@
+"""Signed fixture adapters for persisted submitted assessments and decisions."""
+from decimal import Decimal
+from re import fullmatch
+from uuid import UUID, uuid4
+
+from django import forms
+from django.conf import settings
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import IntegrityError, transaction
+from django.http import Http404, HttpResponse
+from django.shortcuts import redirect
+from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
+from django.views.decorators.http import require_POST, require_http_methods, require_safe
+
+from jireh.financial_aid.buckets import AidBucket
+from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
+from jireh.financial_aid.submission_contract import SubmissionContractError
+from jireh.financial_aid.submitted_aid_policy import MAX_CENTS
+from .customer_workspace import _page
+from .workspace_amendments import _valid_post
+
+_LABELS = {"need": "Need", "mission": "Mission", "marketing": "Marketing/enrollment",
+           "merit": "Merit", "hardship": "Hardship"}
+
+
+def _service():
+    from jireh.financial_aid import submitted_aid
+
+    return submitted_aid
+
+
+def _scope(request, school_id, academic_year_id, application_id):
+    return dict(user=request.user, school_id=school_id, academic_year_id=academic_year_id,
+                application_id=application_id)
+
+
+def _money(cents):
+    return None if cents is None else f"${Decimal(cents) / 100:,.2f}"
+
+
+def _policy(row):
+    return None if row is None else {"id": str(row.pk), "revision": row.revision, "version": row.version}
+
+
+def _assessment(view):
+    if view is None:
+        return None
+    row = view["assessment"]
+    students = []
+    for source in view["students"]:
+        student = {**source, "selection_id": str(source["selection_id"]),
+                   "recommendation": _money(source["recommendation_cents"]),
+                   "has_recommendation": source["recommendation_cents"] is not None}
+        student["buckets"] = [{**bucket, "label": _LABELS[bucket["bucket"]],
+                               "recommendation": _money(bucket["recommendation_cents"]),
+                               "has_recommendation": bucket["recommendation_cents"] is not None}
+                              for bucket in source["buckets"]]
+        for field in ("tuition_cents", "sibling_discount_cents", "required_fee_cents", "cost_ceiling_cents"):
+            student[field.removesuffix("_cents")] = _money(source[field])
+        students.append(student)
+    return {"id": str(row.pk), "source_version": view["source_version"],
+            "current_source_version": view["current_source_version"], "current": view["current"],
+            "withdrawn": view["withdrawn"], "stale": view["stale"], "ready": view["ready"],
+            "policy": _policy(view["policy"]), "assessed_at": row.assessed_at.isoformat(),
+            "valid_until": row.valid_until.isoformat(), "students": students,
+            "totals": view["totals"], "recommendation": _money(view["totals"]["recommendation_cents"]),
+            "evidence_states": view["evidence_states"]}
+
+
+def _decision(row):
+    if row is None:
+        return None
+    return {"id": str(row.pk), "assessment_id": str(row.assessment_id),
+            "selection_id": str(row.selection_id), "bucket": row.bucket, "label": _LABELS[row.bucket],
+            "revision": row.revision, "amount_cents": row.amount_cents, "amount": _money(row.amount_cents),
+            "created_at": row.created_at.isoformat()}
+
+
+def aid_readback(projection):
+    """Serialize only the service-authorized canonical projection, without reasons."""
+    original = projection["original_submission"]
+    students = []
+    for source in projection["students"]:
+        buckets = []
+        for slot in source["buckets"]:
+            buckets.append({**slot, "label": _LABELS[slot["bucket"]], "decision": _decision(slot["decision"]),
+                            "recommendation": _money(slot["recommendation_cents"]),
+                            "has_recommendation": slot["recommendation_cents"] is not None,
+                            "amount": _money(slot["amount_cents"]), "has_decision": slot["decision"] is not None})
+        students.append({**source, "selection_id": str(source["selection_id"]),
+                         "student_id": str(source["student_id"]), "buckets": buckets})
+    names = {row["selection_id"]: f'{row["first_name"]} {row["last_name"]}' for row in students}
+    current_assessments = {str(view["assessment"].pk): view["current"] for view in projection["assessments"]}
+    history = [{**_decision(entry["decision"]), "kind": entry["kind"],
+                "student_name": names[str(entry["decision"].selection_id)],
+                "source_version": entry["source_version"], "policy_version": entry["policy_version"],
+                "assessment_current": current_assessments[str(entry["decision"].assessment_id)],
+                "current": entry["current"]} for entry in projection["history"]]
+    return {"application_id": str(original.application_id), "submission_id": str(original.pk),
+            "source_version": projection["source_version"], "withdrawn": projection["withdrawn"],
+            "current_policy": _policy(projection["current_policy"]), "can_assess": projection["can_assess"],
+            "assessment": _assessment(projection["assessment"]),
+            "assessments": [_assessment(view) for view in projection["assessments"]],
+            "students": students, "history": history,
+            "approved_total_cents": projection["approved_total_cents"],
+            "approved_total": _money(projection["approved_total_cents"]),
+            "recommended_total_cents": projection["recommended_total_cents"],
+            "recommended_total": _money(projection["recommended_total_cents"]),
+            "visible": bool(projection["current_policy"] or projection["assessment"] or history or projection["can_assess"])}
+
+
+def aid_summary(summary):
+    return {**summary, "policy": _policy(summary["policy"]),
+            "budget": _money(summary["budget_cents"]), "allocated": _money(summary["allocated_cents"]),
+            "remaining": _money(summary["remaining_cents"]),
+            "buckets": [{"bucket": bucket.value, "label": _LABELS[bucket.value],
+                         "amount_cents": summary["by_bucket"][bucket.value],
+                         "amount": _money(summary["by_bucket"][bucket.value])} for bucket in AidBucket],
+            "visible": summary["policy"] is not None or summary["allocated_cents"] > 0}
+
+
+def _failure(exc, *, reading=False):
+    code = str(exc)
+    unavailable = (reading or isinstance(exc, OSError) or "integrity" in code
+                   or code in ("questionnaire_key_invalid", "questionnaire_integrity_failed"))
+    return HttpResponse("Submitted aid evidence unavailable. Try again later." if unavailable else
+                        "The fictional aid action could not be recorded. Reload the case and review the current evidence.",
+                        status=503 if unavailable else 409)
+
+
+def _render(request, mode, *, projection, **context):
+    original = projection["original_submission"]
+    response = _page(request, mode, school=original.application.school, year=original.application.academic_year,
+                     application_id=original.application_id, submitted=True,
+                     effective_version=projection["source_version"], submission_withdrawn=projection["withdrawn"],
+                     **context)
+    response["Referrer-Policy"] = "same-origin"
+    return response
+
+
+def _fixture_choice(value):
+    if type(value) is not str or fullmatch(r"[0-9a-f-]{36}:[1-9][0-9]*:[0-9a-f]{64}", value) is None:
+        raise ValueError("Invalid fixture choice.")
+    identifier, revision, digest = value.split(":")
+    fixture_id = UUID(identifier)
+    if not fixture_id.int or str(fixture_id) != identifier:
+        raise ValueError("Invalid fixture choice.")
+    return fixture_id, int(revision), digest
+
+
+class _AssessmentForm(forms.Form):
+    action_id = forms.UUIDField(widget=forms.HiddenInput())
+    expected_source_version = forms.IntegerField(min_value=1, widget=forms.HiddenInput())
+    policy_id = forms.TypedChoiceField(label="Saved school policy", coerce=UUID)
+    fixture_id = forms.CharField(label="Registered fictional evidence", widget=forms.Select())
+    confirmed = forms.BooleanField(label="Record an assessment using this saved policy and registered evidence.",
+                                   widget=forms.CheckboxInput(attrs={"value": "yes"}))
+
+    def __init__(self, policies, fixtures, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["policy_id"].choices = [("", "Choose saved policy"),
+            *((str(row.pk), f"{row.version} · revision {row.revision}") for row in policies)]
+        self.fields["fixture_id"].widget.choices = [("", "Choose registered evidence"),
+            *((f'{row["fixture_id"]}:{row["fixture_revision"]}:{row["fixture_digest"]}',
+               f'{row["fixture_id"]} · evidence revision {row["fixture_revision"]}')
+              for row in fixtures)]
+
+    def clean_fixture_id(self):
+        try:
+            return _fixture_choice(self.cleaned_data["fixture_id"])
+        except (TypeError, ValueError):
+            raise forms.ValidationError("Choose registered evidence from the case.") from None
+
+
+def assessment_form(request, school_id, academic_year_id, application_id, readback, data=None):
+    if not readback["can_assess"]:
+        return None
+    service = _service()
+    scope = _scope(request, school_id, academic_year_id, application_id)
+    policies = service.read_synthetic_aid_policies(user=request.user, school_id=school_id,
+                                                 academic_year_id=academic_year_id)
+    # New actions validate this displayed binding atomically in the service.
+    # Exact accepted retries use their captured evidence even if the registry changes.
+    fixtures = service.read_submitted_aid_fixture_choices(**scope) if data is None else []
+    current_policy = readback["current_policy"]
+    policies = [row for row in policies if current_policy is not None and str(row.pk) == current_policy["id"]]
+    fixtures = [row for row in fixtures if row["source_version"] == readback["source_version"]
+                and current_policy is not None and str(row["policy_id"]) == current_policy["id"]]
+    if not policies or (not fixtures and data is None):
+        return None
+    return _AssessmentForm(policies, fixtures, data=data,
+                           initial={"action_id": uuid4(), "expected_source_version": readback["source_version"]})
+
+
+class _DecisionForm(forms.Form):
+    action_id = forms.UUIDField(widget=forms.HiddenInput())
+    assessment_id = forms.UUIDField(widget=forms.HiddenInput())
+    selection_id = forms.UUIDField(widget=forms.HiddenInput())
+    bucket = forms.ChoiceField(choices=tuple(_LABELS.items()), widget=forms.HiddenInput())
+    expected_revision = forms.IntegerField(min_value=0, widget=forms.HiddenInput())
+    amount = forms.DecimalField(label="Fictional school decision amount (USD)", min_value=Decimal("0"),
+                                max_digits=19, decimal_places=2, max_value=Decimal(MAX_CENTS) / 100)
+    reason = forms.CharField(max_length=4096, label="Reason for this decision or adjustment (fictional only)",
+                             widget=forms.Textarea(attrs={"rows": 4}))
+    confirmed = forms.BooleanField(label="I reviewed this assessment and explicitly authorize the amount entered.",
+                                   widget=forms.CheckboxInput(attrs={"value": "yes"}))
+
+
+@csrf_protect
+@require_POST
+@transaction.atomic
+def workspace_record_submitted_assessment(request, school_id, academic_year_id, application_id):
+    service = _service()
+    if getattr(settings, "JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE", False) is not True:
+        raise Http404()
+    if not service.aid_authorized(request.user, school_id, "assess_synthetic_submitted_aid"):
+        raise PermissionDenied()
+    scope = _scope(request, school_id, academic_year_id, application_id)
+    try:
+        projection = service.read_director_aid_decisions(**scope)
+        if not projection["can_assess"]:
+            raise PermissionDenied()
+        form = assessment_form(request, school_id, academic_year_id, application_id, aid_readback(projection), request.POST)
+    except (service.SubmittedAidError, SubmissionContractError, QuestionnaireValidationError, OSError) as exc:
+        return _failure(exc, reading=True)
+    if form is None:
+        return HttpResponse("Current assessment authority, saved policy and registered evidence are required.", status=409)
+    if not _valid_post(request, form):
+        return HttpResponse("An exact source version, saved policy, registered evidence and explicit confirmation are required.", status=400)
+    values = dict(form.cleaned_data)
+    values.pop("confirmed")
+    values["fixture_id"], values["expected_fixture_revision"], values["expected_fixture_digest"] = values["fixture_id"]
+    try:
+        assessment = service.record_submitted_assessment(**scope, **values)
+    except (service.SubmittedAidError, SubmissionContractError, QuestionnaireValidationError,
+            ValidationError, IntegrityError, OSError) as exc:
+        return _failure(exc)
+    return redirect("jireh_workspace_submitted_assessment", school_id, academic_year_id, application_id, assessment.pk)
+
+
+@require_safe
+def workspace_submitted_assessment(request, school_id, academic_year_id, application_id, assessment_id):
+    if request.GET:
+        return HttpResponse("Query parameters are not accepted.", status=400)
+    service = _service()
+    scope = _scope(request, school_id, academic_year_id, application_id)
+    try:
+        projection = service.read_director_aid_decisions(**scope)
+        view = service.read_submitted_assessment(**scope, assessment_id=assessment_id)
+    except (service.SubmittedAidError, SubmissionContractError, QuestionnaireValidationError, OSError) as exc:
+        return _failure(exc, reading=True)
+    readback, detail = aid_readback(projection), _assessment(view)
+    names = {row["selection_id"]: row for row in readback["students"]}
+    for student in detail["students"]:
+        source = names[student["selection_id"]]
+        student.update(first_name=source["first_name"], last_name=source["last_name"])
+    return _render(request, "submitted_assessment", projection=projection, assessment_view=detail)
+
+
+@ensure_csrf_cookie
+@csrf_protect
+@require_http_methods(["GET", "HEAD", "POST"])
+@transaction.atomic
+def workspace_student_aid_decision(request, school_id, academic_year_id, application_id, assessment_id, selection_id, bucket):
+    if request.GET:
+        return HttpResponse("Query parameters are not accepted.", status=400)
+    service = _service()
+    scope = _scope(request, school_id, academic_year_id, application_id)
+    try:
+        projection = service.read_director_aid_decisions(**scope)
+        view = service.read_submitted_assessment(**scope, assessment_id=assessment_id)
+    except (service.SubmittedAidError, SubmissionContractError, QuestionnaireValidationError, OSError) as exc:
+        return _failure(exc, reading=True)
+    readback = aid_readback(projection)
+    student = next((row for row in readback["students"] if row["selection_id"] == str(selection_id)), None)
+    if student is None or bucket not in _LABELS:
+        raise Http404()
+    slot = next(row for row in student["buckets"] if row["bucket"] == bucket)
+    current = (readback["assessment"] is not None and readback["assessment"]["id"] == str(assessment_id)
+               and slot["can_decide"])
+    release = (slot["can_release"] and slot["decision"] is not None
+               and slot["decision"]["assessment_id"] == str(assessment_id))
+    form = _DecisionForm(request.POST if request.method == "POST" else None, initial={
+        "action_id": uuid4(), "assessment_id": assessment_id, "selection_id": selection_id, "bucket": bucket,
+        "expected_revision": slot["revision"], "amount": Decimal(0) if release and not current else None,
+    })
+    if request.method == "POST":
+        if (not _valid_post(request, form) or form.cleaned_data["assessment_id"] != assessment_id
+                or form.cleaned_data["selection_id"] != selection_id or form.cleaned_data["bucket"] != bucket):
+            return HttpResponse("An exact assessment, student, bucket, revision, amount, reason and explicit confirmation are required.", status=400)
+        values = dict(form.cleaned_data)
+        values.pop("confirmed")
+        values["amount_cents"] = int(values.pop("amount") * 100)
+        try:
+            service.record_student_bucket_decision(**scope, **values)
+        except (service.SubmittedAidError, SubmissionContractError, QuestionnaireValidationError,
+                ValidationError, IntegrityError, OSError) as exc:
+            return _failure(exc)
+        return redirect("jireh_workspace_case", school_id, academic_year_id, application_id)
+    return _render(request, "submitted_aid_decision", projection=projection,
+                   assessment_view=_assessment(view), aid_student=student, aid_slot=slot,
+                   decision_form=form, aid_action_available=current or release, aid_zero_release=release and not current)

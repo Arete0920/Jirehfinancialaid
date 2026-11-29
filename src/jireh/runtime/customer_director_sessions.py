@@ -68,6 +68,15 @@ def _director_credentials(user, school_id):
         ).exclude(
             content_type__app_label="financial_aid", content_type__model="syntheticamendmentdecision",
             codename="review_synthetic_submission_amendment",
+        ).exclude(
+            content_type__app_label="financial_aid", content_type__model="syntheticaidpolicyrevision",
+            codename="configure_synthetic_aid_policy",
+        ).exclude(
+            content_type__app_label="financial_aid", content_type__model="syntheticsubmittedassessment",
+            codename="assess_synthetic_submitted_aid",
+        ).exclude(
+            content_type__app_label="financial_aid", content_type__model="syntheticstudentaiddecision",
+            codename="decide_synthetic_student_aid",
         )
     if permissions.exists():
         return DirectorWebAuthnCredential.objects.none()

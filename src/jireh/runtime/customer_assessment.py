@@ -136,6 +136,17 @@ def read_authenticated_case_assessment(request, school_id, academic_year_id, app
         if submitted is not None and (latest is None or latest.handoff_id != handoff.pk
                                      or latest.questionnaire_revision != submitted["original_submission"].questionnaire_revision):
             fictional_decision = None
+    submitted_aid = None
+    if submitted is not None:
+        from jireh.financial_aid.submitted_aid import SubmittedAidError, read_director_aid_decisions
+        from jireh.schools.workspace_submitted_aid import aid_readback
+
+        try:
+            submitted_aid = aid_readback(read_director_aid_decisions(
+                user=request.user, school_id=school.pk, academic_year_id=academic_year_id, application_id=draft.pk,
+            ))
+        except (SubmittedAidError, OSError):
+            raise SubmissionContractError("submitted_aid_evidence_unavailable") from None
     result = {
         "fictional_only": True,
         "questionnaire_revision": metadata.questionnaire_revision,
@@ -151,9 +162,13 @@ def read_authenticated_case_assessment(request, school_id, academic_year_id, app
         **({"effective_version": submitted["version"], "withdrawn": submitted["withdrawn"]}
            if submitted is not None else {}),
         "fictional_decision": fictional_decision,
-        "combined_recommendation": "unavailable",
+        "combined_recommendation": ("available" if submitted_aid is not None
+            and submitted_aid["assessment"] is not None and submitted_aid["assessment"]["current"]
+            and submitted_aid["assessment"]["ready"] else "unavailable"),
         "award_decision_available": False,
     }
+    if submitted_aid is not None:
+        result["submitted_aid"] = submitted_aid
     if not director_session_authorized(request, school_id):
         raise PermissionDenied()
     return result
