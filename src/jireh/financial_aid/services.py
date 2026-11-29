@@ -107,12 +107,10 @@ def selected_student_ids_for_application(**scope):
     application = _require_existing_application(**scope)
     if application.status == AidApplication.STATUS_DRAFT:
         return selected_student_ids_for_draft(**scope)
-    from django.conf import settings
     from uuid import UUID
-    from .synthetic_final_submission import read_fictional_final_submission, snapshot_evidence
+    from .synthetic_amendments import read_effective_family_submission
 
-    snapshot = read_fictional_final_submission(**scope)
-    evidence = snapshot_evidence(snapshot, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+    evidence = read_effective_family_submission(**scope)
     return application, sorted(UUID(child["student_id"]) for child in evidence["children"])
 
 

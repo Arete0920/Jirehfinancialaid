@@ -17,6 +17,11 @@ from jireh.schools.workspace_documents import (
 from jireh.schools.workspace_questionnaire import workspace_questionnaire
 from jireh.schools.workspace_review import workspace_final_submission, workspace_prepayment_handoff, workspace_review
 from jireh.schools.workspace_consent import workspace_consent
+from jireh.schools.workspace_amendments import (
+    workspace_amendments, workspace_amendment_collection, workspace_amendment_editor,
+    workspace_amendment_proposal, workspace_amendment_withdrawal, workspace_submission_version,
+    workspace_amendment_requests, workspace_amendment_request, workspace_amendment_collection_withdrawal,
+)
 from .customer_financial_policy import financial_profile_available, financial_scope_allowed
 from .customer_portal import _director_allowed, _family_allowed, portal_only
 from .customer_portal_urls import urlpatterns as portal_patterns
@@ -60,12 +65,32 @@ def signed_contributor_decision(request, school_id, academic_year_id, applicatio
     return result
 
 
+def signed_amendment_view(view):
+    @portal_only
+    @transaction.atomic
+    @wraps(view)
+    def guarded(request, school_id, academic_year_id, application_id, **kwargs):
+        if not financial_profile_available():
+            raise Http404()
+        if not _director_allowed(request, school_id):
+            raise PermissionDenied()
+        response = view(request, school_id, academic_year_id, application_id, **kwargs)
+        if not _director_allowed(request, school_id):
+            raise PermissionDenied()
+        return response
+    return guarded
+
+
 _FAMILY = "customer/family/<uuid:school_id>/<uuid:household_id>/<uuid:academic_year_id>/"
 urlpatterns = [*portal_patterns,
     path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/cases/<uuid:application_id>/decision/",
          signed_need_decision, name="jireh_signed_need_decision"),
     path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/cases/<uuid:application_id>/contributor-decision/",
          signed_contributor_decision, name="jireh_workspace_contributor_decision"),
+    path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/cases/<uuid:application_id>/amendments/",
+         signed_amendment_view(workspace_amendment_requests), name="jireh_workspace_amendment_requests"),
+    path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/cases/<uuid:application_id>/amendments/<uuid:request_id>/",
+         signed_amendment_view(workspace_amendment_request), name="jireh_workspace_amendment_request"),
     path(_FAMILY + "questionnaire/", fixture_family_only(workspace_questionnaire),
          name="jireh_workspace_questionnaire"),
     path(_FAMILY + "documents/", fixture_family_only(workspace_documents), name="jireh_workspace_documents"),
@@ -78,6 +103,20 @@ urlpatterns = [*portal_patterns,
     path(_FAMILY + "documents/<uuid:document_id>/remove/", fixture_family_only(workspace_document_remove),
          name="jireh_workspace_document_remove"),
     path(_FAMILY + "review/", fixture_family_only(workspace_review), name="jireh_workspace_review"),
+    path(_FAMILY + "review/original/", fixture_family_only(workspace_submission_version), name="jireh_workspace_original_submission"),
+    path(_FAMILY + "review/versions/<int:version>/", fixture_family_only(workspace_submission_version),
+         name="jireh_workspace_submission_version"),
+    path(_FAMILY + "amendments/", fixture_family_only(workspace_amendments), name="jireh_workspace_amendments"),
+    path(_FAMILY + "amendments/collection/", fixture_family_only(workspace_amendment_collection),
+         name="jireh_workspace_amendment_collection"),
+    path(_FAMILY + "amendments/collection/withdraw/", fixture_family_only(workspace_amendment_collection_withdrawal),
+         name="jireh_workspace_amendment_collection_withdrawal"),
+    path(_FAMILY + "amendments/correction/", fixture_family_only(workspace_amendment_editor),
+         name="jireh_workspace_amendment_editor"),
+    path(_FAMILY + "amendments/proposals/<uuid:proposal_id>/", fixture_family_only(workspace_amendment_proposal),
+         name="jireh_workspace_amendment_proposal"),
+    path(_FAMILY + "amendments/withdrawal/", fixture_family_only(workspace_amendment_withdrawal),
+         name="jireh_workspace_amendment_withdrawal"),
     path(_FAMILY + "review/final-submission/", fixture_family_only(workspace_final_submission),
          name="jireh_workspace_final_submission"),
     path(_FAMILY + "consent/", fixture_family_only(workspace_consent), name="jireh_workspace_consent"),

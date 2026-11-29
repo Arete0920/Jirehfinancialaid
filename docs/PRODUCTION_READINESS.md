@@ -1,5 +1,54 @@
 # Standalone Jireh production readiness — NO-GO
 
+## November 29 sprint — reviewed corrections and withdrawal
+
+**Commercial status remains NO-GO.** Priority 1 was delivered through protected
+[PR #189](https://github.com/Arete0920/Jirehfinancialaid/pull/189), merged as
+`8062b58ff66956f5ef0a0131d809a395b8e03f8f`. All eight exact-main check contexts
+succeeded: [foundation](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46247577005),
+[changed Chromium journey](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46247577026),
+SonarCloud, presentation, dependency evidence and
+[the exact-commit bundle](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46247577009).
+That bundle is a P1 checkpoint, not the final integrated sprint package.
+
+Priority 2 adds an isolated fictional correction and withdrawal workflow.
+New financial answers require collection consent, an encrypted immutable
+proposal, review of that exact proposal, fresh use/accuracy affirmations and an
+encrypted request reason. A separate named amendment-review permission and
+active school director grant are required for approval or rejection; a
+requester cannot approve their own request. Approval creates the next effective
+version. Original submission, settlement, fee obligation and earlier decisions
+remain unchanged. Reviewed withdrawal is terminal and does not refund or erase
+records. Financial answers can be corrected; submitted children and document
+versions remain fixed in this workflow.
+
+Current family, director and assessment readers use the effective version and
+expose it separately from the original questionnaire revision. Original and
+historical versions remain readable under current scope authorization, even
+when new amendment actions are disabled. Historical need decisions keep their
+original version linkage. New submitted award decisions remain Priority 3.
+
+Migration 0022 guards amendment scope, authority, immutable history, consent,
+chronology and consecutive approved versions in PostgreSQL. Collection-consent
+withdrawal stops pending and future corrections under that receipt while
+preserving earlier approved versions. The UI accepts only explicit affirmative
+values, shows contributor attribution, and requires CSRF-protected review.
+
+| Evidence / requirement | Observed status |
+| --- | --- |
+| Focused service and reader checks | SQLite service, consent, authorization, historical/effective readback and UI regressions passed; 30 focused reader/session tests passed. Exact-candidate CI results remain required in issue #45. |
+| PostgreSQL integrity and concurrency | Final focused review/service/session run: 24 tests passed on PostgreSQL 16.16, including exact/conflicting concurrent approval, raw mutation refusal, scoped authority and backdated evidence/consent refusal. The preceding service/readback cases also ran without product failures; two incorrect module labels in that command were corrected in this successful run. Final integrated CI remains required. |
+| Independent review | Consent coercion, prospective withdrawal, evidence chronology, direct-model authorization and contributor visibility findings corrected; execution results remain separate evidence. |
+| Changed Chromium journey | Existing journey extended through family correction, separately authorized approval and original/effective reload. CI execution required before delivery. |
+| Submitted five-bucket assessment and authorized decisions | Priority 3 remains open; no commercial policy values or award authority are inferred. |
+| Persistent restricted runtime and operational rehearsal | Priorities 4–5 remain open. Local disposable database checks do not establish deployed persistence. |
+| Azure, CompuWerx and commercial approval | Remain held under the existing owner sequence. |
+
+Reverse migration refuses to discard amendment history. Recovery must use a
+retained encrypted backup in an isolated environment, not destructive schema
+rollback. Protected merge and exact-main results for this change must be
+recorded in issue #45 before Priority 2 is called delivered.
+
 ## November 29 sprint — immutable submission integration
 
 **Commercial status remains NO-GO.** The current change implements Priority 1

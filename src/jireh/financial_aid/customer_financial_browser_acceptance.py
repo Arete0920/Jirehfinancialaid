@@ -21,6 +21,7 @@ from . import test_customer_financial_portal as financial
 from .annual_school_plan import FICTIONAL_15145_PLAN
 from .models import (
     AidApplication, FictionalNeedDecision, SyntheticAidOffer, SyntheticAidSubmission,
+    SyntheticAmendmentDecision, SyntheticPaymentEvent,
     SyntheticApplicationReview, SyntheticFinalSubmission, SyntheticFinalSubmissionAudit,
     SyntheticIntakeWindow, SyntheticPendingPayment, SyntheticQuestionnaireDraft,
 )
@@ -279,6 +280,8 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
                 with self.settings(JIREH_SYNTHETIC_FINAL_SUBMISSION_ACCEPTANCE=True,
                                    JIREH_SYNTHETIC_SETTLEMENT_ACCEPTANCE=True):
                     self._submit_and_read_history(context, page, expect, family_url, case_url, case_page, queue_url)
+                    with self.settings(JIREH_SYNTHETIC_AMENDMENT_ACCEPTANCE=True):
+                        self._correct_and_read_versions(context, page, expect, family_url, case_url, case_page)
                 self.assertFalse(errors, errors)
                 print("PASS: authenticated family financial browser, saved PDF and review, signed director case readback", flush=True)
             finally:
@@ -360,3 +363,58 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
         self.assertEqual(page.goto(family_url).status, 200)
         expect(page.locator("#draft-state")).to_have_text("SUBMITTED — read-only")
         print("PASS: server-settled fictional submission, encrypted receipt reload, frozen family and director reads", flush=True)
+
+    def _correct_and_read_versions(self, context, page, expect, family_url, case_url, case_page):
+        """Review a new financial version without rewriting its original receipt."""
+        def authorize_reviewer():
+            self.actor.user_permissions.add(Permission.objects.get(
+                content_type__app_label="financial_aid", content_type__model="syntheticamendmentdecision",
+                codename="review_synthetic_submission_amendment",
+            ))
+
+        _database_readback(authorize_reviewer)
+        page.get_by_role("link", name="Correction and withdrawal history", exact=True).click()
+        page.get_by_role("checkbox", name="Affirm this collection clause for new fictional correction answers.").check()
+        page.get_by_role("button", name="Affirm collection for corrections").click()
+        page.locator("#id_income-0-value").fill("39000.00")
+        page.get_by_role("button", name="Save correction proposal").click()
+        expect(page.get_by_role("heading", name="Review saved correction proposal")).to_be_visible()
+        page.get_by_label("Reason for this correction request (fictional only)").fill(
+            "Correct the fictional annual employment amount after reviewing the saved evidence.")
+        page.get_by_role("checkbox", name="I reviewed this exact saved correction proposal.").check()
+        page.get_by_role("checkbox", name="Reaffirm the use clause for this correction request.").check()
+        page.get_by_role("checkbox", name="Attest to the accuracy of this saved correction proposal.").check()
+        page.get_by_role("button", name="Send correction request").click()
+        expect(page.get_by_role("heading", name="Effective submitted version 1", exact=True)).to_be_visible()
+        page.goto(fixtures.ORIGIN + "/customer/")
+        page.get_by_role("button", name="Sign out").click()
+        self._director_login(context, page, expect, case_url)
+        self.assertEqual(page.goto(case_page).status, 200)
+        page.get_by_role("link", name="Review submitted application requests").click()
+        page.get_by_role("link", name="Correction request for version 1", exact=True).click()
+        expect(page.get_by_role("heading", name="Review correction request", exact=True)).to_be_visible()
+        page.get_by_label("Outcome:", exact=True).select_option("APPROVED")
+        page.get_by_label("Reason for this review decision (fictional only)").fill(
+            "Approved the exact fictional correction and retained its original evidence.")
+        page.get_by_role("checkbox", name="I reviewed the exact request and confirm this decision.").check()
+        page.get_by_role("button", name="Record amendment review").click()
+        expect(page.get_by_text("Applied version 2", exact=True)).to_be_visible()
+        page.reload()
+        expect(page.get_by_text("Applied version 2", exact=True)).to_be_visible()
+        page.goto(fixtures.ORIGIN + "/customer/")
+        page.get_by_role("button", name="Sign out").click()
+        self._family_login(page, expect)
+        self.assertEqual(page.goto(family_url).status, 200)
+        expect(page.get_by_role("heading", name="Effective submitted version 2", exact=True)).to_be_visible()
+        page.get_by_role("link", name="Read current effective version", exact=True).click()
+        expect(page.get_by_text("$39,000.00", exact=False)).to_be_visible()
+        page.get_by_role("link", name="Read original version 1", exact=True).click()
+        expect(page.get_by_role("heading", name="Original submitted version 1", exact=True)).to_be_visible()
+        expect(page.get_by_text("$40,000.00", exact=False)).to_be_visible()
+        for width in (320, 768, 1280):
+            page.set_viewport_size({"width": width, "height": 900})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+        for model in (SyntheticFinalSubmission, SyntheticFinalSubmissionAudit, SyntheticPaymentEvent,
+                      SyntheticAmendmentDecision, FictionalNeedDecision):
+            self.assertEqual(_database_readback(model.objects.count), 1)
+        print("PASS: separately authorized correction, approved effective version reload, preserved original and payment history", flush=True)

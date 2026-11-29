@@ -90,11 +90,13 @@ def read_saved_need_preview(
         return None
     submitted = None
     if draft.status == AidApplication.STATUS_SUBMITTED:
-        from jireh.financial_aid.synthetic_final_submission import read_director_final_submission
+        from jireh.financial_aid.synthetic_amendments import read_effective_director_submission
 
-        submitted = read_director_final_submission(
+        submitted = read_effective_director_submission(
             user=user, school_id=school.pk, academic_year_id=year.pk, application_id=draft.pk,
         )
+        if submitted["withdrawn"]:
+            return {"status": "withdrawn", "effective_version": submitted["version"]}
     if submitted is None and contributor_review_pending(draft.pk):
         return {"status": "held"}
     if questionnaire_revision is None or getattr(settings, "JIREH_SYNTHETIC_QUESTIONNAIRE_STORAGE", False) is not True:
@@ -108,7 +110,7 @@ def read_saved_need_preview(
     except ImportError:
         return {"status": "unavailable"}
     try:
-        plan = submitted.plan if submitted is not None else read_fictional_school_plan(
+        plan = submitted["plan"] if submitted is not None else read_fictional_school_plan(
             user=user, school_id=school.pk, academic_year_id=year.pk, fixture_scope=fixture_scope,
         )
         if plan is None or (expected_plan_revision is not None
@@ -149,6 +151,7 @@ def read_saved_need_preview(
     # decrypted documents, credentials or school-authorized decisions.
     return {
         "status": "available",
+        **({"effective_version": submitted["version"]} if submitted is not None else {}),
         "questionnaire_id": result.questionnaire_id,
         "questionnaire_revision": result.questionnaire_revision,
         "plan_id": result.plan_id,

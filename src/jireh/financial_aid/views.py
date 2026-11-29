@@ -5,7 +5,6 @@ read-only: no raw family finances, document content, awards or mutations.
 The explicit authenticated fixture profile may expose revision-bound assessment metadata.
 """
 
-from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.http import Http404, JsonResponse
@@ -100,18 +99,16 @@ def staff_application_detail(request, school_id, academic_year_id, application_i
 
     submission_receipt = None
     if application.status == AidApplication.STATUS_SUBMITTED:
-        from .synthetic_final_submission import (
-            read_director_final_submission, receipt_metadata, snapshot_evidence,
-        )
+        from .synthetic_amendments import read_effective_director_submission
+        from .synthetic_final_submission import receipt_metadata
 
         try:
-            snapshot = read_director_final_submission(
+            effective = read_effective_director_submission(
                 user=request.user, school_id=school.pk, academic_year_id=academic_year_id,
                 application_id=application.pk,
             )
-            evidence = snapshot_evidence(snapshot, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
-            selected_ids = sorted(child["student_id"] for child in evidence["children"])
-            submission_receipt = receipt_metadata(snapshot)
+            selected_ids = sorted(child["student_id"] for child in effective["children"])
+            submission_receipt = receipt_metadata(effective["original_submission"])
         except (SubmissionContractError, QuestionnaireValidationError):
             return JsonResponse({"detail": "Submitted record unavailable."}, status=503)
     else:
@@ -131,6 +128,8 @@ def staff_application_detail(request, school_id, academic_year_id, application_i
     }
     if submission_receipt is not None:
         case["submission_receipt"] = submission_receipt
+        case["effective_version"] = effective["version"]
+        case["withdrawn"] = effective["withdrawn"]
     if financial:
         from jireh.runtime.customer_assessment import read_authenticated_case_assessment
 

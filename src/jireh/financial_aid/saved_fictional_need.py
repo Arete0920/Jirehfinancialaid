@@ -252,27 +252,29 @@ def calculate_saved_fictional_need(*, user, context, catalog, key, fixture_scope
         raise Http404("Fictional assessment unavailable.")
     submitted = None
     if draft.status == AidApplication.STATUS_SUBMITTED:
-        from .synthetic_final_submission import read_director_final_submission, snapshot_evidence
+        from .synthetic_amendments import read_effective_director_submission
 
-        submitted = read_director_final_submission(
-            user=user, school_id=school.pk, academic_year_id=year.pk, application_id=draft.pk,
+        submitted = read_effective_director_submission(
+            user=user, school_id=school.pk, academic_year_id=year.pk, application_id=draft.pk, key=key,
         )
+        if submitted["withdrawn"]:
+            raise SavedFictionalNeedError("saved_need_application_withdrawn")
         if context.changed_income_review is not None:
             raise SavedFictionalNeedError("saved_need_submitted_evidence_read_only")
     if submitted is None and fixture_scope is not None and contributor_review_pending(draft.pk):
         raise SavedFictionalNeedError("saved_need_contributor_review_pending")
-    plan_row = submitted.plan if submitted is not None else read_fictional_school_plan(
+    plan_row = submitted["plan"] if submitted is not None else read_fictional_school_plan(
         user=user, school_id=school.pk, academic_year_id=year.pk, fixture_scope=fixture_scope,
     )
     if plan_row is None or plan_row.revision != context.plan_revision:
         raise SavedFictionalNeedError("saved_need_plan_revision_unavailable")
     if submitted is not None:
-        if submitted.questionnaire_revision != context.questionnaire_revision:
+        original = submitted["original_submission"]
+        if original.questionnaire_revision != context.questionnaire_revision:
             raise SavedFictionalNeedError("saved_need_questionnaire_revision_unavailable")
-        evidence = snapshot_evidence(submitted, key)
-        questionnaire_id, questionnaire_revision = submitted.questionnaire_id, submitted.questionnaire_revision
-        selected = [UUID(child["student_id"]) for child in evidence["children"]]
-        answers = evidence["answers"]
+        questionnaire_id, questionnaire_revision = original.questionnaire_id, original.questionnaire_revision
+        selected = [UUID(child["student_id"]) for child in submitted["children"]]
+        answers = submitted["answers"]
     else:
         snapshot = SyntheticQuestionnaireDraft.objects.filter(application=draft).first()
         if snapshot is None or snapshot.revision != context.questionnaire_revision:

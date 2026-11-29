@@ -38,6 +38,8 @@ def _need(user, draft, scope, metadata, *, submitted=None):
     from jireh.schools.saved_need_workspace import SavedNeedFixture
     from jireh.schools.workspace_questionnaire import fictional_questionnaire_policy
 
+    if submitted is not None and submitted["withdrawn"]:
+        return {"status": "withdrawn", "effective_version": submitted["version"]}
     fixture = getattr(settings, "JIREH_SAVED_NEED_FIXTURE", None)
     if (type(fixture) is not SavedNeedFixture
             or (fixture.school_id, fixture.household_id, fixture.academic_year_id) != scope
@@ -47,7 +49,7 @@ def _need(user, draft, scope, metadata, *, submitted=None):
     if submitted is None and contributor_review_pending(draft.pk):
         return {"status": "held"}
     try:
-        plan = submitted.plan if submitted is not None else read_fictional_school_plan(
+        plan = submitted["plan"] if submitted is not None else read_fictional_school_plan(
             user=user, school_id=draft.school_id, academic_year_id=draft.academic_year_id,
             fixture_scope=scope,
         )
@@ -72,6 +74,7 @@ def _need(user, draft, scope, metadata, *, submitted=None):
         return {"status": "unavailable"}
     return {
         "status": "available", "questionnaire_revision": result.questionnaire_revision,
+        **({"effective_version": submitted["version"]} if submitted is not None else {}),
         "plan_revision": result.plan_revision,
         "calculation_version": result.regional_need.calculation_version,
         "dataset_sha256": result.regional_need.dataset_sha256,
@@ -102,9 +105,9 @@ def read_authenticated_case_assessment(request, school_id, academic_year_id, app
         return None
     submitted = None
     if draft.status == AidApplication.STATUS_SUBMITTED:
-        from jireh.financial_aid.synthetic_final_submission import read_director_final_submission
+        from jireh.financial_aid.synthetic_amendments import read_effective_director_submission
 
-        submitted = read_director_final_submission(
+        submitted = read_effective_director_submission(
             user=request.user, school_id=school.pk, academic_year_id=academic_year_id,
             application_id=draft.pk,
         )
@@ -112,13 +115,13 @@ def read_authenticated_case_assessment(request, school_id, academic_year_id, app
         user=request.user, school_id=school.pk, academic_year_id=academic_year_id,
         application_id=draft.pk, fixture_scope=scope,
     )
-    handoff = (submitted.settlement.attempt.handoff if submitted is not None
+    handoff = (submitted["original_submission"].settlement.attempt.handoff if submitted is not None
                else current_prepayment_handoff(draft, metadata.questionnaire_revision))
     need = _need(request.user, draft, scope, metadata, submitted=submitted)
     fictional_decision = None
     if handoff and (submitted is not None or need["status"] == "available") and decision_authorized(request.user):
         latest = _journal(draft).first()
-        plan = submitted.plan if submitted is not None else read_fictional_school_plan(
+        plan = submitted["plan"] if submitted is not None else read_fictional_school_plan(
             user=request.user, school_id=school.pk, academic_year_id=academic_year_id,
             revision=need["plan_revision"], fixture_scope=scope,
         )
@@ -128,9 +131,10 @@ def read_authenticated_case_assessment(request, school_id, academic_year_id, app
             "amount_cents": latest.amount_cents if latest and latest.handoff_id == handoff.pk else None,
             "budget": decision_budget_for_plan(plan) if plan is not None and submitted is None else None,
             "can_record": submitted is None,
+            **({"source_version": 1} if submitted is not None else {}),
         }
         if submitted is not None and (latest is None or latest.handoff_id != handoff.pk
-                                     or latest.questionnaire_revision != submitted.questionnaire_revision):
+                                     or latest.questionnaire_revision != submitted["original_submission"].questionnaire_revision):
             fictional_decision = None
     result = {
         "fictional_only": True,
@@ -144,6 +148,8 @@ def read_authenticated_case_assessment(request, school_id, academic_year_id, app
         "need": need,
         "prepayment_handoff_current": submitted is None and handoff is not None,
         "submitted_snapshot": submitted is not None,
+        **({"effective_version": submitted["version"], "withdrawn": submitted["withdrawn"]}
+           if submitted is not None else {}),
         "fictional_decision": fictional_decision,
         "combined_recommendation": "unavailable",
         "award_decision_available": False,

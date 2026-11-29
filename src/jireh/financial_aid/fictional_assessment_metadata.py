@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from django.conf import settings
 from django.db.models import Exists, F, OuterRef
 from django.http import Http404
 
@@ -55,12 +54,12 @@ def read_fictional_assessment_metadata(*, user, school_id, academic_year_id, app
         status=AidApplication.STATUS_SUBMITTED, **case_scope,
     ).exists()
     if submitted:
-        from .synthetic_final_submission import read_director_final_submission, snapshot_evidence
+        from .synthetic_amendments import read_effective_director_submission
 
-        snapshot = read_director_final_submission(
+        evidence = read_effective_director_submission(
             user=user, school_id=school.pk, academic_year_id=academic_year_id, application_id=application_id,
         )
-        evidence = snapshot_evidence(snapshot, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+        snapshot = evidence["original_submission"]
         return FictionalAssessmentMetadata(
             application_id=application_id, school_id=school.pk, academic_year_id=academic_year_id,
             questionnaire_revision=snapshot.questionnaire_revision,

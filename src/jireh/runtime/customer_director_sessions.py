@@ -65,6 +65,9 @@ def _director_credentials(user, school_id):
         ).exclude(
             content_type__app_label="schools", content_type__model="fictionalcontributorexception",
             codename="view_fictionalcontributorexception",
+        ).exclude(
+            content_type__app_label="financial_aid", content_type__model="syntheticamendmentdecision",
+            codename="review_synthetic_submission_amendment",
         )
     if permissions.exists():
         return DirectorWebAuthnCredential.objects.none()

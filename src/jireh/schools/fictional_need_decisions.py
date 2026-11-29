@@ -244,7 +244,7 @@ def read_signed_family_decision(*, user, school_id, household_id, year_id):
             application=application, handoff_id=snapshot.settlement.attempt.handoff_id,
             questionnaire_id=snapshot.questionnaire_id, questionnaire_revision=snapshot.questionnaire_revision,
         ).first()
-        return {"revision": row.revision, "amount_cents": row.amount_cents} if row is not None else None
+        return {"revision": row.revision, "amount_cents": row.amount_cents, "source_version": 1} if row is not None else None
     row = _current(school_id, year_id).filter(
         application__household_id=household_id, application__status=AidApplication.STATUS_DRAFT,
         handoff__confirmation__actor_user_id=user.pk,
