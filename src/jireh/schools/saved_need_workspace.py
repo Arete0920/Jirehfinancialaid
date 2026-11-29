@@ -22,6 +22,7 @@ from jireh.financial_aid.school_plan_revisions import (
     read_fictional_school_plan, record_fictional_school_plan,
 )
 from jireh.financial_aid.synthetic_questionnaire_preview import require_synthetic_questionnaire_preview
+from jireh.financial_aid.submission_contract import SubmissionContractError
 from .demo_seed import DEMO_SCHOOL_A_CODE
 from .grant_admin import _lock_authorized_school
 from .workspace_contributor_exception import contributor_review_pending
@@ -83,11 +84,18 @@ def read_saved_need_preview(
     _lock_authorized_school(actor=user, school_id=school.pk)
     draft = AidApplication.objects.for_school(school.pk).filter(
         pk=application_id, academic_year=year, household_id=fixture.household_id,
-        household__is_active=True, status=AidApplication.STATUS_DRAFT,
+        household__is_active=True, status__in=(AidApplication.STATUS_DRAFT, AidApplication.STATUS_SUBMITTED),
     ).first()
     if draft is None:
         return None
-    if contributor_review_pending(draft.pk):
+    submitted = None
+    if draft.status == AidApplication.STATUS_SUBMITTED:
+        from jireh.financial_aid.synthetic_final_submission import read_director_final_submission
+
+        submitted = read_director_final_submission(
+            user=user, school_id=school.pk, academic_year_id=year.pk, application_id=draft.pk,
+        )
+    if submitted is None and contributor_review_pending(draft.pk):
         return {"status": "held"}
     if questionnaire_revision is None or getattr(settings, "JIREH_SYNTHETIC_QUESTIONNAIRE_STORAGE", False) is not True:
         return {"status": "unavailable"}
@@ -100,7 +108,7 @@ def read_saved_need_preview(
     except ImportError:
         return {"status": "unavailable"}
     try:
-        plan = read_fictional_school_plan(
+        plan = submitted.plan if submitted is not None else read_fictional_school_plan(
             user=user, school_id=school.pk, academic_year_id=year.pk, fixture_scope=fixture_scope,
         )
         if plan is None or (expected_plan_revision is not None
@@ -130,7 +138,7 @@ def read_saved_need_preview(
                 plan.as_plan(), result.cost, committed_aid_cents=scenario_committed_aid_cents,
                 proposed_aid_cents=scenario_proposed_aid_cents,
             )
-    except (SavedFictionalNeedError, QuestionnaireValidationError, CandidateAssessmentError,
+    except (SavedFictionalNeedError, QuestionnaireValidationError, CandidateAssessmentError, SubmissionContractError,
             AnnualSchoolPlanError, ValidationError, OSError, UnicodeError, json.JSONDecodeError):
         return {"status": "unavailable"}
     # This is a need-only hypothetical projection, not an adopted award rule.

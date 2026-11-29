@@ -231,6 +231,20 @@ def read_signed_family_decision(*, user, school_id, household_id, year_id):
     if not School.objects.select_for_update().filter(pk=school_id, is_active=True).exists():
         raise Http404()
     require_household_access(user, school_id=school_id, household_id=household_id)
+    application = AidApplication.objects.for_school(school_id).filter(
+        household_id=household_id, academic_year_id=year_id, status=AidApplication.STATUS_SUBMITTED,
+    ).first()
+    if application is not None:
+        from jireh.financial_aid.synthetic_final_submission import read_fictional_final_submission
+
+        snapshot = read_fictional_final_submission(
+            user=user, school_id=school_id, household_id=household_id, academic_year_id=year_id,
+        )
+        row = _current(school_id, year_id).filter(
+            application=application, handoff_id=snapshot.settlement.attempt.handoff_id,
+            questionnaire_id=snapshot.questionnaire_id, questionnaire_revision=snapshot.questionnaire_revision,
+        ).first()
+        return {"revision": row.revision, "amount_cents": row.amount_cents} if row is not None else None
     row = _current(school_id, year_id).filter(
         application__household_id=household_id, application__status=AidApplication.STATUS_DRAFT,
         handoff__confirmation__actor_user_id=user.pk,

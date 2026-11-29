@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from uuid import UUID
 
+from django.conf import settings
 from django.db.models import Exists, F, OuterRef
 from django.http import Http404
 
@@ -49,6 +50,24 @@ def read_fictional_assessment_metadata(*, user, school_id, academic_year_id, app
             raise Http404("Fictional assessment metadata unavailable.")
         case_scope = {"household_id": fixture_scope[1]}
     school = require_aid_director_access(user, school_id=school_id)
+    submitted = AidApplication.objects.for_school(school.pk).filter(
+        pk=application_id, academic_year_id=academic_year_id,
+        status=AidApplication.STATUS_SUBMITTED, **case_scope,
+    ).exists()
+    if submitted:
+        from .synthetic_final_submission import read_director_final_submission, snapshot_evidence
+
+        snapshot = read_director_final_submission(
+            user=user, school_id=school.pk, academic_year_id=academic_year_id, application_id=application_id,
+        )
+        evidence = snapshot_evidence(snapshot, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+        return FictionalAssessmentMetadata(
+            application_id=application_id, school_id=school.pk, academic_year_id=academic_year_id,
+            questionnaire_revision=snapshot.questionnaire_revision,
+            has_selected_student=bool(evidence["children"]), has_active_document_metadata=bool(evidence["documents"]),
+            has_pending_document_removal=False, has_historical_confirmation=True,
+            has_confirmation_at_saved_revision=True, has_fictional_receipt=False,
+        )
     documents = FinancialDocument.objects.for_school(school.pk).filter(
         application_id=OuterRef("pk"), household_id=OuterRef("household_id"),
     )

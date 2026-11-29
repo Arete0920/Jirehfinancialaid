@@ -246,37 +246,56 @@ def calculate_saved_fictional_need(*, user, context, catalog, key, fixture_scope
     draft = AidApplication.objects.for_school(school.pk).select_for_update().filter(
         pk=context.application_id, academic_year_id=year.pk,
         household__school_id=school.pk, household__is_active=True,
-        status=AidApplication.STATUS_DRAFT, **case_scope,
+        status__in=(AidApplication.STATUS_DRAFT, AidApplication.STATUS_SUBMITTED), **case_scope,
     ).first()
     if draft is None:
         raise Http404("Fictional assessment unavailable.")
-    if fixture_scope is not None and contributor_review_pending(draft.pk):
+    submitted = None
+    if draft.status == AidApplication.STATUS_SUBMITTED:
+        from .synthetic_final_submission import read_director_final_submission, snapshot_evidence
+
+        submitted = read_director_final_submission(
+            user=user, school_id=school.pk, academic_year_id=year.pk, application_id=draft.pk,
+        )
+        if context.changed_income_review is not None:
+            raise SavedFictionalNeedError("saved_need_submitted_evidence_read_only")
+    if submitted is None and fixture_scope is not None and contributor_review_pending(draft.pk):
         raise SavedFictionalNeedError("saved_need_contributor_review_pending")
-    plan_row = read_fictional_school_plan(
+    plan_row = submitted.plan if submitted is not None else read_fictional_school_plan(
         user=user, school_id=school.pk, academic_year_id=year.pk, fixture_scope=fixture_scope,
     )
     if plan_row is None or plan_row.revision != context.plan_revision:
         raise SavedFictionalNeedError("saved_need_plan_revision_unavailable")
-    snapshot = SyntheticQuestionnaireDraft.objects.filter(application=draft).first()
-    if snapshot is None or snapshot.revision != context.questionnaire_revision:
-        raise SavedFictionalNeedError("saved_need_questionnaire_revision_unavailable")
-    event = snapshot.events.filter(revision=snapshot.revision).first()
-    if event is None or not HouseholdAccess.objects.filter(
-        household_id=draft.household_id, user_id=event.actor_user_id,
-        user__is_active=True, is_active=True,
-    ).exists():
-        raise SavedFictionalNeedError("saved_need_source_grant_unavailable")
-    selected = list(AidApplicationStudent.objects.for_school(school.pk).active().filter(
-        application=draft,
-        household_student__household_id=draft.household_id,
-        household_student__student__school_id=school.pk,
-    ).values_list("household_student__student_id", flat=True)[:3])
+    if submitted is not None:
+        if submitted.questionnaire_revision != context.questionnaire_revision:
+            raise SavedFictionalNeedError("saved_need_questionnaire_revision_unavailable")
+        evidence = snapshot_evidence(submitted, key)
+        questionnaire_id, questionnaire_revision = submitted.questionnaire_id, submitted.questionnaire_revision
+        selected = [UUID(child["student_id"]) for child in evidence["children"]]
+        answers = evidence["answers"]
+    else:
+        snapshot = SyntheticQuestionnaireDraft.objects.filter(application=draft).first()
+        if snapshot is None or snapshot.revision != context.questionnaire_revision:
+            raise SavedFictionalNeedError("saved_need_questionnaire_revision_unavailable")
+        event = snapshot.events.filter(revision=snapshot.revision).first()
+        if event is None or not HouseholdAccess.objects.filter(
+            household_id=draft.household_id, user_id=event.actor_user_id,
+            user__is_active=True, is_active=True,
+        ).exists():
+            raise SavedFictionalNeedError("saved_need_source_grant_unavailable")
+        selected = list(AidApplicationStudent.objects.for_school(school.pk).active().filter(
+            application=draft,
+            household_student__household_id=draft.household_id,
+            household_student__student__school_id=school.pk,
+        ).values_list("household_student__student_id", flat=True)[:3])
+        questionnaire_id, questionnaire_revision = snapshot.pk, snapshot.revision
+        answers = _decrypt(snapshot, draft, key)
     if len(selected) != len(assignments) or set(selected) != set(assignments):
         raise SavedFictionalNeedError("saved_need_grade_scope_mismatch")
 
     plan = plan_row.as_plan()
     cost = family_education_cost(plan, tuple(assignments[child] for child in selected))
-    totals = _financial_totals(_decrypt(snapshot, draft, key), catalog=catalog, context=context)
+    totals = _financial_totals(answers, catalog=catalog, context=context)
     region = resolve_fictional_hud_area(
         geography=context.geography, crosswalk=context.crosswalk,
         expected_hud_fiscal_year=context.regional_policy.dataset_year,
@@ -307,7 +326,7 @@ def calculate_saved_fictional_need(*, user, context, catalog, key, fixture_scope
         proposed_aid_cents=context.scenario_proposed_aid_cents,
     )
     return SavedFictionalNeedResult(
-        school.pk, year.pk, draft.pk, snapshot.pk, snapshot.revision,
+        school.pk, year.pk, draft.pk, questionnaire_id, questionnaire_revision,
         plan_row.pk, plan_row.revision, cost, need, projection,
         baseline_regional_need=baseline, changed_income_review=review,
     )

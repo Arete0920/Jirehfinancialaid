@@ -4,7 +4,7 @@ This route is included exclusively by disposable Django test settings. No
 financial fields, attachments, consent, submission or payment are exposed.
 """
 
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.views.decorators.cache import never_cache
@@ -56,6 +56,8 @@ def family_annual_draft(request, school_id, household_id, academic_year_id):
         return JsonResponse({"detail": "Forbidden."}, status=403)
     except (Http404, AcademicYear.DoesNotExist):
         return JsonResponse({"detail": "Not found."}, status=404)
+    except ValidationError:
+        return JsonResponse({"detail": "Only an existing draft may be resumed."}, status=409)
 
     return JsonResponse(
         {

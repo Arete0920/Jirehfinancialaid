@@ -22,7 +22,9 @@ from jireh.financial_aid.fictional_school_questions import (
 )
 from jireh.financial_aid.questionnaire_candidate import V1_ENUM_CHOICES
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
-from jireh.financial_aid.services import selected_student_ids_for_draft
+from jireh.financial_aid.models import AidApplication
+from jireh.financial_aid.services import _require_existing_application, selected_student_ids_for_draft
+from jireh.financial_aid.submission_contract import SubmissionContractError
 from .customer_workspace import _page
 
 _SECTIONS = (
@@ -258,9 +260,30 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
         user=request.user, school_id=school_id, household_id=household_id,
         academic_year_id=academic_year_id,
     )
-    draft, _ = selected_student_ids_for_draft(**scope)
     if request.GET:
         return HttpResponse("Query parameters are not accepted.", status=400)
+    draft = _require_existing_application(**scope)
+    if draft.status == AidApplication.STATUS_SUBMITTED:
+        if request.method == "POST":
+            return HttpResponse("Submitted applications are read-only.", status=409)
+        from jireh.financial_aid.synthetic_application_review import _financial_sections
+        from jireh.financial_aid.synthetic_final_submission import (
+            read_fictional_final_submission, receipt_metadata, snapshot_evidence,
+        )
+
+        try:
+            snapshot = read_fictional_final_submission(**scope)
+            evidence = snapshot_evidence(snapshot, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+        except (SubmissionContractError, QuestionnaireValidationError):
+            return _unavailable()
+        return _page(
+            request, "questionnaire", household=draft.household, year=draft.academic_year,
+            submitted=True, submission_receipt=receipt_metadata(snapshot),
+            saved_revision=snapshot.questionnaire_revision,
+            submitted_sections=_financial_sections(evidence["answers"]),
+            submitted_school_questions=evidence["school_questions"],
+        )
+    draft, _ = selected_student_ids_for_draft(**scope)
     # This optional dependency must not break the existing basic local demo.
     try:
         from jireh.financial_aid.synthetic_questionnaire_storage import (

@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from jireh.runtime.customer_family_sessions import nonprivileged_family_account
 from jireh.runtime.customer_financial_policy import financial_scope_allowed
-from jireh.schools.models import HouseholdAccess
+from jireh.schools.models import GrantTransitionEvent, HouseholdAccess
 from jireh.schools.workspace_contributor_exception import contributor_review_pending
 from .models import SyntheticConsentReceipt, SyntheticPendingPayment
 from .submission_contract import (
@@ -44,7 +44,10 @@ def _current_collection(draft, grant):
     return SyntheticConsentReceipt.objects.filter(
         application=draft, grant=grant, grant_epoch=grant.updated_at,
         review__isnull=True, withdrawn_at__isnull=True,
-    ).first()
+    ).annotate(grant_changed=models.Exists(GrantTransitionEvent.objects.filter(
+        grant_kind=GrantTransitionEvent.KIND_HOUSEHOLD, grant_id=models.OuterRef("grant_id"),
+        created_at__gt=models.OuterRef("created_at"),
+    ))).filter(grant_changed=False).first()
 
 
 def current_review_receipt(draft, review):
@@ -56,12 +59,15 @@ def current_review_receipt(draft, review):
         return None
     return SyntheticConsentReceipt.objects.filter(
         application=draft, review=review, grant__user_id=review.actor_user_id,
-        grant__household_id=draft.household_id, grant__is_active=True,
+        grant__household_id=draft.household_id, grant__is_active=True, grant__user__is_active=True,
         grant_epoch=models.F("grant__updated_at"), withdrawn_at__isnull=True,
         collection__application=draft, collection__grant_id=models.F("grant_id"),
         collection__grant_epoch=models.F("grant_epoch"), collection__review__isnull=True,
         collection__withdrawn_at__isnull=True,
-    ).first()
+    ).annotate(grant_changed=models.Exists(GrantTransitionEvent.objects.filter(
+        grant_kind=GrantTransitionEvent.KIND_HOUSEHOLD, grant_id=models.OuterRef("grant_id"),
+        created_at__gt=models.OuterRef("collection__created_at"),
+    ))).filter(grant_changed=False).first()
 
 
 def require_collection_for_intake(draft, user):
@@ -82,7 +88,12 @@ def _prior(draft, grant, action_id):
 
 
 def _current(row, grant):
-    return row.withdrawn_at is None and row.grant_epoch == grant.updated_at
+    since = row.collection.created_at if row.collection_id else row.created_at
+    return (row.withdrawn_at is None and row.grant_epoch == grant.updated_at
+            and not GrantTransitionEvent.objects.filter(
+                grant_kind=GrantTransitionEvent.KIND_HOUSEHOLD, grant_id=grant.pk,
+                created_at__gt=since,
+            ).exists())
 
 
 @transaction.atomic

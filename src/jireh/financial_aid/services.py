@@ -90,6 +90,32 @@ def selected_student_ids_for_draft(
     return draft, list(student_ids)
 
 
+def _require_existing_application(*, user, school_id, household_id, academic_year_id):
+    """Authorize a current household grant before reading draft or submitted history."""
+    household = require_household_access(user, school_id=school_id, household_id=household_id)
+    application = AidApplication.objects.for_school(household.school_id).filter(
+        household_id=household.pk, academic_year_id=academic_year_id,
+        academic_year__school_id=household.school_id,
+        status__in=(AidApplication.STATUS_DRAFT, AidApplication.STATUS_SUBMITTED),
+    ).first()
+    if application is None:
+        raise Http404("Application not found.")
+    return application
+
+
+def selected_student_ids_for_application(**scope):
+    application = _require_existing_application(**scope)
+    if application.status == AidApplication.STATUS_DRAFT:
+        return selected_student_ids_for_draft(**scope)
+    from django.conf import settings
+    from uuid import UUID
+    from .synthetic_final_submission import read_fictional_final_submission, snapshot_evidence
+
+    snapshot = read_fictional_final_submission(**scope)
+    evidence = snapshot_evidence(snapshot, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+    return application, sorted(UUID(child["student_id"]) for child in evidence["children"])
+
+
 def _locked_selection_draft(*, user, school_id, household_id, academic_year_id):
     # Serialize against grant revocation and other saved-evidence mutations.
     scope = dict(user=user, school_id=school_id, household_id=household_id,
@@ -176,8 +202,11 @@ def remove_student_from_draft(*, user, school_id, household_id, academic_year_id
 
 def child_selection_commands(*, user, school_id, household_id, academic_year_id):
     """Authorized readback of current action identifiers; never financial answers."""
-    draft = _require_existing_draft(user=user, school_id=school_id, household_id=household_id,
-                                    academic_year_id=academic_year_id)
+    scope = dict(user=user, school_id=school_id, household_id=household_id, academic_year_id=academic_year_id)
+    draft = _require_existing_application(**scope)
+    if draft.status == AidApplication.STATUS_SUBMITTED:
+        application, selected = selected_student_ids_for_application(**scope)
+        return application, {str(student_id): {"selected": True} for student_id in selected}, True
     frozen = SyntheticAidSubmission.objects.filter(application_id=draft.pk).exists()
     rows = AidApplicationStudent.objects.for_school(draft.school_id).filter(
         application=draft, household_student__household_id=draft.household_id,

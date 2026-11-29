@@ -1,9 +1,4 @@
-"""Minimal annual household aid draft (no financial data or fee execution).
-
-An application is unique per school, academic year and household. DRAFT is
-the *only* valid lifecycle state until an authorized submission workflow,
-consent, payment policy and audit semantics are specified and tested.
-"""
+"""Scoped annual evidence; final submission is isolated fictional acceptance only."""
 
 import uuid
 
@@ -24,6 +19,7 @@ from jireh.schools.models import (
 
 class AidApplication(UUIDStampedModel):
     STATUS_DRAFT = "DRAFT"
+    STATUS_SUBMITTED = "SUBMITTED"
 
     school = models.ForeignKey(
         School, on_delete=models.PROTECT, related_name="aid_applications"
@@ -42,13 +38,16 @@ class AidApplication(UUIDStampedModel):
     status = models.CharField(
         max_length=24,
         default=STATUS_DRAFT,
-        choices=[(STATUS_DRAFT, "Draft")],
+        choices=[(STATUS_DRAFT, "Draft"), (STATUS_SUBMITTED, "Submitted (fictional acceptance)")],
     )
 
     objects = ScopedQuerySet.as_manager()
 
     class Meta:
         constraints = [
+            models.CheckConstraint(
+                condition=Q(status__in=["DRAFT", "SUBMITTED"]), name="jireh_aid_valid_state",
+            ),
             models.UniqueConstraint(
                 fields=["school", "academic_year", "household"],
                 name="jireh_aid_one_household_year",
@@ -57,6 +56,19 @@ class AidApplication(UUIDStampedModel):
 
     def clean(self):
         super().clean()
+        previous = type(self).objects.filter(pk=self.pk).first() if not self._state.adding else None
+        if previous is not None and previous.status == self.STATUS_SUBMITTED:
+            if (self.status, self.school_id, self.household_id, self.academic_year_id, self.created_by_id) != (
+                previous.status, previous.school_id, previous.household_id,
+                previous.academic_year_id, previous.created_by_id,
+            ):
+                raise ValidationError("Submitted application identity and state are immutable.")
+        if self.status == self.STATUS_SUBMITTED and (
+            self._state.adding or not SyntheticFinalSubmissionAudit.objects.filter(
+                submission__application_id=self.pk,
+            ).exists()
+        ):
+            raise ValidationError("Submitted state requires its original snapshot and audit.")
         if self.school_id and self.academic_year_id:
             if self.academic_year.school_id != self.school_id:
                 raise ValidationError(
@@ -788,6 +800,7 @@ class SyntheticPendingPayment(UUIDStampedModel):
     fee_currency = models.CharField(max_length=3)
     fee_obligation_key = models.CharField(max_length=100)
     invalidated_at = models.DateTimeField(null=True, blank=True)
+    intake_window = models.ForeignKey("SyntheticIntakeWindow", on_delete=models.PROTECT, null=True, blank=True)
 
     class Meta:
         constraints = [
@@ -923,3 +936,126 @@ class SyntheticPaymentEvent(UUIDStampedModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Payment event history is immutable.")
+
+
+class SyntheticIntakeWindow(UUIDStampedModel):
+    """Immutable fixture intake episode; reopening never extends an old attempt."""
+
+    academic_year = models.ForeignKey(AcademicYear, on_delete=models.PROTECT)
+    version = models.PositiveIntegerField()
+    opens_at = models.DateTimeField()
+    closes_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["academic_year", "version"], name="jireh_intake_year_version"),
+            models.CheckConstraint(condition=Q(version__gt=0), name="jireh_intake_version_positive"),
+            models.CheckConstraint(condition=Q(closes_at__gt=models.F("opens_at")), name="jireh_intake_order"),
+        ]
+
+    def clean(self):
+        super().clean()
+        last = type(self).objects.filter(academic_year_id=self.academic_year_id).order_by("-version").first()
+        if self.version != (last.version + 1 if last else 1):
+            raise ValidationError("Intake changes require the next immutable episode.")
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Intake episodes are immutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Intake history is immutable.")
+
+
+class SyntheticFinalSubmission(UUIDStampedModel):
+    """Original encrypted submitted evidence, never a live provider-paid record."""
+
+    application = models.OneToOneField(AidApplication, on_delete=models.PROTECT, related_name="final_submission")
+    action_id = models.UUIDField(unique=True)
+    actor_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    consent = models.ForeignKey(SyntheticConsentReceipt, on_delete=models.PROTECT)
+    settlement = models.OneToOneField(SyntheticPaymentEvent, on_delete=models.PROTECT)
+    questionnaire = models.ForeignKey(SyntheticQuestionnaireDraft, on_delete=models.PROTECT)
+    questionnaire_revision = models.PositiveIntegerField()
+    review_digest = models.CharField(max_length=64)
+    questionnaire_ciphertext = models.BinaryField(max_length=32796, editable=False)
+    evidence_ciphertext = models.BinaryField(max_length=65564, editable=False)
+    selection_ids = models.JSONField()
+    document_ids = models.JSONField()
+    plan = models.ForeignKey(FictionalSchoolPlanRevision, on_delete=models.PROTECT, null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(questionnaire_revision__gt=0), name="jireh_final_revision_positive"),
+        ]
+
+    def clean(self):
+        super().clean()
+        from re import fullmatch
+        from jireh.runtime.customer_family_sessions import nonprivileged_family_account
+        from .synthetic_final_submission import fixture_final_submission_allowed, snapshot_evidence
+
+        if not all((self.application_id, self.consent_id, self.settlement_id, self.questionnaire_id)):
+            return
+        app, consent, event, questionnaire = self.application, self.consent, self.settlement, self.questionnaire
+        if (not fixture_final_submission_allowed(app.school_id, app.household_id, app.academic_year_id)
+                or app.status != AidApplication.STATUS_DRAFT or not app.school.is_active or not app.household.is_active
+                or self.action_id is None or self.action_id.int == 0
+                or not fullmatch(r"[0-9a-f]{64}", self.review_digest or "")
+                or questionnaire.application_id != app.pk or self.questionnaire_revision != questionnaire.revision
+                or bytes(self.questionnaire_ciphertext) != bytes(questionnaire.ciphertext)
+                or not 28 < len(self.evidence_ciphertext) <= 65564
+                or consent.application_id != app.pk or consent.grant.user_id != self.actor_user_id
+                or not consent.grant.is_active or consent.grant_epoch != consent.grant.updated_at
+                or consent.withdrawn_at is not None or consent.review_id is None
+                or consent.review.state_digest != self.review_digest
+                or consent.review.questionnaire_id != questionnaire.pk
+                or consent.review.questionnaire_revision != self.questionnaire_revision
+                or event.attempt.application_id != app.pk or event.attempt.consent_receipt_id != consent.pk
+                or event.kind != SyntheticPaymentEvent.SETTLED or event.amount_cents != 5500 or event.currency != "USD"
+                or not nonprivileged_family_account(self.actor_user)):
+            raise ValidationError("Invalid fictional submitted evidence.")
+        selections = sorted(str(value) for value in app.student_selections.active().values_list("pk", flat=True))
+        documents = sorted(str(value) for value in app.document_records.filter(
+            state=FinancialDocument.STATE_ACTIVE,
+        ).values_list("pk", flat=True))
+        if not selections or not documents or self.selection_ids != selections or self.document_ids != documents:
+            raise ValidationError("Submitted evidence must preserve the exact reviewed roster and documents.")
+        if self.plan_id and (self.plan.school_id, self.plan.academic_year_id) != (app.school_id, app.academic_year_id):
+            raise ValidationError("Submitted school policy scope mismatch.")
+        # Authenticate the manifest while the external key is available. The
+        # database guards protect relationships and history, not key possession.
+        from .submission_contract import SubmissionContractError
+        try:
+            snapshot_evidence(self, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+        except SubmissionContractError:
+            raise ValidationError("Invalid encrypted submitted evidence.") from None
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Submitted evidence is immutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Submitted evidence is immutable.")
+
+
+class SyntheticFinalSubmissionAudit(UUIDStampedModel):
+    """Required append-only transition event, containing no financial answers."""
+
+    submission = models.OneToOneField(SyntheticFinalSubmission, on_delete=models.PROTECT, related_name="audit")
+    actor_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+
+    def clean(self):
+        super().clean()
+        if self.submission_id and self.submission.actor_user_id != self.actor_user_id:
+            raise ValidationError("Submission audit actor mismatch.")
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Submission audit is immutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Submission audit is immutable.")

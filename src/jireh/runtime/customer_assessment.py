@@ -23,6 +23,7 @@ from jireh.financial_aid.saved_fictional_need import (
     SavedFictionalNeedContext, SavedFictionalNeedError, calculate_saved_fictional_need,
 )
 from jireh.financial_aid.school_plan_revisions import read_fictional_school_plan
+from jireh.financial_aid.submission_contract import SubmissionContractError
 from jireh.financial_aid.synthetic_prepayment_handoff import current_prepayment_handoff
 from jireh.schools.demo_seed import DEMO_SCHOOL_A_CODE
 from jireh.schools.fictional_need_decisions import _journal, decision_authorized, decision_budget_for_plan
@@ -32,7 +33,7 @@ from .customer_director_sessions import director_session_authorized
 from .customer_financial_policy import financial_profile_available, financial_scope_allowed
 
 
-def _need(user, draft, scope, metadata):
+def _need(user, draft, scope, metadata, *, submitted=None):
     # Import lazily: the existing workspace imports its assessment helpers.
     from jireh.schools.saved_need_workspace import SavedNeedFixture
     from jireh.schools.workspace_questionnaire import fictional_questionnaire_policy
@@ -43,10 +44,10 @@ def _need(user, draft, scope, metadata):
             or draft.school.code != DEMO_SCHOOL_A_CODE
             or metadata.questionnaire_revision is None):
         return {"status": "unavailable"}
-    if contributor_review_pending(draft.pk):
+    if submitted is None and contributor_review_pending(draft.pk):
         return {"status": "held"}
     try:
-        plan = read_fictional_school_plan(
+        plan = submitted.plan if submitted is not None else read_fictional_school_plan(
             user=user, school_id=draft.school_id, academic_year_id=draft.academic_year_id,
             fixture_scope=scope,
         )
@@ -66,7 +67,7 @@ def _need(user, draft, scope, metadata):
                 **fictional_planning_context(),
             ), fixture_scope=scope,
         )
-    except (SavedFictionalNeedError, QuestionnaireValidationError, CandidateAssessmentError,
+    except (SavedFictionalNeedError, QuestionnaireValidationError, CandidateAssessmentError, SubmissionContractError,
             AnnualSchoolPlanError, ValidationError, OSError, UnicodeError, json.JSONDecodeError):
         return {"status": "unavailable"}
     return {
@@ -92,23 +93,32 @@ def read_authenticated_case_assessment(request, school_id, academic_year_id, app
     school = _lock_authorized_school(actor=request.user, school_id=school_id)
     draft = AidApplication.objects.for_school(school.pk).filter(
         pk=application_id, academic_year_id=academic_year_id, household__is_active=True,
-        status=AidApplication.STATUS_DRAFT,
+        status__in=(AidApplication.STATUS_DRAFT, AidApplication.STATUS_SUBMITTED),
     ).first()
     if draft is None:
         raise Http404()
     scope = (school.pk, draft.household_id, academic_year_id)
     if not financial_scope_allowed(*scope):
         return None
+    submitted = None
+    if draft.status == AidApplication.STATUS_SUBMITTED:
+        from jireh.financial_aid.synthetic_final_submission import read_director_final_submission
+
+        submitted = read_director_final_submission(
+            user=request.user, school_id=school.pk, academic_year_id=academic_year_id,
+            application_id=draft.pk,
+        )
     metadata = read_fictional_assessment_metadata(
         user=request.user, school_id=school.pk, academic_year_id=academic_year_id,
         application_id=draft.pk, fixture_scope=scope,
     )
-    handoff = current_prepayment_handoff(draft, metadata.questionnaire_revision)
-    need = _need(request.user, draft, scope, metadata)
+    handoff = (submitted.settlement.attempt.handoff if submitted is not None
+               else current_prepayment_handoff(draft, metadata.questionnaire_revision))
+    need = _need(request.user, draft, scope, metadata, submitted=submitted)
     fictional_decision = None
-    if handoff and need["status"] == "available" and decision_authorized(request.user):
+    if handoff and (submitted is not None or need["status"] == "available") and decision_authorized(request.user):
         latest = _journal(draft).first()
-        plan = read_fictional_school_plan(
+        plan = submitted.plan if submitted is not None else read_fictional_school_plan(
             user=request.user, school_id=school.pk, academic_year_id=academic_year_id,
             revision=need["plan_revision"], fixture_scope=scope,
         )
@@ -116,8 +126,12 @@ def read_authenticated_case_assessment(request, school_id, academic_year_id, app
             "handoff_id": str(handoff.pk),
             "revision": latest.revision if latest else 0,
             "amount_cents": latest.amount_cents if latest and latest.handoff_id == handoff.pk else None,
-            "budget": decision_budget_for_plan(plan) if plan is not None else None,
+            "budget": decision_budget_for_plan(plan) if plan is not None and submitted is None else None,
+            "can_record": submitted is None,
         }
+        if submitted is not None and (latest is None or latest.handoff_id != handoff.pk
+                                     or latest.questionnaire_revision != submitted.questionnaire_revision):
+            fictional_decision = None
     result = {
         "fictional_only": True,
         "questionnaire_revision": metadata.questionnaire_revision,
@@ -126,9 +140,10 @@ def read_authenticated_case_assessment(request, school_id, academic_year_id, app
         "has_pending_document_removal": metadata.has_pending_document_removal,
         "has_historical_confirmation": metadata.has_historical_confirmation,
         "has_confirmation_at_saved_revision": metadata.has_confirmation_at_saved_revision,
-        "contributor_review_pending": contributor_review_pending(draft.pk),
+        "contributor_review_pending": submitted is None and contributor_review_pending(draft.pk),
         "need": need,
-        "prepayment_handoff_current": handoff is not None,
+        "prepayment_handoff_current": submitted is None and handoff is not None,
+        "submitted_snapshot": submitted is not None,
         "fictional_decision": fictional_decision,
         "combined_recommendation": "unavailable",
         "award_decision_available": False,

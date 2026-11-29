@@ -14,6 +14,7 @@ from uuid import UUID
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
 from django.http import Http404, HttpResponse, JsonResponse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
@@ -22,6 +23,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from .document_lifecycle import (
     DocumentLifecycleError, SyntheticDocumentPolicy, create_synthetic_document,
     read_synthetic_document, delete_synthetic_document,
+    _authorized_document_read,
 )
 # Encrypted document support is optional in the existing localhost demo:
 # a missing preproduction cryptography wheel must not break other demo routes.
@@ -175,20 +177,20 @@ def _body_key(request):
 @never_cache
 @require_GET
 def list_fictional_documents(request, school_id, household_id, academic_year_id):
-    """Read metadata only, after current family grant and DRAFT checks."""
+    """Read draft metadata or the submitted manifest after current family authority."""
     try:
         _guard(request)
-        draft = _draft(request, school_id, household_id, academic_year_id)
-        records = list(
-            FinancialDocument.objects.for_school(draft.school_id)
-            .filter(
-                application=draft,
-                household_id=draft.household_id,
-                state=FinancialDocument.STATE_ACTIVE,
+        with transaction.atomic():
+            draft, evidence = _authorized_document_read(
+                user=request.user, school_id=school_id, household_id=household_id,
+                academic_year_id=academic_year_id,
             )
-            .order_by("version")
-            .values("id", "version", "category", "byte_count")[:51]
-        )
+            records = evidence["documents"] if evidence is not None else list(
+                FinancialDocument.objects.for_school(draft.school_id)
+                .filter(application=draft, household_id=draft.household_id,
+                        state=FinancialDocument.STATE_ACTIVE)
+                .order_by("version").values("id", "version", "category", "byte_count")[:51]
+            )
     except (PermissionDenied, Http404, ValueError) as exc:
         return _error(exc)
     return JsonResponse({
@@ -239,7 +241,6 @@ def read_fictional_document(
     """Read only this household's authenticated, integrity-checked fixture."""
     try:
         _guard(request)
-        _draft(request, school_id, household_id, academic_year_id)
         data = read_synthetic_document(
             user=request.user, school_id=school_id, household_id=household_id,
             academic_year_id=academic_year_id, document_id=document_id,
