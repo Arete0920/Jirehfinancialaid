@@ -515,8 +515,19 @@ class CustomerFinancialPortalTests(TransactionTestCase):
         next_consent = affirm_review(new_digest)
         next_attempt = prepare_pending_payment(**(prepare | {"handoff_id": next_handoff.pk}))
         self.assertEqual(next_attempt.consent_receipt_id, next_consent.pk)
-        withdraw_pending_payment(**scope, attempt_id=attempt.pk)
+        withdraw = {"action": "withdraw_attempt", "attempt_id": str(attempt.pk), "confirmed": "yes"}
+        self.assertEqual(self.form("consent", withdraw, csrf=False).status_code, 403)
+        self.assertEqual(self.form("consent", withdraw | {"confirmed": "no"}).status_code, 400)
+        self.assertEqual(self.form("consent", withdraw | {"attempt_id": str(uuid4())}).status_code, 404)
+        self.assertEqual(self.form("consent", withdraw, scope=self.other_scope).status_code, 404)
+        self.assertEqual(self.form("consent", withdraw).status_code, 302)
         self.assertEqual(refresh_pending_payment(**scope).pk, next_attempt.pk)
+        self.assertContains(self.get(self.client, self.url("review")), "Withdraw fictional payment readiness")
+        current_withdrawal = withdraw | {"attempt_id": str(next_attempt.pk)}
+        self.assertEqual(self.form("consent", current_withdrawal).status_code, 302)
+        self.assertEqual(self.form("consent", current_withdrawal).status_code, 302)
+        self.assertIsNone(refresh_pending_payment(**scope))
+        self.assertContains(self.get(self.client, self.url("review")), "Previous attempt is no longer current.")
         # Collection withdrawal invalidates the exact active payment attempt.
         withdraw_consent(**scope, receipt_id=collection.pk)
         next_attempt.refresh_from_db()
