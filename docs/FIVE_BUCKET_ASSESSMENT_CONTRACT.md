@@ -25,3 +25,29 @@ The original CROWN award formula in tests/legacy_crown remains historical regres
 tests/test_assessment_contract.py verifies deterministic output, cap visibility, rounding boundaries, all-five-bucket completeness, exact money types, missing policy, over-ceiling failure, school/year mismatch, immutable results and sanitized errors. Python 3.12, Django 5.2, PostgreSQL 16, browser and SonarCloud checks are mandatory before merge.
 
 Before live calculation: obtain the exact approved per-school methodology (basis definitions, eligibility, exemptions, ratios/caps, rounding, freshness, negative values, fairness/legal review); authenticate the policy version and actor, authorize scoped financial inputs, audit safe metadata and separately accept the school's award workflow. Production release remains NO-GO.
+
+## Submitted household costs — explicit version 2
+
+The submitted assessment service retains `synthetic-submitted-aid-policy-v1`
+and its one-/two-student arithmetic for historical replay. A separately saved
+`synthetic-submitted-aid-policy-v2` uses `synthetic-arithmetic-v2` and requires
+the exact `household_costs` value
+`{"discount_mode":"VERIFIED_PER_STUDENT_AMOUNTS"}`. Its result schema is
+`synthetic-submitted-assessment-v2`.
+
+Every selected student must have a pinned-plan grade, an explicit verified
+discount between zero and that grade's tuition, and an explicit need allocation.
+All selected students must be covered exactly once; their need allocations must
+sum to the existing regional need calculation. V2 does not infer a sibling rate,
+allocation or eligibility rule. Full explicit discounts can produce valid zero
+need; the financial, geography, allowance, provenance and freshness checks still
+apply. Missing allowance or policy remains unavailable, including for a household
+whose net tuition is zero. Existing manifest and encrypted-evidence size bounds
+still apply.
+
+The director sees a cost-policy requirement when the current saved policy cannot
+assess the selected household. Existing assessment history remains readable using
+its original policy. Student decisions, budget serialization, the one annual
+5,500-cent payment obligation, and the separate fixed demonstration offer keep
+their existing contracts. These configurable fictional rules do not establish
+commercial methodology or award authority.

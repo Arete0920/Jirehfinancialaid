@@ -8,7 +8,7 @@ from re import fullmatch
 from types import SimpleNamespace
 from uuid import UUID
 
-from .annual_school_plan import AnnualSchoolPlanError, family_education_cost
+from .annual_school_plan import AnnualSchoolPlanError, allocated_family_education_cost, family_education_cost
 from .assessment_contract import BucketCalculationRule, CandidateAssessmentError, CandidateAssessmentPolicy, _VERSION, calculate_candidate_assessment
 from .buckets import AidBucket
 from .hud_area_lookup import (
@@ -96,15 +96,22 @@ def policy_digest(payload):
 
 
 def validate_policy(payload):
-    exact(payload, ("schema", "currency", "calculation_version", "financial", "need", "bucket_rules", "limits",
-                    "stacking", "unresolved_evidence", "budget_source", "context_max_age_seconds",
-                    "assessment_max_age_seconds", "adjustments", "permissions"))
-    if (payload["schema"] != "synthetic-submitted-aid-policy-v1" or payload["currency"] != "USD"
-            or payload["calculation_version"] != "synthetic-arithmetic-v1"
+    explicit_costs = type(payload) is dict and payload.get("schema") == "synthetic-submitted-aid-policy-v2"
+    names = ("schema", "currency", "calculation_version", "financial", "need", "bucket_rules", "limits",
+             "stacking", "unresolved_evidence", "budget_source", "context_max_age_seconds",
+             "assessment_max_age_seconds", "adjustments", "permissions")
+    exact(payload, names + (("household_costs",) if explicit_costs else ()))
+    if (payload["schema"] not in ("synthetic-submitted-aid-policy-v1", "synthetic-submitted-aid-policy-v2")
+            or payload["currency"] != "USD"
+            or payload["calculation_version"] != ("synthetic-arithmetic-v2" if explicit_costs else "synthetic-arithmetic-v1")
             or payload["unresolved_evidence"] != "WITHHOLD_ALL"
             or payload["budget_source"] != "PINNED_PLAN_ANNUAL_AID_BUDGET"
             or payload["permissions"] != PERMISSIONS):
         fail("policy_invalid")
+    if explicit_costs:
+        exact(payload["household_costs"], ("discount_mode",))
+        if payload["household_costs"]["discount_mode"] != "VERIFIED_PER_STUDENT_AMOUNTS":
+            fail("policy_invalid")
     financial = payload["financial"]
     exact(financial, ("reporting_year", "balance_date", "min_cents", "max_cents", "categories"))
     integer(financial["reporting_year"], 1, 9999)
@@ -162,6 +169,14 @@ def validate_policy(payload):
     if type(payload["adjustments"]["allow_zero_release_from_historical_assessment"]) is not bool:
         fail("policy_invalid")
     return deepcopy(payload)
+
+
+def household_cost_supported(payload, student_count):
+    """Expose the saved cost contract's capability without selecting a policy."""
+    validate_policy(payload)
+    if type(student_count) is not int or student_count < 1:
+        fail("integer_invalid")
+    return payload["schema"] == "synthetic-submitted-aid-policy-v2" or student_count <= 2
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -367,8 +382,10 @@ def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog):
     if not instant(fixture.context_observed_at) <= instant(fixture.context_verified_at) <= at:
         fail("fixture_invalid")
     context_until = fixture.context_observed_at + timedelta(seconds=payload["context_max_age_seconds"])
-    if type(fixture.students) is not tuple or not 1 <= len(fixture.students) <= 2 or len(fixture.students) > fixture.children:
+    if type(fixture.students) is not tuple or not fixture.students or len(fixture.students) > fixture.children:
         fail("fixture_invalid")
+    if not household_cost_supported(payload, len(fixture.students)):
+        fail("household_cost_policy_required")
     selected = {child["selection_id"] for child in evidence["children"]}
     students = sorted(fixture.students, key=lambda row: str(row.selection_id))
     if (any(type(row) is not SubmittedAidStudent for row in students)
@@ -381,7 +398,10 @@ def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog):
             fail("grade_invalid")
         integer(row.allocated_sibling_discount_cents, 0, rates[row.grade_band_code])
         integer(row.allocated_need_cents, 0, rates[row.grade_band_code] - row.allocated_sibling_discount_cents)
-    cost = family_education_cost(plan, tuple(row.grade_band_code for row in students))
+    grades = tuple(row.grade_band_code for row in students)
+    explicit_costs = payload["schema"] == "synthetic-submitted-aid-policy-v2"
+    cost = (allocated_family_education_cost(plan, grades, tuple(row.allocated_sibling_discount_cents for row in students))
+            if explicit_costs else family_education_cost(plan, grades))
     if sum(row.allocated_sibling_discount_cents for row in students) != cost.discount_cents:
         fail("discount_allocation_invalid")
     financial = payload["financial"]
@@ -395,7 +415,8 @@ def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog):
     need = calculate_fictional_regional_need(inputs=FictionalRegionalNeedInput(region, fixture.adults, fixture.children, True,
         totals["income"], totals["assets"], totals["liabilities"], cost.net_tuition_cents), table=fixture.allowance_table,
         policy=FictionalRegionalNeedPolicy(**{name: need_policy[name] for name in ("dataset_version", "dataset_year",
-            "dataset_sha256", "income_contribution_bps", "asset_contribution_bps", "rounding")}))
+            "dataset_sha256", "income_contribution_bps", "asset_contribution_bps", "rounding")}),
+        allow_zero_tuition=explicit_costs)
     if sum(row.allocated_need_cents for row in students) != need.unmet_tuition_cents:
         fail("need_allocation_invalid")
     rules = payload["bucket_rules"]
@@ -443,7 +464,8 @@ def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog):
             student["recommendation_cents"] = None
             for bucket in student["buckets"]:
                 bucket["recommendation_cents"] = None
-    result = {"schema": "synthetic-submitted-assessment-v1", "source_version": fixture.source_version,
+    result = {"schema": "synthetic-submitted-assessment-v2" if explicit_costs else "synthetic-submitted-assessment-v1",
+        "source_version": fixture.source_version,
         "policy_sha256": policy_digest(payload), "plan_id": str(fixture.plan_id), "school_budget_cents": plan.annual_aid_budget_cents,
         "ready": ready, "students": output, "household_recommendation_cents": total}
     valid_until = min(expirations) if ready else at + timedelta(seconds=payload["assessment_max_age_seconds"])

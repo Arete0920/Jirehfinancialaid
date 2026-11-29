@@ -28,7 +28,7 @@ from .models import (
 )
 from .submitted_aid_policy import (
     BUCKETS, PERMISSIONS, SubmittedAidError, SubmittedAidFixture, canonical, digest_value, evaluate_fixture,
-    exact, fail, fixture_digest, fixture_from_json, fixture_json, integer, instant, policy_digest,
+    exact, fail, fixture_digest, fixture_from_json, fixture_json, household_cost_supported, integer, instant, policy_digest,
     uuid_string, uuid_value, validate_policy, version,
 )
 from .submission_contract import SubmissionContractError
@@ -757,7 +757,12 @@ def _case_projection(original, user, key, *, director):
     separate = director and original.actor_user_id != user.pk and not HouseholdAccess.objects.filter(
         household_id=app.household_id, user_id=user.pk, is_active=True).exists()
     decide = bool(writable and separate and aid_authorized(user, app.school_id, PERMISSIONS["decide"]))
-    can_assess = bool(writable and separate and not state["withdrawn"] and aid_authorized(user, app.school_id, PERMISSIONS["assess"]))
+    assessment_authorized = bool(writable and separate and not state["withdrawn"]
+        and aid_authorized(user, app.school_id, PERMISSIONS["assess"]))
+    unavailable_reason = ("submitted_aid_household_cost_policy_required"
+        if not state["withdrawn"] and (head is None or not household_cost_supported(head.policy_payload, len(state["children"])))
+        else None)
+    can_assess = assessment_authorized and unavailable_reason is None
     results = {row["selection_id"]: row for row in latest["students"]} if latest else {}
     students = []
     for child in state["children"]:
@@ -785,7 +790,8 @@ def _case_projection(original, user, key, *, director):
         "current_policy": head, "assessment": latest, "assessments": assessments, "students": students,
         "approved_total_cents": sum(row.amount_cents for row in rows),
         "recommended_total_cents": latest["totals"]["recommendation_cents"] if latest and latest["current"] else None,
-        "history": history, "can_assess": can_assess}
+        "history": history, "can_assess": can_assess, "assessment_authorized": assessment_authorized,
+        "assessment_unavailable_reason": unavailable_reason}
 
 
 @transaction.atomic

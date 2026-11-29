@@ -1,5 +1,6 @@
 """Opt-in browser acceptance of the existing fixture-only financial profile."""
 import base64
+from copy import deepcopy
 from dataclasses import asdict
 from datetime import date, timedelta
 from hashlib import sha256
@@ -17,12 +18,14 @@ from django.urls import reverse
 from django.utils import timezone
 
 from jireh.schools.demo_seed import DEMO_SCHOOL_A_CODE
-from jireh.schools.models import Student
+from jireh.schools.models import DirectorWebAuthnCredential, Student
 from jireh.schools.operator_browser_acceptance import _database_readback, _https_server
 from jireh.schools.saved_need_workspace import SavedNeedFixture
 from jireh.schools.services import link_student_to_household
 from . import test_customer_director_sessions as fixtures
 from . import test_customer_financial_portal as financial
+from . import test_submitted_aid as submitted_fixtures
+from .test_submitted_aid_readers import SubmittedAidReaderFixture
 from .annual_school_plan import FICTIONAL_15145_PLAN
 from .models import (
     AidApplication, FictionalNeedDecision, SyntheticAidOffer, SyntheticAidSubmission,
@@ -594,3 +597,112 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
                           SyntheticStudentAidDecision, SyntheticStudentAidDecisionAudit):
                 self.assertEqual(_database_readback(model.objects.count), 1)
         print("PASS: explicit submitted-v2 assessment, independent student/bucket decision, matching family/case/school totals", flush=True)
+
+
+@override_settings(**(financial.CustomerFinancialPortalTests._overridden_settings | submitted_fixtures._SETTINGS))
+class ThreeStudentSubmittedAidBrowserAcceptance(
+        submitted_fixtures.ThreeStudentFixtureMixin, SubmittedAidReaderFixture, TransactionTestCase):
+    """Exercise the changed three-child workflow using the existing HTTPS harness."""
+
+    _family_login = AuthenticatedFinancialBrowserAcceptance._family_login
+    _director_login = AuthenticatedFinancialBrowserAcceptance._director_login
+
+    def setUp(self):
+        self.setUpTestData()
+        super().setUp()
+        self.credential = DirectorWebAuthnCredential.objects.get(grant=self.grant, credential_id_digest=self.digest)
+
+    def test_three_student_assessment_and_decisions(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        legacy = deepcopy(self.payload)
+        legacy.update(schema="synthetic-submitted-aid-policy-v1", calculation_version="synthetic-arithmetic-v1")
+        legacy.pop("household_costs")
+        self.next_policy(legacy)
+        family_url = fixtures.ORIGIN + self.family()
+        case_url = fixtures.ORIGIN + self.case_url()
+        case_page = fixtures.ORIGIN + self.case_url(page=True)
+        queue_url = fixtures.ORIGIN + reverse("jireh_workspace_director", args=(self.school.pk, self.year.pk))
+        original_fingerprint = (tuple(self.original.selection_ids), sha256(bytes(self.original.questionnaire_ciphertext)).hexdigest())
+        message = "Assessment is unavailable until the school records a cost policy covering every selected child."
+        with _https_server(fixtures.RP) as (port, pin, _), sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True, args=[
+                "--no-proxy-server",
+                f"--host-resolver-rules=MAP {fixtures.RP}:443 127.0.0.1:{port}, MAP * ~NOTFOUND",
+                f"--ignore-certificate-errors-spki-list={pin}",
+            ])
+            try:
+                context = browser.new_context(service_workers="block")
+                context.route("**/*", lambda route: route.continue_()
+                              if route.request.url.startswith(fixtures.ORIGIN + "/") else route.abort())
+                page = context.new_page()
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                self._family_login(page, expect)
+                self.assertEqual(page.goto(family_url).status, 200)
+                expect(page.locator("#submitted-aid-policy-unavailable")).to_have_text(message)
+                expect(page.locator("table[data-aid-student]")).to_have_count(3)
+                self.assertEqual(page.goto(case_url).status, 403)
+                page.goto(fixtures.ORIGIN + "/customer/")
+                page.get_by_role("button", name="Sign out").click()
+                expect(page.get_by_role("heading", name="Family sign-in")).to_be_visible(timeout=15000)
+                self._director_login(context, page, expect, case_url)
+                self.assertEqual(page.goto(case_page).status, 200)
+                expect(page.locator("#submitted-aid-policy-unavailable")).to_have_text(message)
+                expect(page.get_by_role("button", name="Record submitted assessment", exact=True)).to_have_count(0)
+
+                # Only trusted server-side test setup publishes the explicit school policy.
+                _database_readback(lambda: self.next_policy(self.payload))
+                page.reload()
+                expect(page.locator("#submitted-aid-policy-unavailable")).to_have_count(0)
+                panel = page.get_by_role("region", name="Submitted aid assessment and school decisions")
+                panel.get_by_label("Saved school policy:", exact=True).select_option(str(self.policy_record.pk))
+                fixture = self.aid_fixture
+                choice = f"{fixture.fixture_id}:{fixture.fixture_revision}:{sha256(canonical(fixture_json(fixture))).hexdigest()}"
+                panel.get_by_label("Registered fictional evidence:", exact=True).select_option(choice)
+                panel.get_by_role("checkbox", name="Record an assessment using this saved policy and registered evidence.", exact=True).check()
+                panel.get_by_role("button", name="Record submitted assessment", exact=True).click()
+                expect(page.get_by_role("heading", name="Saved submitted aid assessment", exact=True)).to_be_visible()
+                page.get_by_role("link", name="Return to application case", exact=True).click()
+                expect(page.locator("table[data-aid-student]")).to_have_count(3)
+                for selection in self.selections:
+                    need = page.locator(f'table[data-aid-student="{selection.pk}"] tr[data-aid-bucket="need"]')
+                    need.get_by_role("link", name="Record decision", exact=True).click()
+                    page.get_by_label("Fictional school decision amount (USD):", exact=True).fill("100.00")
+                    page.get_by_label("Reason for this decision or adjustment (fictional only):", exact=True).fill(
+                        "FICTIONAL decision against the reviewed three-child assessment.")
+                    page.get_by_role("checkbox", name="I reviewed this assessment and explicitly authorize the amount entered.", exact=True).check()
+                    page.get_by_role("button", name="Record fictional school decision", exact=True).click()
+                    expect(page.get_by_role("heading", name="Submitted aid assessment and school decisions")).to_be_visible()
+                page.reload()
+                expect(page.locator("#submitted-aid-approved-total")).to_have_text("$300.00")
+                response = page.goto(case_url)
+                self.assertEqual(response.status, 200)
+                aid = response.json()["financial_evidence"]["submitted_aid"]
+                self.assertEqual(len(aid["students"]), 3)
+                self.assertEqual(aid["approved_total_cents"], 30000)
+                self.assertEqual(aid["recommended_total_cents"], 435000)
+                self.assertEqual(len(aid["history"]), 3)
+                self.assertEqual(page.goto(queue_url).status, 200)
+                expect(page.locator("#submitted-aid-school-total")).to_have_text("$300.00")
+                page.goto(fixtures.ORIGIN + "/customer/")
+                page.get_by_role("button", name="Sign out").click()
+                expect(page.get_by_role("heading", name="Family sign-in")).to_be_visible(timeout=15000)
+                self._family_login(page, expect)
+                self.assertEqual(page.goto(family_url).status, 200)
+                page.reload()
+                expect(page.locator("#submitted-aid-approved-total")).to_have_text("$300.00")
+                expect(page.locator("table[data-aid-student]")).to_have_count(3)
+                self.assertEqual(errors, [])
+            finally:
+                browser.close()
+
+        self.original.refresh_from_db()
+        self.assertEqual((tuple(self.original.selection_ids), sha256(bytes(self.original.questionnaire_ciphertext)).hexdigest()),
+                         original_fingerprint)
+        self.assertEqual(list(SyntheticPaymentEvent.objects.values_list("amount_cents", flat=True)), [5500])
+        self.assertEqual(SyntheticFinalSubmission.objects.count(), 1)
+        self.assertEqual(SyntheticSubmittedAssessment.objects.get().result_payload["schema"], "synthetic-submitted-assessment-v2")
+        self.assertEqual(SyntheticStudentAidDecision.objects.count(), 3)
+        self.assertEqual(SyntheticStudentAidDecisionAudit.objects.count(), 3)
+        print("PASS: three-child policy admission, explicit assessment, one annual fee, and matching reloaded decisions", flush=True)

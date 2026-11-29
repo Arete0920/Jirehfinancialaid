@@ -2,8 +2,10 @@
 
 No database driver is imported and no SQL is executed. Root supplies the actual
 NOLOGIN function-owner identifier and executes the returned statements inside
-one migration transaction, after financial_aid 0023 and schools 0028 and before
+one migration transaction, after financial_aid 0024 and schools 0028 and before
 admitting either HTTP profile.
+The captured source head identifies the original baseline; each routine's
+source file and hash identify subsequent reviewed migration replacements.
 Role creation, temporary ownership-transfer prerequisites and exact EXECUTE/
 table grants belong to the root-owned installation, not this source generator.
 """

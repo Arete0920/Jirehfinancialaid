@@ -21,6 +21,7 @@ from .workspace_amendments import _valid_post
 
 _LABELS = {"need": "Need", "mission": "Mission", "marketing": "Marketing/enrollment",
            "merit": "Merit", "hardship": "Hardship"}
+_HOUSEHOLD_COST_MESSAGE = "Assessment is unavailable until the school records a cost policy covering every selected child."
 
 
 def _service():
@@ -99,6 +100,9 @@ def aid_readback(projection):
     return {"application_id": str(original.application_id), "submission_id": str(original.pk),
             "source_version": projection["source_version"], "withdrawn": projection["withdrawn"],
             "current_policy": _policy(projection["current_policy"]), "can_assess": projection["can_assess"],
+            "assessment_unavailable_reason": projection["assessment_unavailable_reason"],
+            "assessment_unavailable_message": (_HOUSEHOLD_COST_MESSAGE
+                if projection["assessment_unavailable_reason"] == "submitted_aid_household_cost_policy_required" else None),
             "assessment": _assessment(projection["assessment"]),
             "assessments": [_assessment(view) for view in projection["assessments"]],
             "students": students, "history": history,
@@ -106,7 +110,8 @@ def aid_readback(projection):
             "approved_total": _money(projection["approved_total_cents"]),
             "recommended_total_cents": projection["recommended_total_cents"],
             "recommended_total": _money(projection["recommended_total_cents"]),
-            "visible": bool(projection["current_policy"] or projection["assessment"] or history or projection["can_assess"])}
+            "visible": bool(projection["current_policy"] or projection["assessment"] or history
+                            or projection["can_assess"] or projection["assessment_unavailable_reason"])}
 
 
 def aid_summary(summary):
@@ -121,6 +126,8 @@ def aid_summary(summary):
 
 def _failure(exc, *, reading=False):
     code = str(exc)
+    if code == "submitted_aid_household_cost_policy_required":
+        return HttpResponse(_HOUSEHOLD_COST_MESSAGE, status=409)
     unavailable = (reading or isinstance(exc, OSError) or "integrity" in code
                    or code in ("questionnaire_key_invalid", "questionnaire_integrity_failed"))
     return HttpResponse("Submitted aid evidence unavailable. Try again later." if unavailable else
@@ -219,6 +226,8 @@ def workspace_record_submitted_assessment(request, school_id, academic_year_id, 
     try:
         projection = service.read_director_aid_decisions(**scope)
         if not projection["can_assess"]:
+            if projection["assessment_authorized"] and projection["assessment_unavailable_reason"]:
+                return HttpResponse(_HOUSEHOLD_COST_MESSAGE, status=409)
             raise PermissionDenied()
         form = assessment_form(request, school_id, academic_year_id, application_id, aid_readback(projection), request.POST)
     except (service.SubmittedAidError, SubmissionContractError, QuestionnaireValidationError, OSError) as exc:

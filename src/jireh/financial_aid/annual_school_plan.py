@@ -123,6 +123,27 @@ def family_education_cost(
     return FictionalFamilyEducationCost(sum(tuition), discount, plan.required_fee_cents * len(tuition))
 
 
+def allocated_family_education_cost(
+    plan: FictionalAnnualSchoolPlan, grade_band_codes: tuple[str, ...],
+    allocated_discount_cents: tuple[int, ...],
+) -> FictionalFamilyEducationCost:
+    """Price every selected student using explicitly verified discount amounts."""
+    if (type(plan) is not FictionalAnnualSchoolPlan or type(grade_band_codes) is not tuple
+            or not grade_band_codes or any(type(code) is not str for code in grade_band_codes)
+            or type(allocated_discount_cents) is not tuple
+            or len(allocated_discount_cents) != len(grade_band_codes)):
+        raise AnnualSchoolPlanError("family_plan_invalid")
+    rates = {band.code: band.tuition_cents for band in plan.grade_bands}
+    if any(code not in rates for code in grade_band_codes):
+        raise AnnualSchoolPlanError("family_grade_band_unknown")
+    tuition = tuple(rates[code] for code in grade_band_codes)
+    if any(not _nonnegative_integer(discount) or discount > amount
+           for discount, amount in zip(allocated_discount_cents, tuition, strict=True)):
+        raise AnnualSchoolPlanError("family_discount_allocation_invalid")
+    return FictionalFamilyEducationCost(sum(tuition), sum(allocated_discount_cents),
+                                       plan.required_fee_cents * len(tuition))
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class FictionalAwardProjection:
     net_tuition_after_aid_cents: int

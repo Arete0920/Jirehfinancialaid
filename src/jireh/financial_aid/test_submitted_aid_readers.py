@@ -314,6 +314,57 @@ class SubmittedAidReaderTests(SubmittedAidReaderFixture, TestCase):
 
 
 @override_settings(**(financial.CustomerFinancialPortalTests._overridden_settings | core._SETTINGS))
+class ThreeStudentSubmittedAidReaderTests(core.ThreeStudentFixtureMixin, SubmittedAidReaderFixture, TestCase):
+    def assert_cost_policy_required(self):
+        message = "Assessment is unavailable until the school records a cost policy covering every selected child."
+        data = self.case_data()
+        self.assertFalse(data["can_assess"])
+        self.assertEqual(data["assessment_unavailable_reason"], "submitted_aid_household_cost_policy_required")
+        for client, url in ((self.family_client, self.family()),
+                            (self.director_client, self.case_url(page=True))):
+            page = self.get(client, url)
+            self.assertContains(page, message)
+            self.assertNotContains(page, "Record submitted assessment")
+        url = self.aid_url("record_submitted_assessment")
+        denied = self.html_post(url, self.assessment_fields())
+        self.assertContains(denied, message, status_code=409)
+        self.assertNotContains(denied, "Reload the case", status_code=409)
+        self.assertNotContains(denied, "submitted_aid_", status_code=409)
+        self.assertEqual(self.html_post(url, self.assessment_fields(), client=self.family_client).status_code, 403)
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+
+    def test_missing_or_two_student_policy_explains_why_assessment_is_unavailable(self):
+        with patch("jireh.financial_aid.submitted_aid._policy_head", return_value=None):
+            self.assert_cost_policy_required()
+        legacy = deepcopy(self.payload)
+        legacy.update(schema="synthetic-submitted-aid-policy-v1", calculation_version="synthetic-arithmetic-v1")
+        legacy.pop("household_costs")
+        self.next_policy(legacy)
+        self.assert_cost_policy_required()
+        self.next_policy(self.payload)
+        self.assertTrue(self.case_data()["can_assess"])
+        self.assertIsNone(self.case_data()["assessment_unavailable_reason"])
+        self.assertContains(self.get(self.director_client, self.case_url(page=True)), "Record submitted assessment")
+
+    def test_three_student_assessment_decisions_and_one_fee_survive_reader_reload(self):
+        assessment = self.http_assessment()
+        self.assertEqual(assessment.result_payload["schema"], "synthetic-submitted-assessment-v2")
+        case = self.case_data()
+        self.assertEqual({row["selection_id"] for row in case["students"]},
+                         {str(selection.pk) for selection in self.selections})
+        self.assertEqual(case["recommended_total_cents"], 435000)
+        for selection in self.selections:
+            response = self.html_post(self.decision_url(assessment, selection=selection.pk),
+                self.decision_fields(assessment, selection_id=str(selection.pk), amount="100.00"))
+            self.assertEqual(response.status_code, 302, response.content)
+        self.assert_crossview_total(30000, "$300.00")
+        self.assertEqual(len(self.case_data()["history"]), 3)
+        self.assertEqual(SyntheticStudentAidDecision.objects.count(), 3)
+        self.assertEqual(SyntheticStudentAidDecisionAudit.objects.count(), 3)
+        self.assertEqual(list(SyntheticPaymentEvent.objects.values_list("amount_cents", flat=True)), [5500])
+
+
+@override_settings(**(financial.CustomerFinancialPortalTests._overridden_settings | core._SETTINGS))
 class SubmittedAidRetryRouteTests(SubmittedAidReaderFixture, TransactionTestCase):
     def setUp(self):
         self.setUpTestData()

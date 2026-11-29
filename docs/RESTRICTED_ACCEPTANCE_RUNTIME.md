@@ -107,6 +107,16 @@ external replacement requires a worker restart. Legacy income review requires
 an explicit saved-need scenario and opt-in; it is not inferred from a new
 assessment fixture. The fixed $250 demo offer remains separate.
 
+Submitted fixtures may include more than two selected students when their saved
+policy explicitly selects the version-2 per-student cost contract described in
+[FIVE_BUCKET_ASSESSMENT_CONTRACT.md](FIVE_BUCKET_ASSESSMENT_CONTRACT.md).
+Each selected child still needs explicit verified amounts and household allowance
+coverage. Version 1 retains its original one-/two-student calculation. Apply
+financial-aid migration 0024 and reinstall the reviewed SQL boundary before
+admitting this source version: its two validator fingerprints differ. Downgrade
+refuses retained V2 policy or assessment history; recover a matching encrypted
+backup in an isolated target instead.
+
 The customer storage factory reuses `LocalEncryptedClamdBackend` and
 `ClamdInstreamScanner` with the existing 4096-byte fictional-document bound.
 It does not generate encryption keys, create a temporary document root, or use
