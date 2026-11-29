@@ -1,7 +1,9 @@
 """Disposable encrypted questionnaire persistence; no runtime route."""
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from hashlib import sha256
+from hmac import compare_digest
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -133,15 +135,52 @@ def _aad(draft, revision):
     ).encode("ascii")
 
 
-def _decrypt(row, draft, key):
+def _policy_fingerprint(policy):
+    if type(policy) is not FictionalQuestionnairePolicy:
+        raise QuestionnaireValidationError("questionnaire_policy_invalid")
+    try:
+        encoded = json.dumps(asdict(policy), sort_keys=True, separators=(",", ":"),
+                             allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError):
+        raise QuestionnaireValidationError("questionnaire_policy_invalid") from None
+    return sha256(encoded).hexdigest()
+
+
+def _decode_snapshot(row, draft, key):
     data = bytes(row.ciphertext)
     if not 28 < len(data) <= _MAX_BYTES + 28:
         raise QuestionnaireValidationError("questionnaire_integrity_failed")
     try:
         plain = AESGCM(key).decrypt(data[:12], data[12:], _aad(draft, row.revision))
-        return json.loads(plain)
+        decoded = json.loads(plain)
     except (InvalidTag, ValueError, UnicodeDecodeError):
         raise QuestionnaireValidationError("questionnaire_integrity_failed") from None
+
+
+    if type(decoded) is not dict:
+        raise QuestionnaireValidationError("questionnaire_integrity_failed")
+    if "schema" not in decoded:
+        if set(decoded) - {*_SECTIONS, "school_questions"}:
+            raise QuestionnaireValidationError("questionnaire_integrity_failed")
+        return decoded, None
+    if (set(decoded) != {"schema", "answers", "policy_sha256"}
+            or decoded["schema"] != "fictional-questionnaire-policy-v1"
+            or type(decoded["answers"]) is not dict
+            or set(decoded["answers"]) - {*_SECTIONS, "school_questions"}
+            or type(decoded["policy_sha256"]) is not str
+            or len(decoded["policy_sha256"]) != 64
+            or any(c not in "0123456789abcdef" for c in decoded["policy_sha256"])):
+        raise QuestionnaireValidationError("questionnaire_integrity_failed")
+    return decoded["answers"], decoded["policy_sha256"]
+
+
+def _decrypt(row, draft, key):
+    return _decode_snapshot(row, draft, key)[0]
+
+
+def _require_bound_policy(binding, policy):
+    if binding is not None and not compare_digest(binding, _policy_fingerprint(policy)):
+        raise QuestionnaireValidationError("questionnaire_policy_binding_mismatch")
 
 
 @transaction.atomic
@@ -165,8 +204,19 @@ def save_fictional_questionnaire(
     current = row.revision if row else 0
     if current != expected_revision:
         raise QuestionnaireValidationError("questionnaire_revision_conflict")
-    previous = _decrypt(row, draft, key) if row is not None else {}
+    previous, binding = _decode_snapshot(row, draft, key) if row is not None else ({}, None)
+    _require_bound_policy(binding, policy)
     payload = _encode(answers, catalog, policy, draft=draft, previous=previous)
+    # Never retroactively assign a policy to legacy answers. New snapshots
+    # authenticate their exact validation rules inside the existing AEAD scope.
+    if row is None or binding is not None:
+        payload = json.dumps(
+            {"schema": "fictional-questionnaire-policy-v1", "answers": json.loads(payload),
+             "policy_sha256": _policy_fingerprint(policy)},
+            sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+        if len(payload) > _MAX_BYTES:
+            raise QuestionnaireValidationError("questionnaire_size_invalid")
     revision = current + 1
     nonce = os.urandom(12)
     ciphertext = nonce + AESGCM(key).encrypt(nonce, payload, _aad(draft, revision))

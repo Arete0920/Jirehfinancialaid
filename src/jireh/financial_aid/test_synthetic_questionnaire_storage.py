@@ -1,5 +1,6 @@
 """Encrypted synthetic questionnaire acceptance in disposable databases only."""
 import copy
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -22,7 +23,7 @@ from .models import AidApplication, SyntheticQuestionnaireDraft, SyntheticQuesti
 from .questionnaire_validation import QuestionnaireValidationError
 from .services import get_or_create_annual_draft
 from .synthetic_questionnaire_storage import (
-    FictionalQuestionnairePolicy,
+    FictionalQuestionnairePolicy, _aad, _decode_snapshot,
     read_fictional_questionnaire,
     save_fictional_questionnaire,
 )
@@ -118,6 +119,32 @@ class FictionalQuestionnaireStorageTests(TestCase):
         )
         self.draft.refresh_from_db()
         self.assertEqual(self.draft.status, AidApplication.STATUS_DRAFT)
+
+    def test_bound_snapshot_rejects_changed_policy_without_mutation(self):
+        self.save()
+        row = SyntheticQuestionnaireDraft.objects.get(application=self.draft)
+        original = bytes(row.ciphertext)
+        for changed in (replace(self.policy, max_cents=99999999),
+                        replace(self.policy, reporting_year=2025),
+                        replace(self.policy, member_ids=(str(uuid4()),))):
+            with self.assertRaisesRegex(QuestionnaireValidationError, "questionnaire_policy_binding_mismatch"):
+                self.save(1, policy=changed, answers={})
+        row.refresh_from_db()
+        self.assertEqual(bytes(row.ciphertext), original)
+        self.assertEqual(SyntheticQuestionnaireEvent.objects.count(), 1)
+        self.assertEqual(self.save(1), 2)
+
+    def test_legacy_snapshot_remains_readable_without_inventing_policy(self):
+        nonce = os.urandom(12)
+        plain = json.dumps(self.answers).encode("utf-8")
+        row = SyntheticQuestionnaireDraft.objects.create(
+            application=self.draft, revision=1,
+            ciphertext=nonce + AESGCM(self.key).encrypt(nonce, plain, _aad(self.draft, 1)),
+        )
+        self.assertEqual(read_fictional_questionnaire(**self.scope()), (1, self.answers))
+        self.assertEqual(self.save(1), 2)
+        row.refresh_from_db()
+        self.assertEqual(_decode_snapshot(row, self.draft, self.key), (self.answers, None))
 
     def test_invalid_or_stale_values_cannot_mutate_snapshot(self):
         self.save()

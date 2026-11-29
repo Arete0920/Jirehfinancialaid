@@ -4,6 +4,7 @@ import json
 import os
 from hmac import compare_digest
 from re import fullmatch
+from types import SimpleNamespace
 from uuid import UUID
 
 from cryptography.exceptions import InvalidTag
@@ -31,7 +32,7 @@ from .synthetic_final_submission import (
     _locked_case, _read_snapshot, _reload_restricted, _restricted_client,
     read_director_final_submission, snapshot_evidence,
 )
-from .synthetic_questionnaire_storage import _encode, _guard
+from .synthetic_questionnaire_storage import _decode_snapshot, _encode, _guard, _require_bound_policy
 
 _REVIEW_PERMISSION = "review_synthetic_submission_amendment"
 _SECTIONS = ("income", "assets", "liabilities", "expenses")
@@ -413,6 +414,10 @@ def save_correction_proposal(*, action_id, expected_base_version, collection_id,
     if collection is None:
         _error("collection_required")
     base = _effective(original, key, expected_base_version)
+    frozen = SimpleNamespace(revision=original.questionnaire_revision,
+                             ciphertext=original.questionnaire_ciphertext)
+    _, binding = _decode_snapshot(frozen, app, key)
+    _require_bound_policy(binding, policy)
     payload = _encode(answers, catalog, policy, draft=app, previous=base["answers"])
     normalized = json.loads(payload)
     if any(not normalized.get(section) for section in _SECTIONS):
