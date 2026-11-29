@@ -57,8 +57,8 @@ class RoleGrantsTests(unittest.TestCase):
             self.assertEqual(JOURNAL_OWNER[table].update, ("id",))
             self.assertFalse(JOURNAL_OWNER[table].insert)
 
-    def test_grants_allow_redemption_insert_and_id_locks_but_no_revocation(self):
-        self.assertTrue(CUSTOMER["schools_householdaccess"].insert)
+    def test_grants_allow_id_locks_but_no_direct_creation_or_revocation(self):
+        self.assertFalse(CUSTOMER["schools_householdaccess"].insert)
         self.assertEqual(CUSTOMER["schools_householdaccess"].update, ("id",))
         self.assertEqual(CUSTOMER["schools_schoolstaffaccess"].update, ("id",))
         self.assertFalse(CUSTOMER["schools_schoolstaffaccess"].insert)
@@ -84,11 +84,10 @@ class RoleGrantsTests(unittest.TestCase):
         self.assertEqual(OPERATOR["schools_schoolsetupintent"].update, ("id",))
         self.assertFalse(OPERATOR["schools_operatorwebauthnactionintent"].insert)
 
-    def test_customer_redemption_does_not_issue_or_rebind_proofs(self):
-        self.assertEqual(CUSTOMER["schools_householdinvitation"].update, ("redeemed_at", "redeemed_by_id", "updated_at"))
-        self.assertEqual(CUSTOMER["schools_mailboxchallenge"].update, ("consumed_at", "updated_at"))
-        for table in ("schools_householdinvitation", "schools_mailboxchallenge"):
+    def test_customer_cannot_directly_issue_consume_or_rebind_proofs(self):
+        for table in ("schools_householdinvitation", "schools_mailboxchallenge", "schools_schoolinvitationevent"):
             self.assertFalse(CUSTOMER[table].insert)
+            self.assertFalse(CUSTOMER[table].update)
             self.assertFalse(CUSTOMER[table].delete)
 
     def test_owner_covers_reviewed_sql_reads_but_not_fixture_issuance(self):
@@ -98,7 +97,8 @@ class RoleGrantsTests(unittest.TestCase):
             for row in routines())}
         self.assertEqual(set(JOURNAL_OWNER), set(references))
         self.assertEqual({table for table, grant in JOURNAL_OWNER.items() if grant.insert},
-                         PROTECTED_TABLES - {"financial_aid_syntheticpaymentevent", "financial_aid_syntheticintakewindow"})
+                         (PROTECTED_TABLES - {"financial_aid_syntheticpaymentevent", "financial_aid_syntheticintakewindow"})
+                         | {"schools_householdaccess", "schools_schoolinvitationevent"})
         self.assertEqual({table for table, grant in JOURNAL_OWNER.items() if grant.delete}, set())
 
     def test_session_columns_and_roles_are_isolated(self):
@@ -122,8 +122,8 @@ class RoleGrantsTests(unittest.TestCase):
     def test_operations_are_exact_and_only_customer_gets_execute(self):
         statements = acl_statements(**ROLES)
         execute = [sql for sql in statements if sql.startswith("GRANT EXECUTE")]
-        self.assertEqual(len(execute), 14)
-        self.assertEqual(len(set(OPERATION_SIGNATURES)), 14)
+        self.assertEqual(len(execute), 15)
+        self.assertEqual(len(set(OPERATION_SIGNATURES)), 15)
         self.assertEqual(set(execute), {
             f'GRANT EXECUTE ON FUNCTION {signature} TO "fixture_customer";'
             for signature in OPERATION_SIGNATURES

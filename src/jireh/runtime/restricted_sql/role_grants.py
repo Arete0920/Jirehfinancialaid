@@ -81,18 +81,13 @@ CUSTOMER = {
     "schools_household": _write(update="updated_at", purpose="Joined household row lock; no household identity/active mutation."),
     "schools_schoolstaffaccess": _write(update="id", purpose="Staff authority row lock; existing identity trigger refuses id changes."),
     "schools_householdaccess": _write(
-        insert="id created_at updated_at household_id user_id is_active", update="id",
-        purpose="One-use invitation redemption inserts a new grant; identity-guarded row lock. Revocation/regrant is offline maintenance."),
+        update="id", purpose="Identity-guarded row lock only; first-grant redemption is a private operation."),
     "schools_redemptionattemptbudget": _write(
         insert="id created_at updated_at user_id window_started_at attempt_count",
         update="window_started_at attempt_count updated_at", purpose="Invitation redemption attempt budget."),
-    "schools_householdinvitation": _write(update="redeemed_at redeemed_by_id updated_at",
-        purpose="Consume pre-issued invitation; no issuance, revocation, recipient/token/expiry edit."),
-    "schools_mailboxchallenge": _write(update="consumed_at updated_at",
-        purpose="Consume pre-issued mailbox proof; no issuance or proof rebinding."),
-    "schools_schoolinvitationevent": _write(
-        insert="id created_at updated_at school_id invitation_id actor_user_id action",
-        purpose="Append invitation-redemption audit event."),
+    "schools_householdinvitation": TableGrant(purpose="Read pre-issued invitation; private redemption consumes it."),
+    "schools_mailboxchallenge": TableGrant(purpose="Read pre-issued mailbox proof; private redemption consumes it."),
+    "schools_schoolinvitationevent": TableGrant(purpose="Read invitation history; private redemption appends its event."),
     "schools_directorwebauthncredential": _write(update="sign_count updated_at",
         purpose="Existing credential counter; no enrollment/key/revocation mutation."),
     "schools_directorwebauthnchallenge": _write(
@@ -182,9 +177,19 @@ JOURNAL_OWNER = {
     "auth_user_groups": _write(update="id", purpose="Private group-membership row lock."),
     "auth_group_permissions": _write(update="id", purpose="Private group-permission assignment row lock."),
     "schools_school": _write(update="updated_at", purpose="School-first transition serialization."),
+    "schools_household": _write(update="updated_at", purpose="Lock active household during private redemption."),
     "schools_academicyear": _write(update="updated_at", purpose="School-year transition row lock."),
     "schools_schoolstaffaccess": _write(update="id", purpose="Staff-grant row lock."),
-    "schools_householdaccess": _write(update="id", purpose="Family-grant row lock."),
+    "schools_householdaccess": _write(
+        insert="id created_at updated_at household_id user_id is_active", update="id",
+        purpose="Private dual-proof first-household grant and family-grant row lock."),
+    "schools_householdinvitation": _write(update="redeemed_at redeemed_by_id updated_at",
+        purpose="Private one-use redemption of an exact pre-issued invitation."),
+    "schools_mailboxchallenge": _write(update="consumed_at updated_at",
+        purpose="Private one-use consumption of the actor-bound mailbox proof."),
+    "schools_schoolinvitationevent": _write(
+        insert="id created_at updated_at school_id invitation_id actor_user_id action",
+        purpose="Atomic private invitation-redemption audit event."),
     "financial_aid_aidapplication": _write(update="status updated_at", purpose="Locked final DRAFT-to-SUBMITTED transition."),
     "financial_aid_syntheticfinalsubmission": _write(
         insert="id created_at updated_at application_id action_id actor_user_id consent_id settlement_id questionnaire_id questionnaire_revision review_digest questionnaire_ciphertext evidence_ciphertext selection_ids document_ids plan_id",
@@ -228,6 +233,7 @@ JOURNAL_OWNER = {
 ROLE_GRANTS = {"customer": CUSTOMER, "operator": OPERATOR, "journal_owner": JOURNAL_OWNER}
 
 OPERATION_SIGNATURES = (
+    "public.jireh_restricted_redeem_household_v1(integer,uuid,uuid,text,text)",
     "public.jireh_restricted_lock_authority_v1(integer,uuid,text)",
     "public.jireh_restricted_submit_v1(uuid,uuid,integer,uuid,uuid,uuid,uuid,integer,text,uuid,bytea)",
     "public.jireh_restricted_amend_collect_v1(uuid,uuid,uuid,integer,uuid,timestamp with time zone)",
@@ -272,7 +278,7 @@ def _guard_signatures():
 
     contract = manifest()
     operations = contract["operation_signatures"]
-    if set(operations) != set(OPERATION_SIGNATURES) or len(operations) != 14:
+    if set(operations) != set(OPERATION_SIGNATURES) or len(operations) != 15:
         raise ValueError("Reviewed operation contract changed; explicit review is required")
     guards = tuple(signature for signature in contract["routines"]
                    if signature not in OPERATION_SIGNATURES)

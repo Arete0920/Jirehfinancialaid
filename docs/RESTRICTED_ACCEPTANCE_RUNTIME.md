@@ -198,11 +198,26 @@ bodies, guard bindings and private execution ACLs; it refuses a missing or
 altered boundary. Use [offline-fictional-provisioning.md](offline-fictional-provisioning.md)
 for the exact private configuration and two-signer command sequence.
 
+First-household redemption uses `jireh_restricted_redeem_household_v1` on the
+customer's existing transaction. The operation verifies possession of both raw
+64-character invitation and mailbox proofs by hashing them inside PostgreSQL;
+readable stored digests cannot substitute for those proofs. It locks school,
+account, household and both proofs, rechecks first-household/nonprivileged
+eligibility after the account lock, and records the grant, consumption and audit
+atomically. It requires READ COMMITTED isolation and a fresh expiry check.
+
+The customer login has no direct grant INSERT, invitation/proof consumption
+UPDATE or invitation-event INSERT. Reinstall the exact candidate's SQL and role
+allowlist before starting its workers; admission refuses a missing operation or
+restored forbidden privilege. Existing ID-only grant row locks remain available.
+The HTTP attempt budget, independent proof-delivery requirement and mandatory
+fresh family sign-in after redemption remain unchanged. Generic internal
+redemption and recovery services retain their separately authorized execution
+roles; those recovery routes are not mounted on this restricted profile.
+
 These are operation and journal boundaries, not complete database row isolation
-among application users. Customer HouseholdAccess INSERT remains available
-for existing trusted invitation redemption. Regrant/auth-permission/staff
-authority denials do not prove that arbitrary initial household-grant insertion
-is impossible for a holder of the database credential.
+among application users. The change does not certify mailbox delivery,
+institutional identity, target service-account isolation or production admission.
 
 Use [offline_fictional_fixture_worker.md](offline_fictional_fixture_worker.md)
 for the separate writer. It binds explicit scopes and actions, verifies its

@@ -1,5 +1,43 @@
 # Standalone Jireh production readiness — NO-GO
 
+## November 29 continuation — private first-household redemption
+
+The previous exact-main candidate is `5fab908aca7e33b7b3aaffde6a4210d3a11a4314`
+from protected PR #194. Its eight passing checks, exact offline package and
+retained upgrade/readback are recorded in
+[issue #45](https://github.com/Arete0920/Jirehfinancialaid/issues/45#issuecomment-7257075800).
+Full official scanner readiness remains blocked under the recorded publisher
+cooldown; the scheduled continuation is separate from this source change.
+
+An actual customer-login regression reproduced the documented initial-grant
+permission gap: direct household-access INSERT succeeded without either opaque
+proof. The disposable test rolled it back. This change removes direct customer
+grant creation, proof consumption and invitation-event insertion. One private,
+source-pinned operation verifies both raw proofs inside PostgreSQL and performs
+the scoped first grant, both consumptions and audit in the caller's transaction.
+Account locking and a separate fresh eligibility query serialize first grants
+across schools; unsupported isolation levels are refused. Stored proof digests
+are readable metadata, not credentials accepted by the operation.
+
+All 13 focused PostgreSQL cases pass using a separate actual customer login:
+raw-write denial, dual-proof commit/replay, account and scope restrictions,
+expired/revoked proofs, unsupported isolation, retained attempt charging, audit
+rollback, concurrent first grants and expiry after a lock wait. A test-connection
+preparation mismatch was diagnosed and corrected to match the pinned Django
+backend; the privilege assertions were preserved. Independent source review
+found no unresolved implementation blocker. Required CI, actual restricted-runtime
+onboarding and protected delivery remain pending at this preparation point;
+issue #45 must record their observed outcomes before this continuation is called
+delivered. No schema migration or new dependency is introduced; reinstall the
+exact SQL/ACL boundary before worker admission. Existing generic internal
+services and the accepted presentation are preserved.
+
+Commercial status remains **NO-GO**. This closes one authority-write path; it
+does not establish complete database row isolation, real mailbox delivery,
+institutional authority, target OS/secret isolation or any hosted gate. Scanner,
+policy/retention, recovery/responders and separate Azure/CompuWerx acceptance
+conditions remain visible and unchanged.
+
 ## November 29 continuation — explicit costs for larger households
 
 The preceding retained candidate is protected main

@@ -78,6 +78,79 @@ def family_locks(require_open="true"):
 
 
 OPERATIONS = [
+operation("redeem_household", (
+    ("p_actor_id", "integer"), ("p_school_id", "uuid"), ("p_household_id", "uuid"),
+    ("p_invitation_token", "text"), ("p_mailbox_token", "text")), r"""
+DECLARE v_invitation public.schools_householdinvitation;
+    v_proof public.schools_mailboxchallenge; v_grant_id uuid; v_now timestamptz;
+BEGIN
+    IF pg_catalog.current_setting('transaction_isolation') <> 'read committed'
+       OR p_actor_id IS NULL OR p_actor_id<=0
+       OR p_school_id IS NULL OR p_school_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_household_id IS NULL OR p_household_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_invitation_token IS NULL OR pg_catalog.octet_length(p_invitation_token)<>64
+       OR p_invitation_token !~ '^[A-Za-z0-9_-]{64}$'
+       OR p_mailbox_token IS NULL OR pg_catalog.octet_length(p_mailbox_token)<>64
+       OR p_mailbox_token !~ '^[A-Za-z0-9_-]{64}$' THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted invitation unavailable';
+    END IF;
+    PERFORM 1 FROM public.schools_school WHERE id=p_school_id AND is_active FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted invitation unavailable';
+    END IF;
+    PERFORM 1 FROM public.auth_user WHERE id=p_actor_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted invitation unavailable';
+    END IF;
+    -- Use a new READ COMMITTED statement snapshot after the account lock. A
+    -- competing first grant at another school may have committed while waiting.
+    PERFORM 1 FROM public.auth_user u WHERE u.id=p_actor_id
+      AND u.is_active AND NOT u.is_staff AND NOT u.is_superuser
+      AND NOT EXISTS (SELECT 1 FROM public.auth_user_groups x WHERE x.user_id=u.id)
+      AND NOT EXISTS (SELECT 1 FROM public.auth_user_user_permissions x WHERE x.user_id=u.id)
+      AND NOT EXISTS (SELECT 1 FROM public.schools_schoolstaffaccess x WHERE x.user_id=u.id AND x.is_active)
+      AND NOT EXISTS (SELECT 1 FROM public.schools_householdaccess x WHERE x.user_id=u.id);
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted invitation unavailable';
+    END IF;
+    PERFORM 1 FROM public.schools_household
+      WHERE id=p_household_id AND school_id=p_school_id AND is_active FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted invitation unavailable';
+    END IF;
+    SELECT * INTO v_invitation FROM public.schools_householdinvitation
+      WHERE school_id=p_school_id AND household_id=p_household_id
+        AND token_digest=pg_catalog.encode(pg_catalog.sha256(
+            pg_catalog.convert_to(p_invitation_token,'UTF8')),'hex') FOR UPDATE;
+    IF NOT FOUND OR v_invitation.revoked_at IS NOT NULL OR v_invitation.redeemed_at IS NOT NULL
+       OR v_invitation.redeemed_by_id IS NOT NULL THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted invitation unavailable';
+    END IF;
+    SELECT * INTO v_proof FROM public.schools_mailboxchallenge
+      WHERE user_id=p_actor_id AND email=v_invitation.email
+        AND token_digest=pg_catalog.encode(pg_catalog.sha256(
+            pg_catalog.convert_to(p_mailbox_token,'UTF8')),'hex') FOR UPDATE;
+    IF NOT FOUND OR v_proof.consumed_at IS NOT NULL THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted invitation unavailable';
+    END IF;
+    v_now:=pg_catalog.clock_timestamp();
+    IF v_invitation.expires_at<=v_now OR v_proof.expires_at<=v_now THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted invitation unavailable';
+    END IF;
+    v_grant_id:=pg_catalog.gen_random_uuid();
+    INSERT INTO public.schools_householdaccess
+      (id,created_at,updated_at,household_id,user_id,is_active)
+      VALUES(v_grant_id,v_now,v_now,p_household_id,p_actor_id,true);
+    UPDATE public.schools_householdinvitation
+      SET redeemed_at=v_now,redeemed_by_id=p_actor_id,updated_at=v_now WHERE id=v_invitation.id;
+    UPDATE public.schools_mailboxchallenge
+      SET consumed_at=v_now,updated_at=v_now WHERE id=v_proof.id;
+    INSERT INTO public.schools_schoolinvitationevent
+      (id,created_at,updated_at,school_id,invitation_id,actor_user_id,action)
+      VALUES(pg_catalog.gen_random_uuid(),v_now,v_now,p_school_id,v_invitation.id,p_actor_id,'REDEEMED');
+    RETURN v_grant_id;
+END;
+"""),
 operation("lock_authority", (("p_actor_id", "integer"), ("p_school_id", "uuid"), ("p_authority", "text")), r"""
 DECLARE v_code text; v_model text; v_app_label text:='financial_aid';
     v_permission integer; v_direct_only boolean:=false;
