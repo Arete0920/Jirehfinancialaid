@@ -1,5 +1,6 @@
 """Fixture-only correction and withdrawal requests for submitted applications."""
 import json
+from types import SimpleNamespace
 from uuid import uuid4
 
 from django import forms
@@ -21,7 +22,7 @@ from jireh.financial_aid.synthetic_final_submission import (
 from .customer_workspace import _page
 from .workspace_consent import ACCURACY_CLAUSE, USE_CLAUSE
 from .workspace_questionnaire import (
-    SchoolQuestionForm, _CATALOG, _MAX_ROWS, _MEMBER_FIELD, _REPORTING_YEAR,
+    SchoolQuestionForm, _CATALOG, _MAX_ROWS, _MEMBER_FIELD,
     _financial_field_names, _formsets, _rows, fictional_questionnaire_policy,
 )
 
@@ -222,10 +223,17 @@ def workspace_amendment_editor(request, school_id, household_id, academic_year_i
         return HttpResponse("New correction proposals are unavailable. Submitted history remains available.", status=409)
     if collection is None:
         return redirect("jireh_workspace_amendments", school_id, household_id, academic_year_id)
-    application = effective["original_submission"].application
-    policy, contributors = fictional_questionnaire_policy(application)
+    original = effective["original_submission"]
+    application = original.application
     saved = effective["answers"]
     try:
+        from jireh.financial_aid.synthetic_questionnaire_storage import _policy_for_snapshot
+
+        fixture_policy, contributors = fictional_questionnaire_policy(application)
+        frozen = SimpleNamespace(revision=original.questionnaire_revision,
+                                 ciphertext=original.questionnaire_ciphertext)
+        policy = _policy_for_snapshot(frozen, application, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY,
+                                      fixture_policy)
         questions = school_questions_for_draft(application, saved.get("school_questions", []))
         catalog = json.loads(_CATALOG.read_text(encoding="utf-8"))
         if any(row.get(field) not in policy.member_ids for section, field in _MEMBER_FIELD.items()
@@ -234,7 +242,7 @@ def workspace_amendment_editor(request, school_id, household_id, academic_year_i
     except (QuestionnaireValidationError, OSError, UnicodeError, json.JSONDecodeError) as exc:
         return _failure(exc, reading=True)
     posted = request.POST if request.method == "POST" else None
-    groups = _formsets(saved, contributors, posted)
+    groups = _formsets(saved, contributors, posted, policy=policy)
     form = _ProposalForm(posted, initial={"action_id": uuid4(), "base_version": effective["version"],
                                          "collection_id": collection.pk})
     school_form = SchoolQuestionForm(questions)
@@ -268,7 +276,7 @@ def workspace_amendment_editor(request, school_id, household_id, academic_year_i
             return redirect("jireh_workspace_amendment_proposal", school_id, household_id, academic_year_id, proposal.pk)
     return _render(request, "questionnaire", **_context(effective), amendment_editor=True,
                    correction_form=form, questionnaire_groups=groups, school_question_form=school_form,
-                   max_questionnaire_rows=_MAX_ROWS, reporting_year=_REPORTING_YEAR,
+                   max_questionnaire_rows=_MAX_ROWS, reporting_year=policy.reporting_year,
                    questionnaire_error="Correct the highlighted fictional rows." if posted is not None else "",
                    status=400 if posted is not None else 200)
 

@@ -145,6 +145,18 @@ class WorkspaceQuestionnaireContributorTests(TestCase):
         self.assertEqual(self._read(), (0, {}))
         self.assertFalse(SyntheticQuestionnaireEvent.objects.exists())
 
+    def test_unreferenced_balance_dates_remain_editable_outside_reporting_year(self):
+        member = self._choices(self.client.get(self.url, secure=True))[0]
+        dates = {"assets-0-as_of_date": "2025-12-31", "liabilities-0-as_of_date": "2024-12-31"}
+        self.assertEqual(self._post(member, balances=True, school_fields=dates).status_code, 302)
+        self.assertEqual(self._post(member, revision=1, previous_rows=1, balances=True,
+                                    school_fields=dates | {"assets-INITIAL_FORMS": 1,
+                                                          "liabilities-INITIAL_FORMS": 1}).status_code, 302)
+        revision, answers = self._read()
+        self.assertEqual(revision, 2)
+        self.assertEqual(answers["assets"][0]["as_of_date"], "2025-12-31")
+        self.assertEqual(answers["liabilities"][0]["as_of_date"], "2024-12-31")
+
     def test_csrf_and_revoked_grant_deny_contributor_writes(self):
         secondary = self._choices(self.client.get(self.url, secure=True))[1]
         self.assertEqual(self._post(secondary, csrf=False).status_code, 403)

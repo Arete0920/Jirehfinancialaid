@@ -23,7 +23,7 @@ from .models import AidApplication, SyntheticQuestionnaireDraft, SyntheticQuesti
 from .questionnaire_validation import QuestionnaireValidationError
 from .services import get_or_create_annual_draft
 from .synthetic_questionnaire_storage import (
-    FictionalQuestionnairePolicy, _aad, _decode_snapshot,
+    FictionalQuestionnairePolicy, _aad, _decode_snapshot, _policy_fingerprint,
     read_fictional_questionnaire,
     save_fictional_questionnaire,
 )
@@ -145,6 +145,25 @@ class FictionalQuestionnaireStorageTests(TestCase):
         self.assertEqual(self.save(1), 2)
         row.refresh_from_db()
         self.assertEqual(_decode_snapshot(row, self.draft, self.key), (self.answers, None))
+
+    def test_revision_reference_cannot_be_ignored_by_a_matching_fingerprint(self):
+        nonce = os.urandom(12)
+        plain = json.dumps({
+            "schema": "fictional-questionnaire-policy-v2", "answers": self.answers,
+            "policy_sha256": _policy_fingerprint(self.policy),
+            "policy_revision": {"id": str(uuid4()), "sha256": "a" * 64},
+        }).encode()
+        row = SyntheticQuestionnaireDraft.objects.create(
+            application=self.draft, revision=1,
+            ciphertext=nonce + AESGCM(self.key).encrypt(nonce, plain, _aad(self.draft, 1)),
+        )
+        original = bytes(row.ciphertext)
+        with self.assertRaisesRegex(QuestionnaireValidationError, "questionnaire_policy_binding_mismatch"):
+            self.save(1)
+        row.refresh_from_db()
+        self.assertEqual(bytes(row.ciphertext), original)
+        self.assertEqual(row.revision, 1)
+        self.assertFalse(SyntheticQuestionnaireEvent.objects.exists())
 
     def test_invalid_or_stale_values_cannot_mutate_snapshot(self):
         self.save()
