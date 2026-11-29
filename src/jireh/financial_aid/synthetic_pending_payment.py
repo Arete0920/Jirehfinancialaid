@@ -13,7 +13,7 @@ from jireh.runtime.customer_financial_policy import financial_scope_allowed
 
 from .fees import quote_application_submission_fee
 from .models import (
-    SYNTHETIC_HANDOFF_NOTICE_VERSION, SYNTHETIC_REVIEW_VERSION, SyntheticPendingPayment,
+    SYNTHETIC_HANDOFF_NOTICE_VERSION, SYNTHETIC_REVIEW_VERSION, SyntheticPaymentEvent, SyntheticPendingPayment,
     SyntheticPrepaymentHandoff, SyntheticQuestionnaireDraft,
 )
 from .submission_contract import SubmissionContractError, validate_pending_payment_intent
@@ -21,6 +21,7 @@ from .synthetic_application_review import read_fictional_application_review
 from .synthetic_consent import current_review_receipt
 from .synthetic_prepayment_handoff import current_prepayment_handoff
 from .synthetic_questionnaire_storage import _locked_draft
+from .synthetic_settlement import has_settlement_history
 
 
 def _require_scope(user, school_id, household_id, academic_year_id):
@@ -78,6 +79,8 @@ def prepare_pending_payment(*, user, school_id, household_id, academic_year_id, 
 
 def _prepare_from_review(review, active, handoff_id, disclosure_version):
     draft = review["draft"]
+    if has_settlement_history(draft):
+        raise SubmissionContractError("submission_payment_exception_review_required")
     handoff = SyntheticPrepaymentHandoff.objects.filter(
         pk=handoff_id, confirmation=review["confirmation"],
         notice_version=SYNTHETIC_HANDOFF_NOTICE_VERSION,
@@ -128,5 +131,7 @@ def withdraw_pending_payment(*, user, school_id, household_id, academic_year_id,
     attempt = SyntheticPendingPayment.objects.filter(application=draft, pk=attempt_id).first()
     if attempt is None:
         raise Http404()
+    if SyntheticPaymentEvent.objects.filter(attempt=attempt, kind=SyntheticPaymentEvent.SETTLED).exists():
+        raise SubmissionContractError("submission_payment_exception_review_required")
     _invalidate(attempt)
     return attempt

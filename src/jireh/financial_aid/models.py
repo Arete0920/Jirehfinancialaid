@@ -867,3 +867,59 @@ class SyntheticConsentReceipt(UUIDStampedModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Fictional consent evidence is immutable.")
+
+
+class SyntheticPaymentEvent(UUIDStampedModel):
+    """Immutable settlement/reversal evidence from trusted disposable fixtures only."""
+
+    SETTLED = "SETTLED"
+    REVERSED = "REVERSED"
+    attempt = models.ForeignKey(SyntheticPendingPayment, on_delete=models.PROTECT)
+    event_key = models.UUIDField(unique=True)
+    kind = models.CharField(max_length=8, choices=[(SETTLED, "Settled"), (REVERSED, "Reversed")])
+    original = models.OneToOneField("self", on_delete=models.PROTECT, null=True, blank=True)
+    amount_cents = models.PositiveIntegerField()
+    currency = models.CharField(max_length=3)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(amount_cents__gt=0), name="jireh_fixture_event_positive_amount"),
+            models.CheckConstraint(
+                condition=Q(kind="SETTLED", original__isnull=True) | Q(kind="REVERSED", original__isnull=False),
+                name="jireh_fixture_event_kind_shape",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        from re import fullmatch
+        from jireh.runtime.customer_financial_policy import financial_scope_allowed
+
+        attempt = SyntheticPendingPayment.objects.select_related("application", "consent_receipt", "handoff").filter(
+            pk=self.attempt_id,
+        ).first()
+        if (attempt is None or attempt.consent_receipt_id is None
+                or attempt.consent_receipt.application_id != attempt.application_id
+                or attempt.consent_receipt.review_id != attempt.handoff.confirmation_id):
+            raise ValidationError("Fictional settlement evidence unavailable.")
+        app = attempt.application
+        if (getattr(settings, "JIREH_SYNTHETIC_SETTLEMENT_ACCEPTANCE", False) is not True
+                or not financial_scope_allowed(app.school_id, app.household_id, app.academic_year_id)):
+            raise ValidationError("Fictional settlement evidence unavailable.")
+        if (self.event_key is None or self.event_key.int == 0
+                or type(self.amount_cents) is not int or not 0 < self.amount_cents <= 2147483647
+                or not fullmatch(r"[A-Z]{3}", self.currency or "")):
+            raise ValidationError("Invalid fictional payment event.")
+        if self.kind == self.REVERSED and self.original_id:
+            prior = type(self).objects.filter(pk=self.original_id).first()
+            if (prior is None or prior.kind != self.SETTLED or prior.attempt_id != self.attempt_id
+                    or prior.amount_cents != self.amount_cents or prior.currency != self.currency):
+                raise ValidationError("Reversal must identify its exact original event.")
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Payment event history is immutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Payment event history is immutable.")
