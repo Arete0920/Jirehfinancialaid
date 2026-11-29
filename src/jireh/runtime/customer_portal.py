@@ -33,7 +33,7 @@ from .customer_director_sessions import (
 from .customer_family_sessions import FAMILY_SESSION_KEY, family_session_eligible
 from .customer_onboarding import ONBOARDING_SESSION_KEY, first_household_eligible
 from .customer_urls import customer_core_available
-from .customer_financial_policy import financial_scope_allowed
+from .customer_financial_policy import financial_profile_available, financial_scope_allowed
 
 _SCOPE_LIMIT = 100
 _NIL = UUID(int=0)
@@ -172,14 +172,18 @@ def portal_family(request, school_id, household_id, academic_year_id):
     submitted = draft is not None and draft["status"] == AidApplication.STATUS_SUBMITTED
     submission_receipt = None
     effective = None
+    submitted_aid = None
     if submitted:
         from jireh.financial_aid.synthetic_amendments import read_effective_family_submission
         from jireh.financial_aid.synthetic_final_submission import receipt_metadata
+        from jireh.financial_aid.submitted_aid import SubmittedAidError, read_family_aid_decisions
+        from jireh.schools.workspace_submitted_aid import aid_readback
 
         try:
             effective = read_effective_family_submission(user=request.user, **scope)
             submission_receipt = receipt_metadata(effective["original_submission"])
-        except (SubmissionContractError, QuestionnaireValidationError):
+            submitted_aid = aid_readback(read_family_aid_decisions(user=request.user, **scope))
+        except (SubmittedAidError, SubmissionContractError, QuestionnaireValidationError, OSError):
             return HttpResponse("Submitted record unavailable.", status=503)
         children = [{"id": child["student_id"], "first_name": child["first_name"],
                      "last_name": child["last_name"], "selected": True} for child in effective["children"]]
@@ -213,6 +217,7 @@ def portal_family(request, school_id, household_id, academic_year_id):
                      children=children, selected_count=selected_count, roster_locked=roster_locked, questionnaire_enabled=financial,
                      documents_enabled=financial, review_enabled=financial, consent=consent,
                      submitted=submitted, submission_receipt=submission_receipt,
+                     submitted_aid=submitted_aid,
                      effective_version=effective["version"] if effective is not None else None,
                      submission_withdrawn=effective["withdrawn"] if effective is not None else False,
                      final_submission_enabled=final_submission_enabled)
@@ -236,8 +241,22 @@ def portal_director(request, school_id, academic_year_id):
     workload = staff_draft_workload(request, school_id, academic_year_id)
     if workload.status_code != 200:
         return workload
+    submitted_aid_summary = None
+    if financial_profile_available() and any(
+            scope[0] == school_id and scope[2] == academic_year_id
+            for scope in settings.JIREH_FINANCIAL_FIXTURE_SCOPES):
+        from jireh.financial_aid.submitted_aid import SubmittedAidError, read_school_aid_totals
+        from jireh.schools.workspace_submitted_aid import aid_summary
+
+        try:
+            submitted_aid_summary = aid_summary(read_school_aid_totals(
+                user=request.user, school_id=school_id, academic_year_id=academic_year_id,
+            ))
+        except (SubmittedAidError, SubmissionContractError, QuestionnaireValidationError, OSError):
+            return HttpResponse("Submitted aid summary unavailable.", status=503)
     return _page(request, "director", school=school, year=year,
-                 inventory=json.loads(inventory.content), workload=json.loads(workload.content))
+                 inventory=json.loads(inventory.content), workload=json.loads(workload.content),
+                 submitted_aid_summary=submitted_aid_summary)
 
 
 @ensure_csrf_cookie
@@ -280,18 +299,29 @@ def portal_case(request, school_id, academic_year_id, application_id):
                 marker__application_id=application_id,
             ).first()
     amendment_review_allowed = False
+    submitted_aid = evidence.get("submitted_aid") if evidence else None
+    submitted_assessment_form = None
     if case["status"] == AidApplication.STATUS_SUBMITTED:
         from jireh.financial_aid.synthetic_amendments import amendment_review_authorized
 
         amendment_review_allowed = amendment_review_authorized(request.user, school_id=school.pk)
+        if submitted_aid is not None:
+            from jireh.financial_aid.submitted_aid import SubmittedAidError
+            from jireh.schools.workspace_submitted_aid import assessment_form
+
+            try:
+                submitted_assessment_form = assessment_form(request, school.pk, year.pk, application_id, submitted_aid)
+            except (SubmittedAidError, SubmissionContractError, QuestionnaireValidationError, OSError):
+                return HttpResponse("Submitted aid evidence unavailable.", status=503)
     response = _page(request, "case", school=school, year=year, case=case, need_amounts=need_amounts,
                      signed_decision=decision, contributor_review_pending=contributor_pending,
                      contributor_decision=contributor_decision,
                      submitted=case["status"] == AidApplication.STATUS_SUBMITTED,
                      effective_version=case.get("effective_version"), submission_withdrawn=case.get("withdrawn", False),
                      amendment_review_allowed=amendment_review_allowed,
+                     submitted_aid=submitted_aid, submitted_assessment_form=submitted_assessment_form,
                      submission_receipt=case.get("submission_receipt"))
-    if decision is not None or contributor_pending:
+    if decision is not None or contributor_pending or submitted_assessment_form is not None:
         # The same-origin form POST needs an Origin or Referer for Django CSRF.
         response["Referrer-Policy"] = "same-origin"
     return response

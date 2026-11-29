@@ -1,0 +1,872 @@
+"""Submitted-version assessment and student/bucket decision acceptance."""
+from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, replace
+from datetime import timedelta
+from hashlib import sha256
+import json
+from uuid import uuid4
+from threading import Barrier, local
+from unittest.mock import patch
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group, Permission
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import IntegrityError, OperationalError, connection, transaction
+from django.http import Http404
+from django.test import TestCase, TransactionTestCase, override_settings
+from django.utils import timezone
+
+from . import test_final_submission as submission_fixture
+from .annual_school_plan import FictionalAnnualSchoolPlan, FictionalGradeBand
+from .buckets import AidBucket
+from .hud_area_lookup import FictionalHudAddressGeography, FictionalHudAreaCrosswalk, FictionalHudAreaRow
+from .models import (
+    AidApplicationStudent, FictionalSchoolPlanRevision, SyntheticAidPolicyRevision, SyntheticStudentAidDecision,
+    SyntheticStudentAidDecisionAudit, SyntheticSubmittedAssessment,
+)
+from jireh.schools.models import HouseholdAccess, SchoolStaffAccess
+from .services import select_student_for_draft
+from .regional_need import FictionalLivingAllowance, FictionalLivingAllowanceTable
+from .submitted_aid import (
+    record_synthetic_aid_policy, record_submitted_assessment, record_student_bucket_decision,
+    read_submitted_assessment, read_family_aid_decisions, read_director_aid_decisions, read_school_aid_totals,
+    read_submitted_aid_fixture_choices,
+)
+from .submitted_aid_policy import (
+    SubmittedAidBucketEvidence, SubmittedAidError, SubmittedAidFixture, SubmittedAidStudent, fixture_digest,
+)
+from .synthetic_amendments import (
+    record_amendment_collection_consent, request_correction, request_withdrawal, review_amendment_request,
+    save_correction_proposal,
+)
+from .submission_contract import ACCURACY_VERSION, USE_CONSENT_VERSION
+
+
+_SETTINGS = submission_fixture._FINAL_SETTINGS | {
+    "JIREH_SYNTHETIC_AMENDMENT_ACCEPTANCE": True,
+    "JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE": True,
+}
+
+
+def digest(value):
+    return sha256(json.dumps(value, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+class SubmittedAidFixtureMixin(submission_fixture.FinalSubmissionFixture):
+    two_students = False
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        if cls.two_students:
+            select_student_for_draft(**cls.scope, student_id=cls.fixture["student_a2"].pk)
+
+    def setUp(self):
+        super().setUp()
+        plan = FictionalAnnualSchoolPlan("15145", (FictionalGradeBand("elementary", "K–5", 20, 10, 1000000),),
+            required_fee_cents=50000, sibling_discount_bps=1000, annual_aid_budget_cents=100000)
+        self.plan = FictionalSchoolPlanRevision.objects.create(school_id=self.scope["school_id"],
+            academic_year_id=self.scope["academic_year_id"], created_by=self.fixture["director_a"],
+            revision=1, plan_payload=asdict(plan) | {"grade_bands": [asdict(band) for band in plan.grade_bands]})
+        self.event()
+        self.original = self.submit()
+        self.selections = list(AidApplicationStudent.objects.filter(application=self.draft).order_by("pk"))
+        self.selection = self.selections[0]
+        for codename, model in (
+            ("configure_synthetic_aid_policy", "syntheticaidpolicyrevision"),
+            ("assess_synthetic_submitted_aid", "syntheticsubmittedassessment"),
+            ("decide_synthetic_student_aid", "syntheticstudentaiddecision"),
+        ):
+            self.fixture["director_a"].user_permissions.add(Permission.objects.get(
+                content_type__app_label="financial_aid", content_type__model=model, codename=codename))
+        self.director_scope = dict(user=self.fixture["director_a"], school_id=self.scope["school_id"],
+            academic_year_id=self.scope["academic_year_id"], application_id=self.draft.pk)
+        area, geo, year = "FIXTURE_AREA", "4200399999", 2026
+        self.crosswalk = FictionalHudAreaCrosswalk(year, (FictionalHudAreaRow(geo, area),))
+        child_count = len(self.selections)
+        self.table = FictionalLivingAllowanceTable("submitted-fixture-v1", year,
+            (FictionalLivingAllowance(area, 2, child_count, 5000000),))
+        self.payload = {
+            "schema": "synthetic-submitted-aid-policy-v1", "currency": "USD",
+            "calculation_version": "synthetic-arithmetic-v1",
+            "financial": {"reporting_year": 2026, "balance_date": "2026-06-30", "min_cents": 0,
+                "max_cents": 100000000, "categories": {"income": ["EMPLOYMENT"], "assets": ["CASH"],
+                    "liabilities": ["MORTGAGE"], "expenses": ["HOUSING"]}},
+            "need": {"dataset_version": self.table.dataset_version, "dataset_year": year,
+                "dataset_sha256": digest([self.table.dataset_version, year, [[area, 2, child_count, 5000000]]]),
+                "crosswalk_sha256": digest([year, [[geo, area]]]), "income_contribution_bps": 5000,
+                "asset_contribution_bps": 0, "rounding": "HALF_UP"},
+            "bucket_rules": {bucket.value: {"criterion_version": f"fixture-{bucket.value}-v1",
+                "basis_source": "DERIVED_REGIONAL_NEED_ALLOCATION" if bucket == AidBucket.NEED else "VERIFIED_FIXTURE_AMOUNT",
+                "numerator": 1, "denominator": 1, "rounding": "HALF_UP", "maximum_basis_cents": 2000000,
+                "maximum_recommendation_cents": 100000, "maximum_award_cents": 100000,
+                "maximum_evidence_age_seconds": 3600} for bucket in AidBucket},
+            "limits": {"student_review_ceiling_cents": 500000, "household_review_ceiling_cents": 500000,
+                "student_award_cap_cents": 1000000, "household_award_cap_cents": 1000000},
+            "stacking": {"cost_basis": "NET_TUITION", "mode": "SUM_WITHIN_COST", "allow_above_recommendation": True},
+            "unresolved_evidence": "WITHHOLD_ALL", "budget_source": "PINNED_PLAN_ANNUAL_AID_BUDGET",
+            "context_max_age_seconds": 3600, "assessment_max_age_seconds": 1800,
+            "adjustments": {"allow_zero_release_from_historical_assessment": True},
+            "permissions": {"configure": "configure_synthetic_aid_policy", "assess": "assess_synthetic_submitted_aid",
+                "decide": "decide_synthetic_student_aid"},
+        }
+        self.policy_record = record_synthetic_aid_policy(user=self.fixture["director_a"],
+            school_id=self.scope["school_id"], academic_year_id=self.scope["academic_year_id"],
+            plan_id=self.plan.pk, action_id=uuid4(), expected_revision=0, version="fixture-policy-v1", policy_payload=self.payload)
+        now = timezone.now() - timedelta(seconds=1)
+        bases = {"need": None, "mission": 10000, "marketing": 0, "merit": 15000, "hardship": 20000}
+        buckets = tuple(SubmittedAidBucketEvidence(bucket=bucket.value, criterion_version=f"fixture-{bucket.value}-v1",
+            state="ready", source_id=uuid4(), source_revision=1, source_sha256=sha256(bucket.value.encode()).hexdigest(),
+            bound_submission_version=1, observed_at=now, verified_at=now,
+            verified_by_user_id=self.fixture["director_a"].pk, document_ids=(), basis_cents=bases[bucket.value])
+            for bucket in AidBucket)
+        self.aid_fixture = SubmittedAidFixture(fixture_id=uuid4(), fixture_revision=1,
+            school_id=self.scope["school_id"], academic_year_id=self.scope["academic_year_id"],
+            household_id=self.scope["household_id"], application_id=self.draft.pk, submission_id=self.original.pk,
+            source_version=1, policy_id=self.policy_record.pk, plan_id=self.plan.pk,
+            context_source_id=uuid4(), context_source_revision=1, context_observed_at=now, context_verified_at=now,
+            context_verified_by_user_id=self.fixture["director_a"].pk,
+            authorized_member_ids=tuple(self.policy.member_ids), adults=2, children=child_count,
+            geography=FictionalHudAddressGeography("42003", True, geo), crosswalk=self.crosswalk,
+            allowance_table=self.table, students=tuple(SubmittedAidStudent(selection.pk, "elementary",
+                100000 if self.two_students and index == 0 else 0,
+                900000 if self.two_students and index == 0 else 1000000, buckets)
+                for index, selection in enumerate(self.selections)))
+        self.enterContext(self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES={self.aid_fixture.fixture_id: self.aid_fixture}))
+
+    def use_fixture(self, fixture):
+        self.aid_fixture = fixture
+        self.enterContext(self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES={fixture.fixture_id: fixture}))
+
+    def next_policy(self, payload):
+        self.policy_record = record_synthetic_aid_policy(user=self.fixture["director_a"], school_id=self.scope["school_id"],
+            academic_year_id=self.scope["academic_year_id"], plan_id=self.plan.pk, action_id=uuid4(),
+            expected_revision=self.policy_record.revision, version=f"fixture-policy-v{self.policy_record.revision + 1}",
+            policy_payload=payload)
+        self.use_fixture(replace(self.aid_fixture, policy_id=self.policy_record.pk))
+        return self.policy_record
+
+    def amend(self, *, withdrawal=False):
+        director = self.fixture["director_a"]
+        director.user_permissions.add(Permission.objects.get(content_type__app_label="financial_aid",
+            content_type__model="syntheticamendmentdecision", codename="review_synthetic_submission_amendment"))
+        if withdrawal:
+            request = request_withdrawal(**self.scope, action_id=uuid4(), expected_base_version=1,
+                confirmed=True, reason="Fictional family withdrawal")
+        else:
+            collection = record_amendment_collection_consent(**self.scope, action_id=uuid4(),
+                use_affirmed=True, use_version=USE_CONSENT_VERSION)
+            answers = deepcopy(self.answers)
+            answers["income"][0]["amount"] += 10000
+            proposal = save_correction_proposal(**self.scope, action_id=uuid4(), expected_base_version=1,
+                collection_id=collection.pk, answers=answers, catalog=self.catalog, policy=self.policy)
+            request = request_correction(**self.scope, action_id=uuid4(), proposal_id=proposal.pk,
+                expected_digest=proposal.review_digest, reviewed=True, use_affirmed=True, use_version=USE_CONSENT_VERSION,
+                accuracy_affirmed=True, accuracy_version=ACCURACY_VERSION, reason="Fictional corrected income")
+        return review_amendment_request(reviewer=director, school_id=self.scope["school_id"],
+            academic_year_id=self.scope["academic_year_id"], application_id=self.draft.pk, action_id=uuid4(),
+            request_id=request.pk, expected_base_version=1, outcome="APPROVED", reason="Independent fictional review")
+
+    def assess(self, **changes):
+        return record_submitted_assessment(**(self.director_scope | dict(action_id=uuid4(), expected_source_version=1,
+            policy_id=self.policy_record.pk, fixture_id=self.aid_fixture.fixture_id,
+            expected_fixture_revision=self.aid_fixture.fixture_revision,
+            expected_fixture_digest=fixture_digest(self.aid_fixture)) | changes))
+
+    def decide_aid(self, assessment, **changes):
+        return record_student_bucket_decision(**(self.director_scope | dict(action_id=uuid4(), assessment_id=assessment.pk,
+            selection_id=self.selection.pk, bucket="need", expected_revision=0, amount_cents=40000,
+            reason="Explicit fictional student decision") | changes))
+
+
+@override_settings(**_SETTINGS)
+class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
+    def test_all_five_buckets_use_submitted_evidence_and_independent_approved_amounts(self):
+        assessment = self.assess()
+        result = read_submitted_assessment(**self.director_scope, assessment_id=assessment.pk)
+        self.assertTrue(result["current"])
+        student = result["students"][0]
+        self.assertEqual([row["bucket"] for row in student["buckets"]], [bucket.value for bucket in AidBucket])
+        self.assertEqual([row["recommendation_cents"] for row in student["buckets"]], [100000, 10000, 0, 15000, 20000])
+        self.assertNotIn(b"4567890", bytes(assessment.evidence_ciphertext))
+        amounts = dict(need=40000, mission=10000, marketing=0, merit=15000, hardship=20000)
+        for bucket, amount in amounts.items():
+            self.decide_aid(assessment, bucket=bucket, amount_cents=amount)
+        family = read_family_aid_decisions(**self.scope)
+        director = read_director_aid_decisions(**self.director_scope)
+        school = read_school_aid_totals(user=self.fixture["director_a"], school_id=self.scope["school_id"],
+                                       academic_year_id=self.scope["academic_year_id"])
+        self.assertEqual(family["approved_total_cents"], 85000)
+        self.assertEqual(director["approved_total_cents"], family["approved_total_cents"])
+        self.assertEqual(school["allocated_cents"], family["approved_total_cents"])
+        self.assertEqual(school["remaining_cents"], 15000)
+        self.assertEqual(SyntheticStudentAidDecision.objects.count(), 5)
+        self.assertEqual(SyntheticStudentAidDecisionAudit.objects.count(), 5)
+
+    def test_missing_unverified_ineligible_and_expired_evidence_are_not_valid_zero(self):
+        initial = self.aid_fixture
+        for status in ("missing", "unverified", "ineligible", "stale"):
+            with self.subTest(status=status):
+                bucket = initial.students[0].buckets[1]
+                if status == "missing":
+                    bucket = replace(bucket, state=status, source_id=None, source_revision=None, source_sha256=None,
+                        bound_submission_version=None, observed_at=None, verified_at=None, verified_by_user_id=None, basis_cents=None)
+                elif status == "unverified":
+                    bucket = replace(bucket, state=status, verified_at=None, verified_by_user_id=None, basis_cents=None)
+                elif status == "ineligible":
+                    bucket = replace(bucket, state=status, basis_cents=None)
+                else:
+                    old = timezone.now() - timedelta(hours=2)
+                    bucket = replace(bucket, observed_at=old, verified_at=old)
+                student = replace(initial.students[0], buckets=(initial.students[0].buckets[0], bucket, *initial.students[0].buckets[2:]))
+                self.use_fixture(replace(initial, students=(student,)))
+                assessment = self.assess()
+                result = read_submitted_assessment(**self.director_scope, assessment_id=assessment.pk)
+                self.assertFalse(result["ready"])
+                self.assertEqual(result["students"][0]["buckets"][1]["state"], status)
+                self.assertTrue(all(row["recommendation_cents"] is None for row in result["students"][0]["buckets"]))
+                with self.assertRaisesRegex(SubmittedAidError, "^submitted_aid_assessment_not_current$"):
+                    self.decide_aid(assessment)
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+
+    def test_all_zero_school_decisions_are_explicit_and_audited(self):
+        assessment = self.assess()
+        for bucket in AidBucket:
+            self.decide_aid(assessment, bucket=bucket.value, amount_cents=0)
+        family = read_family_aid_decisions(**self.scope)
+        self.assertEqual(family["approved_total_cents"], 0)
+        self.assertTrue(all(row["decision"] is not None and row["amount_cents"] == 0 for row in family["students"][0]["buckets"]))
+        self.assertEqual(SyntheticStudentAidDecisionAudit.objects.count(), 5)
+
+    def test_newer_unresolved_assessment_retires_older_ready_recommendations(self):
+        ready = self.assess()
+        prior = self.decide_aid(ready)
+        student = self.aid_fixture.students[0]
+        missing = replace(student.buckets[1], state="missing", source_id=None, source_revision=None, source_sha256=None,
+            bound_submission_version=None, observed_at=None, verified_at=None, verified_by_user_id=None, basis_cents=None)
+        self.use_fixture(replace(self.aid_fixture,
+            students=(replace(student, buckets=(student.buckets[0], missing, *student.buckets[2:])),)))
+        newer = self.assess()
+        self.assertFalse(newer.result_payload["ready"])
+        self.assertGreater(ready.valid_until, timezone.now())
+        with self.assertRaisesRegex(SubmittedAidError, "assessment_not_current$"):
+            self.decide_aid(ready, bucket="merit", amount_cents=1000)
+        with self.assertRaisesRegex(SubmittedAidError, "assessment_not_current$"):
+            self.decide_aid(ready, action_id=prior.action_id)
+        old = read_submitted_assessment(**self.director_scope, assessment_id=ready.pk)
+        self.assertFalse(old["current"])
+        self.assertEqual(old["students"][0]["buckets"][0]["recommendation_cents"], 100000)
+        release = self.decide_aid(ready, expected_revision=1, amount_cents=0, reason="Explicit release after withheld assessment")
+        self.assertEqual(release.supersedes_id, prior.pk)
+        self.assertTrue(release.audit.metadata["release"])
+
+    def test_model_save_denies_orphan_and_pending_raw_action_blocks_further_writes(self):
+        assessment = self.assess()
+        with transaction.atomic():
+            prospective = self.decide_aid(assessment)
+            decision_values = {field.attname: getattr(prospective, field.attname) for field in prospective._meta.concrete_fields}
+            audit = prospective.audit
+            audit_values = {field.attname: getattr(audit, field.attname) for field in audit._meta.concrete_fields}
+            transaction.set_rollback(True)
+        candidate = SyntheticStudentAidDecision(**decision_values)
+        candidate.full_clean()
+        with self.assertRaises(ValidationError):
+            candidate.save()
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+        # Deliberately bypass model.save to exercise the pending database
+        # writer boundary; supported model/service writes pair the audit.
+        SyntheticStudentAidDecision.objects.bulk_create([candidate])
+        with self.assertRaisesRegex(SubmittedAidError, "audit_required$"):
+            self.decide_aid(assessment, bucket="mission", amount_cents=30000)
+        with self.assertRaisesRegex(SubmittedAidError, "audit_required$"):
+            self.next_policy(self.payload)
+        with self.assertRaisesRegex(SubmittedAidError, "audit_required$"):
+            self.assess()
+        SyntheticStudentAidDecisionAudit(**audit_values).save()
+        second = self.decide_aid(assessment, bucket="mission", amount_cents=30000)
+        self.assertEqual(SyntheticStudentAidDecisionAudit.objects.get(pk=audit.pk).metadata["school_allocated_cents"], 40000)
+        self.assertEqual(second.audit.metadata["school_allocated_cents"], 70000)
+        self.assertEqual(read_family_aid_decisions(**self.scope)["approved_total_cents"], 70000)
+
+    def test_policy_requires_every_explicit_field_and_exact_types(self):
+        changes = [
+            lambda p: p.pop("context_max_age_seconds"),
+            lambda p: p.update(unknown=True),
+            lambda p: p["bucket_rules"].pop("hardship"),
+            lambda p: p["bucket_rules"]["need"].update(numerator=True),
+            lambda p: p["bucket_rules"]["need"].update(denominator=0),
+            lambda p: p["stacking"].update(mode="AUTOMATIC"),
+            lambda p: p["permissions"].update(decide="add_syntheticstudentaiddecision"),
+        ]
+        for change in changes:
+            payload = deepcopy(self.payload)
+            change(payload)
+            with self.subTest(change=changes.index(change)), self.assertRaises(SubmittedAidError):
+                self.next_policy(payload)
+        self.assertEqual(SyntheticAidPolicyRevision.objects.count(), 1)
+
+    def test_need_grade_and_sibling_allocations_are_checked_against_submitted_answers(self):
+        initial = self.aid_fixture
+        for changes, code in (
+            ({"allocated_need_cents": 999999}, "need_allocation_invalid"),
+            ({"allocated_sibling_discount_cents": 1, "allocated_need_cents": 999999}, "discount_allocation_invalid"),
+            ({"grade_band_code": "unknown"}, "grade_invalid"),
+            ({"selection_id": uuid4()}, "selection_mismatch"),
+        ):
+            with self.subTest(code=code):
+                self.use_fixture(replace(initial, students=(replace(initial.students[0], **changes),)))
+                with self.assertRaisesRegex(SubmittedAidError, "^submitted_aid_" + code + "$"):
+                    self.assess()
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+
+    def test_unconfigured_fixture_and_cross_school_evidence_are_refused(self):
+        with self.assertRaisesRegex(SubmittedAidError, "fixture_unavailable$"):
+            self.assess(fixture_id=uuid4())
+        self.use_fixture(replace(self.aid_fixture, school_id=self.fixture["school_b"].pk))
+        with self.assertRaisesRegex(SubmittedAidError, "fixture_scope_mismatch$"):
+            self.assess()
+        with self.assertRaises((PermissionDenied, Http404)):
+            self.assess(user=self.fixture["director_b"])
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+
+    def test_new_assessment_requires_scoped_authorized_context_and_bucket_verifiers(self):
+        permission = Permission.objects.get(content_type__app_label="financial_aid",
+            content_type__model="syntheticsubmittedassessment", codename="assess_synthetic_submitted_aid")
+        parent = self.scope["user"]
+        SchoolStaffAccess.objects.create(user=parent, school_id=self.scope["school_id"], role="AID_DIRECTOR")
+        parent.user_permissions.add(permission)
+        self.fixture["director_b"].user_permissions.add(permission)
+        unpermitted = get_user_model().objects.create_user(username="fixture-verifier-no-permission")
+        SchoolStaffAccess.objects.create(user=unpermitted, school_id=self.scope["school_id"], role="AID_DIRECTOR")
+        member = get_user_model().objects.create_user(username="fixture-verifier-family-member")
+        SchoolStaffAccess.objects.create(user=member, school_id=self.scope["school_id"], role="AID_DIRECTOR")
+        HouseholdAccess.objects.create(user=member, household_id=self.scope["household_id"])
+        member.user_permissions.add(permission)
+        initial = self.aid_fixture
+        for user_id in (self.fixture["director_b"].pk, parent.pk, unpermitted.pk, member.pk, member.pk + 100000):
+            for target in ("context", "ready", "ineligible"):
+                with self.subTest(user_id=user_id, target=target):
+                    if target == "context":
+                        changed = replace(initial, context_verified_by_user_id=user_id)
+                    else:
+                        student = initial.students[0]
+                        bucket = replace(student.buckets[1], verified_by_user_id=user_id, state=target,
+                            basis_cents=None if target == "ineligible" else student.buckets[1].basis_cents)
+                        changed = replace(initial, students=(replace(student,
+                            buckets=(student.buckets[0], bucket, *student.buckets[2:])),))
+                    self.use_fixture(changed)
+                    with self.assertRaisesRegex(SubmittedAidError, "^submitted_aid_verifier_invalid$"):
+                        self.assess()
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+
+    def test_assessment_selection_binds_the_exact_fixture_id_revision_and_content(self):
+        initial = self.aid_fixture
+        choice = read_submitted_aid_fixture_choices(**self.director_scope)[0]
+        self.assertEqual(choice["fixture_digest"], fixture_digest(initial))
+        captured = dict(expected_fixture_revision=choice["fixture_revision"], expected_fixture_digest=choice["fixture_digest"])
+        with self.assertRaisesRegex(SubmittedAidError, "fixture_unavailable$"):
+            self.assess(fixture_id=uuid4(), **captured)
+        for replacement in (
+            replace(initial, fixture_revision=initial.fixture_revision + 1),
+            replace(initial, context_source_revision=initial.context_source_revision + 1),
+        ):
+            self.use_fixture(replacement)
+            with self.assertRaisesRegex(SubmittedAidError, "^submitted_aid_fixture_changed$"):
+                self.assess(**captured)
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+        accepted = self.assess()
+        self.assertEqual(accepted.fixture_id, initial.fixture_id)
+        self.assertEqual(SyntheticSubmittedAssessment.objects.count(), 1)
+
+    def test_accepted_verifier_bindings_survive_revocation_and_registry_replacement(self):
+        verifier = get_user_model().objects.create_user(username="independent-source-verifier")
+        grant = SchoolStaffAccess.objects.create(user=verifier, school_id=self.scope["school_id"], role="AID_DIRECTOR")
+        verifier.user_permissions.add(Permission.objects.get(content_type__app_label="financial_aid",
+            content_type__model="syntheticsubmittedassessment", codename="assess_synthetic_submitted_aid"))
+        accepted_fixture = replace(self.aid_fixture, context_verified_by_user_id=verifier.pk,
+            students=tuple(replace(student, buckets=tuple(replace(bucket, verified_by_user_id=verifier.pk)
+                for bucket in student.buckets)) for student in self.aid_fixture.students))
+        self.use_fixture(accepted_fixture)
+        assessment = self.assess()
+        with transaction.atomic():
+            prospective = self.assess()
+            values = {field.attname: getattr(prospective, field.attname) for field in prospective._meta.concrete_fields}
+            transaction.set_rollback(True)
+        SchoolStaffAccess.objects.filter(pk=grant.pk).update(is_active=False)
+        get_user_model().objects.filter(pk=verifier.pk).update(is_active=False)
+        verifier.user_permissions.clear()
+        with self.assertRaisesRegex(SubmittedAidError, "^submitted_aid_verifier_invalid$"):
+            self.assess()
+        with self.assertRaises(ValidationError):
+            SyntheticSubmittedAssessment(**values).save()
+        with self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES={}):
+            historical = read_submitted_assessment(**self.director_scope, assessment_id=assessment.pk)
+            self.assertTrue(historical["ready"])
+            self.assertEqual(self.assess(action_id=assessment.action_id).pk, assessment.pk)
+            decision = self.decide_aid(assessment)
+            self.assertEqual(decision.amount_cents, 40000)
+        changed = replace(accepted_fixture, context_source_revision=2)
+        self.use_fixture(changed)
+        with self.assertRaisesRegex(SubmittedAidError, "^submitted_aid_action_conflict$"):
+            self.assess(action_id=assessment.action_id)
+        self.assertEqual(self.assess(action_id=assessment.action_id,
+            expected_fixture_revision=accepted_fixture.fixture_revision,
+            expected_fixture_digest=fixture_digest(accepted_fixture)).pk, assessment.pk)
+
+    def test_expected_calculation_domain_errors_have_one_stable_public_failure(self):
+        for change in (
+            lambda value: value["limits"].update(student_review_ceiling_cents=1),
+            lambda value: value["financial"].update(balance_date="2026-07-01"),
+            lambda value: value["need"].update(crosswalk_sha256="0" * 64),
+            lambda value: value["need"].update(dataset_sha256="0" * 64),
+        ):
+            payload = deepcopy(self.payload)
+            change(payload)
+            self.next_policy(payload)
+            with self.assertRaisesRegex(SubmittedAidError, "^submitted_aid_calculation_unavailable$"):
+                self.assess()
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+
+    def test_named_permissions_are_independent_and_group_assignment_is_explicit(self):
+        director = self.fixture["director_a"]
+        assess_permission = Permission.objects.get(content_type__app_label="financial_aid",
+            content_type__model="syntheticsubmittedassessment", codename="assess_synthetic_submitted_aid")
+        director.user_permissions.remove(assess_permission)
+        with self.assertRaises(PermissionDenied):
+            self.assess()
+        group = Group.objects.create(name="submitted-assessment-explicit-reviewers")
+        group.permissions.add(assess_permission)
+        director.groups.add(group)
+        assessment = self.assess()
+        decide_permission = Permission.objects.get(content_type__app_label="financial_aid",
+            content_type__model="syntheticstudentaiddecision", codename="decide_synthetic_student_aid")
+        director.user_permissions.remove(decide_permission)
+        with self.assertRaises(PermissionDenied):
+            self.decide_aid(assessment)
+        get_user_model().objects.filter(pk=director.pk).update(is_superuser=True)
+        with self.assertRaises(PermissionDenied):
+            self.assess()
+
+    def test_cached_revoked_director_and_own_family_cannot_assess_or_decide(self):
+        assessment = self.assess()
+        director = self.fixture["director_a"]
+        HouseholdAccess.objects.create(user=director, household_id=self.scope["household_id"])
+        with self.assertRaises(PermissionDenied):
+            self.assess()
+        with self.assertRaises(PermissionDenied):
+            self.decide_aid(assessment)
+        HouseholdAccess.objects.filter(user=director, household_id=self.scope["household_id"]).update(is_active=False)
+        SchoolStaffAccess.objects.filter(user=director, school_id=self.scope["school_id"]).update(is_active=False)
+        with self.assertRaises(PermissionDenied):
+            self.decide_aid(assessment)
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+
+    def test_exact_retries_return_one_record_and_conflicting_actions_are_refused(self):
+        assessment_action, decision_action = uuid4(), uuid4()
+        assessment = self.assess(action_id=assessment_action)
+        self.assertEqual(self.assess(action_id=assessment_action).pk, assessment.pk)
+        decision = self.decide_aid(assessment, action_id=decision_action)
+        self.assertEqual(self.decide_aid(assessment, action_id=decision_action).pk, decision.pk)
+        for changes in ({"amount_cents": 40001}, {"reason": "Different review reason"}, {"bucket": "mission"}):
+            with self.subTest(changes=tuple(changes)), self.assertRaisesRegex(SubmittedAidError, "action_conflict$"):
+                self.decide_aid(assessment, action_id=decision_action, **changes)
+        self.assertEqual(SyntheticSubmittedAssessment.objects.count(), 1)
+        self.assertEqual(SyntheticStudentAidDecision.objects.count(), 1)
+        self.assertEqual(SyntheticStudentAidDecisionAudit.objects.count(), 1)
+
+    def test_amendment_requires_fresh_assessment_and_keeps_prior_commitment_reserved(self):
+        assessment = self.assess()
+        decision = self.decide_aid(assessment)
+        self.amend()
+        with self.assertRaisesRegex(SubmittedAidError, "assessment_not_current$"):
+            self.decide_aid(assessment, action_id=decision.action_id)
+        with self.assertRaisesRegex(SubmittedAidError, "source_changed$"):
+            self.assess(action_id=assessment.action_id)
+        family = read_family_aid_decisions(**self.scope)
+        self.assertEqual((family["source_version"], family["approved_total_cents"]), (2, 40000))
+        self.assertTrue(family["assessment"]["stale"])
+        self.assertIsNone(family["recommended_total_cents"])
+        self.use_fixture(replace(self.aid_fixture, source_version=2, fixture_revision=2))
+        stale = self.assess(expected_source_version=2)
+        self.assertFalse(stale.result_payload["ready"])
+        self.assertTrue(all(row["state"] == "stale" for row in stale.result_payload["students"][0]["buckets"]))
+        fresh = replace(self.aid_fixture, source_version=2, fixture_revision=2,
+            students=tuple(replace(student, buckets=tuple(replace(row, bound_submission_version=2)
+                for row in student.buckets)) for student in self.aid_fixture.students))
+        self.use_fixture(fresh)
+        reassessed = self.assess(expected_source_version=2)
+        adjusted = self.decide_aid(reassessed, expected_revision=1, amount_cents=30000)
+        self.assertEqual(adjusted.supersedes_id, decision.pk)
+        family = read_family_aid_decisions(**self.scope)
+        self.assertEqual(family["approved_total_cents"], 30000)
+        self.assertEqual([row["kind"] for row in family["history"]], ["INITIAL", "ADJUSTMENT"])
+
+    def test_withdrawal_preserves_commitment_until_explicit_historical_zero_release(self):
+        assessment = self.assess()
+        decision = self.decide_aid(assessment)
+        self.amend(withdrawal=True)
+        family = read_family_aid_decisions(**self.scope)
+        self.assertTrue(family["withdrawn"])
+        self.assertEqual(family["approved_total_cents"], 40000)
+        with self.assertRaisesRegex(SubmittedAidError, "assessment_not_current$"):
+            self.decide_aid(assessment, expected_revision=1, amount_cents=1)
+        release = self.decide_aid(assessment, expected_revision=1, amount_cents=0, reason="Reviewed release after withdrawal")
+        self.assertEqual(release.supersedes_id, decision.pk)
+        self.assertTrue(release.audit.metadata["release"])
+        self.assertEqual(read_family_aid_decisions(**self.scope)["approved_total_cents"], 0)
+        self.assertEqual(self.decide_aid(assessment, action_id=release.action_id, expected_revision=1,
+            amount_cents=0, reason="Reviewed release after withdrawal").pk, release.pk)
+        with self.assertRaisesRegex(SubmittedAidError, "assessment_not_current$"):
+            self.decide_aid(assessment, expected_revision=2, amount_cents=0, reason="A second zero cannot release again")
+        director = read_director_aid_decisions(**self.director_scope)
+        self.assertFalse(director["students"][0]["buckets"][0]["can_release"])
+        self.assertEqual(SyntheticStudentAidDecision.objects.count(), 2)
+
+    def test_policy_can_refuse_historical_release_and_expired_positive_approvals(self):
+        payload = deepcopy(self.payload)
+        payload["adjustments"]["allow_zero_release_from_historical_assessment"] = False
+        self.next_policy(payload)
+        assessment = self.assess()
+        self.decide_aid(assessment)
+        with patch("jireh.financial_aid.submitted_aid.timezone.now", return_value=assessment.valid_until):
+            for amount in (0, 1):
+                with self.assertRaisesRegex(SubmittedAidError, "assessment_not_current$"):
+                    self.decide_aid(assessment, expected_revision=1, amount_cents=amount)
+        self.assertEqual(read_family_aid_decisions(**self.scope)["approved_total_cents"], 40000)
+
+    def test_budget_and_stacking_use_latest_slot_replacements(self):
+        assessment = self.assess()
+        first = self.decide_aid(assessment, amount_cents=70000)
+        with self.assertRaisesRegex(SubmittedAidError, "budget_exceeded$"):
+            self.decide_aid(assessment, bucket="mission", amount_cents=40000)
+        self.decide_aid(assessment, expected_revision=1, amount_cents=20000)
+        self.decide_aid(assessment, bucket="mission", amount_cents=40000)
+        self.assertEqual(read_family_aid_decisions(**self.scope)["approved_total_cents"], 60000)
+        self.assertEqual(SyntheticStudentAidDecision.objects.get(pk=first.pk).amount_cents, 70000)
+        payload = deepcopy(self.payload)
+        payload["stacking"]["mode"] = "SINGLE_NONZERO_BUCKET"
+        self.next_policy(payload)
+        assessment = self.assess()
+        with self.assertRaisesRegex(SubmittedAidError, "stacking_conflict$"):
+            self.decide_aid(assessment, expected_revision=2, amount_cents=10000)
+
+    def test_policy_budget_cannot_drop_below_existing_school_commitment(self):
+        assessment = self.assess()
+        self.decide_aid(assessment)
+        payload = deepcopy(self.plan.plan_payload)
+        payload["annual_aid_budget_cents"] = 39999
+        smaller = FictionalSchoolPlanRevision.objects.create(school_id=self.scope["school_id"],
+            academic_year_id=self.scope["academic_year_id"], created_by=self.fixture["director_a"], revision=2, plan_payload=payload)
+        with self.assertRaises(ValidationError):
+            record_synthetic_aid_policy(user=self.fixture["director_a"], school_id=self.scope["school_id"],
+                academic_year_id=self.scope["academic_year_id"], plan_id=smaller.pk, action_id=uuid4(), expected_revision=1,
+                version="smaller-budget-v2", policy_payload=self.payload)
+        self.assertEqual(SyntheticAidPolicyRevision.objects.count(), 1)
+
+    def test_tuition_and_recommendation_caps_are_enforced_before_any_decision(self):
+        payload = deepcopy(self.payload)
+        payload["bucket_rules"]["need"]["maximum_award_cents"] = 2000000
+        payload["limits"]["student_award_cap_cents"] = 2000000
+        payload["limits"]["household_award_cap_cents"] = 2000000
+        self.next_policy(payload)
+        assessment = self.assess()
+        with self.assertRaisesRegex(SubmittedAidError, "student_cap_exceeded$"):
+            self.decide_aid(assessment, amount_cents=1000001)
+        payload["stacking"]["allow_above_recommendation"] = False
+        self.next_policy(payload)
+        assessment = self.assess()
+        with self.assertRaisesRegex(SubmittedAidError, "award_cap_exceeded$"):
+            self.decide_aid(assessment, bucket="mission", amount_cents=10001)
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+
+    def test_audit_failure_rolls_back_the_decision_and_budget(self):
+        assessment = self.assess()
+        with patch.object(SyntheticStudentAidDecisionAudit, "save", side_effect=RuntimeError("fixture audit failure")):
+            with self.assertRaisesRegex(RuntimeError, "fixture audit failure"):
+                self.decide_aid(assessment)
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+        self.assertEqual(read_family_aid_decisions(**self.scope)["approved_total_cents"], 0)
+
+    def test_authenticated_assessment_rejects_bad_key_and_modified_normalized_result(self):
+        with transaction.atomic():
+            prospective = self.assess()
+            values = {field.attname: getattr(prospective, field.attname) for field in prospective._meta.concrete_fields}
+            transaction.set_rollback(True)
+        changed = deepcopy(values["result_payload"])
+        changed["students"][0]["buckets"][0]["recommendation_cents"] -= 1
+        with self.assertRaises(ValidationError):
+            SyntheticSubmittedAssessment(**(values | {"result_payload": changed})).save()
+        assessment = self.assess()
+        with self.assertRaisesRegex(SubmittedAidError, "integrity_failed$"):
+            read_submitted_assessment(**self.director_scope, assessment_id=assessment.pk, key=b"x" * 32)
+        self.assertEqual(SyntheticSubmittedAssessment.objects.count(), 1)
+
+    def test_model_validation_rechecks_fresh_authority_and_encrypted_reason(self):
+        assessment = self.assess()
+        with transaction.atomic():
+            prospective = self.decide_aid(assessment)
+            values = {field.attname: getattr(prospective, field.attname) for field in prospective._meta.concrete_fields}
+            transaction.set_rollback(True)
+        cached = SyntheticStudentAidDecision(**values)
+        cached.actor_grant = prospective.actor_grant
+        SchoolStaffAccess.objects.filter(pk=cached.actor_grant_id).update(is_active=False)
+        self.assertTrue(cached.actor_grant.is_active)
+        with self.assertRaises(ValidationError):
+            cached.full_clean()
+        SchoolStaffAccess.objects.filter(pk=cached.actor_grant_id).update(is_active=True)
+        with self.assertRaises(ValidationError):
+            SyntheticStudentAidDecision(**(values | {"reason_ciphertext": b"x" * len(values["reason_ciphertext"])})).full_clean()
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+
+    def test_historical_reads_ignore_mutation_flag_and_do_not_expose_plaintext_reasons(self):
+        assessment = self.assess()
+        decision = self.decide_aid(assessment, reason="Private fictional decision explanation")
+        self.assertNotIn(b"Private fictional", bytes(decision.reason_ciphertext))
+        with self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE=False):
+            family = read_family_aid_decisions(**self.scope)
+            director = read_director_aid_decisions(**self.director_scope)
+            self.assertEqual(family["approved_total_cents"], director["approved_total_cents"])
+            self.assertFalse(director["students"][0]["buckets"][0]["can_decide"])
+            with self.assertRaises(Http404):
+                self.decide_aid(assessment)
+        self.assertTrue(all("reason" not in entry for entry in family["history"]))
+
+
+@override_settings(**_SETTINGS)
+class TwoStudentSubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
+    two_students = True
+
+    def test_explicit_sibling_and_need_allocations_reconcile_two_frozen_children(self):
+        assessment = self.assess()
+        result = read_submitted_assessment(**self.director_scope, assessment_id=assessment.pk)
+        self.assertEqual(len(result["students"]), 2)
+        self.assertEqual(sum(row["sibling_discount_cents"] for row in result["students"]), 100000)
+        self.assertEqual(sum(row["cost_ceiling_cents"] for row in result["students"]), 1900000)
+        self.assertEqual([str(selection.pk) for selection in self.selections],
+                         [row["selection_id"] for row in result["students"]])
+
+
+@override_settings(**_SETTINGS)
+class SubmittedAidPostgresTests(SubmittedAidFixtureMixin, TransactionTestCase):
+    def setUp(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("PostgreSQL independent transactions and guards required.")
+        self.setUpTestData()
+        super().setUp()
+
+    def raw_insert(self, model, values):
+        fields = model._meta.concrete_fields
+        table = connection.ops.quote_name(model._meta.db_table)
+        columns = ", ".join(connection.ops.quote_name(field.column) for field in fields)
+        marks = ", ".join("%s" for _ in fields)
+        parameters = [field.get_db_prep_save(values[field.attname], connection=connection) for field in fields]
+        with connection.cursor() as cursor:
+            cursor.execute(f"INSERT INTO {table} ({columns}) VALUES ({marks})", parameters)
+
+    def prospective_decision(self, assessment):
+        with transaction.atomic():
+            row = self.decide_aid(assessment)
+            values = {field.attname: getattr(row, field.attname) for field in row._meta.concrete_fields}
+            transaction.set_rollback(True)
+        return values
+
+    def parallel_decisions(self, assessment, changes):
+        barrier = Barrier(2)
+
+        def worker(change):
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '5s'")
+                    cursor.execute("SET statement_timeout = '15s'")
+                barrier.wait(timeout=10)
+                try:
+                    return "ok", self.decide_aid(assessment, **change).pk
+                except SubmittedAidError as exc:
+                    return "rejected", str(exc)
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(worker, change) for change in changes]
+            return [future.result(timeout=25) for future in futures]
+
+    def test_concurrent_buckets_cannot_consume_the_same_remaining_budget(self):
+        assessment = self.assess()
+        results = self.parallel_decisions(assessment, [dict(bucket="need", amount_cents=60000),
+                                                       dict(bucket="mission", amount_cents=60000)])
+        self.assertEqual(sorted(kind for kind, _ in results), ["ok", "rejected"], results)
+        self.assertIn(("rejected", "submitted_aid_budget_exceeded"), results)
+        self.assertEqual(SyntheticStudentAidDecision.objects.count(), 1)
+        self.assertEqual(SyntheticStudentAidDecisionAudit.objects.count(), 1)
+        self.assertEqual(read_family_aid_decisions(**self.scope)["approved_total_cents"], 60000)
+
+    def test_concurrent_exact_decision_retries_share_one_decision_and_audit(self):
+        assessment = self.assess()
+        action = uuid4()
+        results = self.parallel_decisions(assessment, [dict(action_id=action), dict(action_id=action)])
+        self.assertEqual([kind for kind, _ in results], ["ok", "ok"], results)
+        self.assertEqual(results[0][1], results[1][1])
+        self.assertEqual(SyntheticStudentAidDecision.objects.count(), 1)
+        self.assertEqual(SyntheticStudentAidDecisionAudit.objects.count(), 1)
+
+    def test_cross_school_verifier_deadlock_retries_the_whole_assessment(self):
+        from . import submitted_aid
+
+        assessor, verifier = self.fixture["director_a"], self.fixture["director_b"]
+        other_school = self.fixture["school_b"]
+        SchoolStaffAccess.objects.create(school_id=self.scope["school_id"], user=verifier, role="AID_DIRECTOR")
+        verifier.user_permissions.add(Permission.objects.get(content_type__app_label="financial_aid",
+            content_type__model="syntheticsubmittedassessment", codename="assess_synthetic_submitted_aid"))
+        self.use_fixture(replace(self.aid_fixture, context_verified_by_user_id=verifier.pk))
+        original_actor, original_permission = submitted_aid._actor, submitted_aid._permission
+        workers, both_users_locked = local(), Barrier(2)
+
+        def coordinate_permission(user, codename, *, lock=False):
+            if not workers.synchronize_permission:
+                return original_permission(user, codename, lock=lock)
+            workers.synchronize_permission = False
+            if user.pk == verifier.pk:
+                both_users_locked.wait(timeout=10)
+            granted = original_permission(user, codename, lock=lock)
+            if user.pk == assessor.pk:
+                both_users_locked.wait(timeout=10)
+            return granted
+
+        def coordinate_actor(user, school_id, permission=None):
+            if user.pk == workers.user_id and school_id == self.scope["school_id"]:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT txid_current()")
+                    workers.transactions.add(cursor.fetchone()[0])
+            if workers.first:
+                workers.first = False
+                workers.synchronize_permission = True
+                if user.pk == verifier.pk:
+                    # The second school's real authority check holds this user while
+                    # the first assessor holds the shared permission and needs them.
+                    # Release the probe's locks before submitting the second action.
+                    with transaction.atomic():
+                        original_actor(user, other_school.pk, permission)
+                        transaction.set_rollback(True)
+            return original_actor(user, school_id, permission)
+
+        def worker(user, action):
+            workers.user_id, workers.first, workers.synchronize_permission = user.pk, True, False
+            workers.transactions = set()
+            deadlocks = []
+
+            def observe_sql(execute, sql, params, many, context):
+                try:
+                    return execute(sql, params, many, context)
+                except OperationalError as exc:
+                    if getattr(exc.__cause__, "sqlstate", None) == "40P01":
+                        deadlocks.append("40P01")
+                    raise
+
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '10s'")
+                    cursor.execute("SET statement_timeout = '20s'")
+                with connection.execute_wrapper(observe_sql):
+                    assessment = self.assess(user=user, action_id=action)
+                return assessment.pk, len(workers.transactions), deadlocks
+            finally:
+                connection.close()
+
+        actions = (uuid4(), uuid4())
+        with patch.object(submitted_aid, "_actor", coordinate_actor), patch.object(
+                submitted_aid, "_permission", coordinate_permission), ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(worker, user, action) for user, action in zip((assessor, verifier), actions)]
+            results = [future.result(timeout=35) for future in futures]
+        self.assertEqual(sorted(count for _, count, _ in results), [1, 2])
+        self.assertEqual([code for _, _, codes in results for code in codes], ["40P01"])
+        self.assertEqual(dict(SyntheticSubmittedAssessment.objects.values_list("action_id", "pk")),
+                         dict(zip(actions, (result[0] for result in results))))
+
+    def test_policy_assessment_decision_and_audit_reject_raw_history_rewrites(self):
+        assessment = self.assess()
+        decision = self.decide_aid(assessment)
+        for row in (self.policy_record, assessment, decision, decision.audit):
+            table = connection.ops.quote_name(row._meta.db_table)
+            for sql, parameters in ((f"UPDATE {table} SET action_id=%s WHERE id=%s", [uuid4(), row.pk]),
+                                    (f"DELETE FROM {table} WHERE id=%s", [row.pk])):
+                with self.subTest(model=row._meta.model_name, sql=sql):
+                    with self.assertRaises(IntegrityError), transaction.atomic():
+                        with connection.cursor() as cursor:
+                            cursor.execute(sql, parameters)
+        self.assertEqual(read_family_aid_decisions(**self.scope)["approved_total_cents"], 40000)
+
+    def test_raw_decision_cannot_commit_without_its_required_audit(self):
+        assessment = self.assess()
+        values = self.prospective_decision(assessment)
+        inserted = False
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                self.raw_insert(SyntheticStudentAidDecision, values)
+                inserted = True
+        self.assertTrue(inserted, "The otherwise valid decision must reach the deferred audit check.")
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+
+    def test_raw_backdated_unresolved_assessment_cannot_be_inserted_behind_the_recorded_head(self):
+        ready_fixture = self.aid_fixture
+        student = ready_fixture.students[0]
+        missing = replace(student.buckets[1], state="missing", source_id=None, source_revision=None, source_sha256=None,
+            bound_submission_version=None, observed_at=None, verified_at=None, verified_by_user_id=None, basis_cents=None)
+        self.use_fixture(replace(ready_fixture,
+            students=(replace(student, buckets=(student.buckets[0], missing, *student.buckets[2:])),)))
+        with transaction.atomic():
+            prospective = self.assess()
+            values = {field.attname: getattr(prospective, field.attname) for field in prospective._meta.concrete_fields}
+            transaction.set_rollback(True)
+        self.use_fixture(ready_fixture)
+        current = self.assess()
+        self.assertLess(values["created_at"], current.created_at)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            self.raw_insert(SyntheticSubmittedAssessment, values)
+        self.assertEqual(SyntheticSubmittedAssessment.objects.count(), 1)
+        self.assertTrue(read_submitted_assessment(**self.director_scope, assessment_id=current.pk)["current"])
+
+    def test_raw_unaudited_action_blocks_next_decision_and_policy_and_preserves_sequential_totals(self):
+        assessment = self.assess()
+        with transaction.atomic():
+            first = self.decide_aid(assessment)
+            second = self.decide_aid(assessment, bucket="mission", amount_cents=30000)
+            policy = record_synthetic_aid_policy(user=self.fixture["director_a"], school_id=self.scope["school_id"],
+                academic_year_id=self.scope["academic_year_id"], plan_id=self.plan.pk, action_id=uuid4(), expected_revision=1,
+                version="fixture-policy-prospective-v2", policy_payload=self.payload)
+            values = [{field.attname: getattr(row, field.attname) for field in row._meta.concrete_fields}
+                      for row in (first, first.audit, second, second.audit, policy)]
+            transaction.set_rollback(True)
+        with transaction.atomic():
+            self.raw_insert(SyntheticStudentAidDecision, values[0])
+            for model, attempted in ((SyntheticStudentAidDecision, values[2]), (SyntheticAidPolicyRevision, values[4])):
+                with self.subTest(model=model._meta.model_name):
+                    with self.assertRaises(IntegrityError), transaction.atomic():
+                        self.raw_insert(model, attempted)
+            self.raw_insert(SyntheticStudentAidDecisionAudit, values[1])
+            self.raw_insert(SyntheticStudentAidDecision, values[2])
+            self.raw_insert(SyntheticStudentAidDecisionAudit, values[3])
+        self.assertEqual(SyntheticStudentAidDecisionAudit.objects.get(pk=values[1]["id"]).metadata["school_allocated_cents"], 40000)
+        self.assertEqual(SyntheticStudentAidDecisionAudit.objects.get(pk=values[3]["id"]).metadata["school_allocated_cents"], 70000)
+        self.assertEqual(read_family_aid_decisions(**self.scope)["approved_total_cents"], 70000)
+
+    def test_raw_decision_insert_enforces_caps_selection_and_current_policy(self):
+        assessment = self.assess()
+        values = self.prospective_decision(assessment)
+        for changes in ({"amount_cents": 100001}, {"selection_id": uuid4()}, {"revision": 2}):
+            with self.subTest(changes=tuple(changes)):
+                inserted = False
+                with self.assertRaises(IntegrityError):
+                    with transaction.atomic():
+                        self.raw_insert(SyntheticStudentAidDecision, values | changes)
+                        inserted = True
+                self.assertFalse(inserted, "Financial/source guards must refuse before the deferred audit check.")
+        self.next_policy(self.payload)
+        inserted = False
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                self.raw_insert(SyntheticStudentAidDecision, values)
+                inserted = True
+        self.assertFalse(inserted, "A retired policy must fail at decision insertion.")
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())

@@ -1,0 +1,784 @@
+"""Scoped fictional assessments and atomic submitted student/bucket decisions."""
+from functools import wraps
+from datetime import datetime
+from hashlib import sha256
+from hmac import compare_digest
+import json
+import os
+from pathlib import Path
+from uuid import UUID
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group, Permission
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import OperationalError, connection, transaction
+from django.db.models import OuterRef, Subquery
+from django.http import Http404
+from django.utils import timezone
+
+from jireh.runtime.customer_financial_policy import financial_scope_allowed
+from jireh.schools.models import AcademicYear, HouseholdAccess, School, SchoolStaffAccess
+
+from .models import (
+    AidApplication, AidApplicationStudent, FictionalSchoolPlanRevision, SyntheticAidPolicyRevision,
+    SyntheticSubmittedAssessment, SyntheticStudentAidDecision, SyntheticStudentAidDecisionAudit,
+)
+from .submitted_aid_policy import (
+    BUCKETS, PERMISSIONS, SubmittedAidError, SubmittedAidFixture, canonical, digest_value, evaluate_fixture,
+    exact, fail, fixture_digest, fixture_from_json, fixture_json, integer, instant, policy_digest,
+    uuid_string, uuid_value, validate_policy, version,
+)
+from .submission_contract import SubmissionContractError
+from .synthetic_amendments import _effective as _read_effective
+from .synthetic_final_submission import _locked_case, _read_snapshot
+from .synthetic_questionnaire_storage import _guard
+
+
+_PERMISSION_MODELS = {PERMISSIONS["configure"]: "syntheticaidpolicyrevision",
+    PERMISSIONS["assess"]: "syntheticsubmittedassessment", PERMISSIONS["decide"]: "syntheticstudentaiddecision"}
+
+
+def _effective(original, key, version=None):
+    try:
+        return _read_effective(original, key, version)
+    except SubmissionContractError:
+        fail("integrity_failed")
+
+
+def _enabled():
+    if getattr(settings, "JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE", False) is not True:
+        raise Http404()
+
+
+def _retry_aborted_assessment(function):
+    """Retry only a fully rolled-back PostgreSQL deadlock, with the same action.
+
+    Cross-school staff can also verify another school's evidence. Their shared
+    user and permission locks may deadlock despite each school's serialization.
+    Never retry inside an enclosing transaction that could retain those locks.
+    """
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        enclosing_transaction = connection.in_atomic_block
+        for attempt in range(3):
+            try:
+                return function(*args, **kwargs)
+            except OperationalError as error:
+                if getattr(error.__cause__, "sqlstate", None) != "40P01":
+                    raise
+                if enclosing_transaction:
+                    raise  # The outer owner must roll back before any retry.
+                if attempt == 2:
+                    fail("concurrent_retry")
+    return wrapped
+
+
+def _key(key=None):
+    key = getattr(settings, "JIREH_SYNTHETIC_QUESTIONNAIRE_KEY", None) if key is None else key
+    _guard(key)
+    return key
+
+
+def _permission(user, codename, *, lock=False):
+    if codename not in _PERMISSION_MODELS:
+        return False
+    rows = Permission.objects.filter(content_type__app_label="financial_aid",
+        content_type__model=_PERMISSION_MODELS[codename], codename=codename)
+    permission = (rows.select_for_update() if lock else rows).first()
+    if permission is None:
+        return False
+    direct = user.user_permissions.through.objects.filter(user_id=user.pk, permission_id=permission.pk)
+    if (direct.select_for_update(of=("self",)) if lock else direct).exists():
+        return True
+    members = user.groups.through.objects.filter(user_id=user.pk)
+    groups = list((members.select_for_update(of=("self",)) if lock else members).values_list("group_id", flat=True))
+    grants = Group.permissions.through.objects.filter(group_id__in=groups, permission_id=permission.pk)
+    return (grants.select_for_update(of=("self",)) if lock else grants).exists()
+
+
+def aid_authorized(user, school_id, permission):
+    if not getattr(user, "is_authenticated", False):
+        return False
+    current = get_user_model().objects.filter(pk=user.pk, is_active=True, is_superuser=False).first()
+    return bool(current and SchoolStaffAccess.objects.filter(user=current, school_id=school_id, school__is_active=True,
+        is_active=True, role=SchoolStaffAccess.ROLE_AID_DIRECTOR).exists() and _permission(current, permission))
+
+
+def _actor(user, school_id, permission=None):
+    if not getattr(user, "is_authenticated", False):
+        raise PermissionDenied()
+    school = School.objects.select_for_update().filter(pk=school_id, is_active=True).first()
+    if school is None:
+        raise Http404()
+    grant = SchoolStaffAccess.objects.select_for_update(of=("self",)).filter(school=school, user_id=user.pk,
+        is_active=True, role=SchoolStaffAccess.ROLE_AID_DIRECTOR).first()
+    current = get_user_model().objects.select_for_update().filter(pk=user.pk, is_active=True, is_superuser=False).first()
+    if grant is None or current is None or (permission is not None and not _permission(current, permission, lock=True)):
+        raise PermissionDenied()
+    return school, current, grant
+
+
+def _year(school_id, year_id):
+    scopes = getattr(settings, "JIREH_FINANCIAL_FIXTURE_SCOPES", ())
+    if type(scopes) is not tuple or not any(type(scope) is tuple and len(scope) == 3
+            and scope[0] == school_id and scope[2] == year_id and financial_scope_allowed(*scope) for scope in scopes):
+        raise Http404()
+    year = AcademicYear.objects.select_for_update().filter(pk=year_id, school_id=school_id).first()
+    if year is None:
+        raise Http404()
+    return year
+
+
+def _case(school_id, year_id, application_id):
+    _year(school_id, year_id)
+    app = AidApplication.objects.select_for_update(of=("self",)).select_related("school", "household", "academic_year").filter(
+        pk=application_id, school_id=school_id, academic_year_id=year_id, household__school_id=school_id,
+        household__is_active=True, status=AidApplication.STATUS_SUBMITTED).first()
+    if app is None or not financial_scope_allowed(school_id, app.household_id, year_id):
+        raise Http404()
+    return app, _read_snapshot(app)
+
+
+def _not_family(user, original):
+    if original.actor_user_id == user.pk or HouseholdAccess.objects.filter(
+            household_id=original.application.household_id, user_id=user.pk, is_active=True).exists():
+        raise PermissionDenied()
+
+
+def _policy_head(school_id, year_id):
+    return SyntheticAidPolicyRevision.objects.select_related("plan").filter(
+        school_id=school_id, academic_year_id=year_id).order_by("-revision").first()
+
+
+def _policy(row_id, school_id, year_id):
+    uuid_value(row_id)
+    row = SyntheticAidPolicyRevision.objects.select_related("plan").filter(pk=row_id, school_id=school_id,
+        academic_year_id=year_id).first()
+    if row is None:
+        raise Http404()
+    if not compare_digest(policy_digest(row.policy_payload), row.policy_sha256):
+        fail("integrity_failed")
+    return row
+
+
+def _latest(school_id, year_id, *, exclude_id=None):
+    rows = SyntheticStudentAidDecision.objects.filter(submission__application__school_id=school_id,
+        submission__application__academic_year_id=year_id)
+    if exclude_id is not None:
+        rows = rows.exclude(pk=exclude_id)
+    latest = rows.filter(submission_id=OuterRef("submission_id"), selection_id=OuterRef("selection_id"),
+        bucket=OuterRef("bucket")).order_by("-revision").values("pk")[:1]
+    return rows.filter(pk=Subquery(latest)).select_related("submission__application", "assessment__policy", "audit")
+
+
+def _budget(school_id, year_id):
+    return sum(row.amount_cents for row in _latest(school_id, year_id))
+
+
+def _require_audits(school_id, year_id, *, except_decision=None):
+    rows = SyntheticStudentAidDecision.objects.filter(submission__application__school_id=school_id,
+        submission__application__academic_year_id=year_id, audit__isnull=True)
+    if except_decision is not None:
+        rows = rows.exclude(pk=except_decision)
+    if rows.exists():
+        fail("audit_required")
+
+
+def _registry_fixture(fixture_id):
+    uuid_value(fixture_id)
+    registry = getattr(settings, "JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES", None)
+    if type(registry) is not dict:
+        fail("fixture_unavailable")
+    fixture = registry.get(fixture_id)
+    if type(fixture) is not SubmittedAidFixture or fixture.fixture_id != fixture_id:
+        fail("fixture_unavailable")
+    return fixture
+
+
+def _catalog():
+    return json.loads((Path(__file__).resolve().parents[3] / "docs" / "questionnaire_v1_field_catalog.json").read_text(encoding="utf-8"))
+
+
+def _scope(original):
+    app = original.application
+    return f"{app.school_id}:{app.academic_year_id}:{app.household_id}:{app.pk}:{original.pk}"
+
+
+def _assessment_aad(row):
+    return (f"jireh:submitted-aid:assessment:v1:{_scope(row.submission)}:{row.pk}:{row.action_id}:"
+        f"{row.source_version}:{row.source_decision_id}:{row.policy_id}:{row.plan_id}:{row.actor_user_id}:{row.actor_grant_id}:"
+        f"{row.fixture_id}:{row.fixture_revision}:{row.assessed_at.isoformat()}:{row.valid_until.isoformat()}").encode("ascii")
+
+
+def _reason_aad(row):
+    return (f"jireh:submitted-aid:decision-reason:v1:{_scope(row.submission)}:{row.pk}:{row.action_id}:"
+        f"{row.assessment_id}:{row.selection_id}:{row.bucket}:{row.revision}:{row.supersedes_id}:"
+        f"{row.amount_cents}:{row.actor_user_id}:{row.actor_grant_id}").encode("ascii")
+
+
+def _encrypt(plain, key, aad):
+    nonce = os.urandom(12)
+    return nonce + AESGCM(key).encrypt(nonce, plain, aad)
+
+
+def _decrypt(ciphertext, key, aad, maximum):
+    data = bytes(ciphertext)
+    if not 28 < len(data) <= maximum:
+        fail("integrity_failed")
+    try:
+        return AESGCM(key).decrypt(data[:12], data[12:], aad)
+    except InvalidTag:
+        fail("integrity_failed")
+
+
+def _reason(value):
+    if type(value) is not str or not value.strip() or len(value) > 4096:
+        fail("reason_invalid")
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeError:
+        fail("reason_invalid")
+    if len(encoded) > 16384:
+        fail("reason_invalid")
+    return encoded
+
+
+def _read_reason(row, key):
+    try:
+        value = _decrypt(row.reason_ciphertext, key, _reason_aad(row), 16412).decode("utf-8")
+    except UnicodeError:
+        fail("integrity_failed")
+    _reason(value)
+    return value
+
+
+def _fixture_binding(fixture, row, original):
+    app = original.application
+    expected = (row.fixture_id, row.fixture_revision, app.school_id, app.academic_year_id, app.household_id, app.pk,
+        original.pk, row.source_version, row.policy_id, row.plan_id)
+    actual = (fixture.fixture_id, fixture.fixture_revision, fixture.school_id, fixture.academic_year_id,
+        fixture.household_id, fixture.application_id, fixture.submission_id, fixture.source_version, fixture.policy_id, fixture.plan_id)
+    if actual != expected:
+        fail("fixture_scope_mismatch")
+
+
+def _verifier_uses(fixture):
+    buckets = []
+    for student in sorted(fixture.students, key=lambda item: str(item.selection_id)):
+        rows = {item.bucket: item for item in student.buckets}
+        for bucket in BUCKETS:
+            evidence = rows[bucket]
+            if evidence.state in ("ready", "ineligible"):
+                buckets.append((str(student.selection_id), bucket, evidence.verified_by_user_id))
+    return fixture.context_verified_by_user_id, buckets
+
+
+def _capture_verifier_bindings(fixture, original, *, accepted_at=None):
+    context_user, buckets = _verifier_uses(fixture)
+    users = sorted({context_user, *(user_id for _, _, user_id in buckets)})
+    captured = {}
+    for user_id in users:
+        user = get_user_model().objects.filter(pk=user_id).first()
+        if user is None:
+            fail("verifier_invalid")
+        try:
+            _, user, grant = _actor(user, original.application.school_id, PERMISSIONS["assess"])
+            _not_family(user, original)
+        except (PermissionDenied, Http404):
+            raise SubmittedAidError("submitted_aid_verifier_invalid") from None
+        permission = Permission.objects.get(content_type__app_label="financial_aid",
+            content_type__model=_PERMISSION_MODELS[PERMISSIONS["assess"]], codename=PERMISSIONS["assess"])
+        captured[user_id] = {"user_id": user_id, "school_id": str(original.application.school_id),
+            "grant_id": str(grant.pk), "role": SchoolStaffAccess.ROLE_AID_DIRECTOR,
+            "permission_id": permission.pk, "permission": PERMISSIONS["assess"]}
+    accepted_at = timezone.now() if accepted_at is None else instant(accepted_at)
+    return {"schema": "synthetic-aid-verifier-bindings-v1", "accepted_at": accepted_at.isoformat(),
+        "context": captured[context_user], "buckets": [{"selection_id": selection_id, "bucket": bucket, **captured[user_id]}
+            for selection_id, bucket, user_id in buckets]}
+
+
+def _validate_verifier_bindings(proof, fixture, row, *, current=False):
+    exact(proof, ("schema", "accepted_at", "context", "buckets"))
+    if proof["schema"] != "synthetic-aid-verifier-bindings-v1" or type(proof["accepted_at"]) is not str:
+        fail("integrity_failed")
+    try:
+        accepted_at = instant(datetime.fromisoformat(proof["accepted_at"]))
+    except ValueError:
+        fail("integrity_failed")
+    if (accepted_at.isoformat() != proof["accepted_at"] or accepted_at < row.assessed_at
+            or accepted_at > (row.created_at or timezone.now())):
+        fail("integrity_failed")
+    context_user, uses = _verifier_uses(fixture)
+    if type(proof["buckets"]) is not list or len(proof["buckets"]) != len(uses):
+        fail("integrity_failed")
+
+    def check(binding, expected_user, extra=()):
+        exact(binding, ("user_id", "school_id", "grant_id", "role", "permission_id", "permission", *extra))
+        integer(binding["user_id"], 1)
+        integer(binding["permission_id"], 1)
+        uuid_string(binding["grant_id"])
+        if (binding["user_id"] != expected_user or binding["user_id"] == row.submission.actor_user_id
+                or binding["school_id"] != str(row.submission.application.school_id)
+                or binding["role"] != SchoolStaffAccess.ROLE_AID_DIRECTOR
+                or binding["permission"] != PERMISSIONS["assess"]):
+            fail("integrity_failed")
+
+    check(proof["context"], context_user)
+    for binding, (selection_id, bucket, user_id) in zip(proof["buckets"], uses):
+        check(binding, user_id, ("selection_id", "bucket"))
+        if binding["selection_id"] != selection_id or binding["bucket"] != bucket:
+            fail("integrity_failed")
+    if current and canonical(_capture_verifier_bindings(fixture, row.submission, accepted_at=accepted_at)) != canonical(proof):
+        fail("verifier_invalid")
+
+
+def _assessment_plaintext(row, key):
+    digest_value(row.evidence_sha256)
+    if not compare_digest(sha256(bytes(row.evidence_ciphertext)).hexdigest(), row.evidence_sha256):
+        fail("integrity_failed")
+    try:
+        data = json.loads(_decrypt(row.evidence_ciphertext, key, _assessment_aad(row), 262172))
+    except (ValueError, UnicodeError):
+        fail("integrity_failed")
+    exact(data, ("schema", "fixture", "fixture_digest", "verifier_bindings", "result", "derived"))
+    if data["schema"] != "synthetic-submitted-assessment-evidence-v1":
+        fail("integrity_failed")
+    return data
+
+
+def _assessment_evidence(row, key, *, configured=False):
+    data = _assessment_plaintext(row, key)
+    fixture = fixture_from_json(data["fixture"])
+    digest_value(data["fixture_digest"])
+    if not compare_digest(fixture_digest(fixture), data["fixture_digest"]):
+        fail("integrity_failed")
+    if configured and fixture_json(_registry_fixture(row.fixture_id)) != data["fixture"]:
+        fail("fixture_changed")
+    original = row.submission
+    _fixture_binding(fixture, row, original)
+    policy = _policy(row.policy_id, original.application.school_id, original.application.academic_year_id)
+    if original.plan_id != row.plan_id or policy.plan_id != row.plan_id:
+        fail("plan_mismatch")
+    source = _effective(original, key, row.source_version)
+    if source["withdrawn"] or (source["decision"].pk if source["decision"] else None) != row.source_decision_id:
+        fail("source_changed")
+    if row.assessed_at < (source["decision"].created_at if source["decision"] else original.created_at):
+        fail("time_invalid")
+    result, valid_until, derived = evaluate_fixture(payload=policy.policy_payload, fixture=fixture, evidence=source,
+        plan=policy.plan.as_plan(), at=row.assessed_at, catalog=_catalog())
+    if (canonical(result) != canonical(row.result_payload) or canonical(result) != canonical(data["result"])
+            or canonical(derived) != canonical(data["derived"]) or row.valid_until != valid_until):
+        fail("integrity_failed")
+    _validate_verifier_bindings(data["verifier_bindings"], fixture, row, current=configured)
+    return result
+
+
+def _is_current(row, state, head, at):
+    latest_id = SyntheticSubmittedAssessment.objects.filter(submission_id=row.submission_id).order_by(
+        "-created_at", "-pk").values_list("pk", flat=True).first()
+    return (not state["withdrawn"] and row.source_version == state["version"] and head is not None
+            and row.policy_id == head.pk and row.valid_until > at and row.pk == latest_id)
+
+
+def _assessment(row_id, original):
+    uuid_value(row_id)
+    row = SyntheticSubmittedAssessment.objects.select_related("submission__application", "policy__plan").filter(
+        pk=row_id, submission=original).first()
+    if row is None:
+        raise Http404()
+    return row
+
+
+def _model_hook(function):
+    @wraps(function)
+    def checked(row):
+        try:
+            with transaction.atomic():
+                _enabled()
+                uuid_value(row.action_id)
+                return function(row)
+        except (ValueError, TypeError, KeyError, PermissionDenied, Http404) as exc:
+            raise ValidationError("Submitted aid record is invalid or unauthorized.") from None
+    return checked
+
+
+@_model_hook
+def validate_policy_record(row):
+    school, user, grant = _actor(get_user_model().objects.get(pk=row.created_by_id), row.school_id, PERMISSIONS["configure"])
+    _year(school.pk, row.academic_year_id)
+    _require_audits(school.pk, row.academic_year_id)
+    if grant.pk != row.actor_grant_id:
+        fail("authority_changed")
+    plan = FictionalSchoolPlanRevision.objects.filter(pk=row.plan_id, school=school, academic_year_id=row.academic_year_id).first()
+    if plan is None:
+        fail("plan_mismatch")
+    version(row.version)
+    integer(row.revision, 1)
+    if not compare_digest(policy_digest(row.policy_payload), row.policy_sha256):
+        fail("integrity_failed")
+    head = _policy_head(school.pk, row.academic_year_id)
+    if row.revision != (head.revision + 1 if head else 1):
+        fail("revision_changed")
+    if plan.as_plan().annual_aid_budget_cents < _budget(school.pk, row.academic_year_id):
+        fail("budget_exceeded")
+
+
+@_model_hook
+def validate_assessment_record(row):
+    original = row.submission
+    app = original.application
+    _, user, grant = _actor(get_user_model().objects.get(pk=row.actor_user_id), app.school_id, PERMISSIONS["assess"])
+    _, original = _case(app.school_id, app.academic_year_id, app.pk)
+    _require_audits(app.school_id, app.academic_year_id)
+    _not_family(user, original)
+    if grant.pk != row.actor_grant_id:
+        fail("authority_changed")
+    instant(row.assessed_at)
+    instant(row.valid_until)
+    if row.assessed_at > timezone.now() or row.valid_until <= row.assessed_at:
+        fail("time_invalid")
+    latest = SyntheticSubmittedAssessment.objects.filter(submission_id=original.pk).order_by("-created_at", "-pk").first()
+    if latest is not None and (row.created_at or timezone.now(), row.pk) <= (latest.created_at, latest.pk):
+        fail("assessment_order_invalid")
+    key = _key()
+    state = _effective(original, key)
+    head = _policy_head(app.school_id, app.academic_year_id)
+    if state["withdrawn"] or row.source_version != state["version"] or head is None or row.policy_id != head.pk:
+        fail("source_changed")
+    _assessment_evidence(row, key, configured=True)
+
+
+def _decision_checks(row, key):
+    original = row.submission
+    app = original.application
+    _require_audits(app.school_id, app.academic_year_id, except_decision=row.pk)
+    assessment = _assessment(row.assessment_id, original)
+    result = _assessment_evidence(assessment, key)
+    state = _effective(original, key)
+    head = _policy_head(app.school_id, app.academic_year_id)
+    latest = list(_latest(app.school_id, app.academic_year_id, exclude_id=row.pk))
+    same_slot = [item for item in latest if (item.submission_id, item.selection_id, item.bucket) ==
+                 (row.submission_id, row.selection_id, row.bucket)]
+    prior = same_slot[0] if same_slot else None
+    if row.bucket not in BUCKETS or type(row.bucket) is not str:
+        fail("bucket_invalid")
+    integer(row.amount_cents)
+    integer(row.revision, 1)
+    if (row.revision != (prior.revision + 1 if prior else 1)
+            or row.supersedes_id != (prior.pk if prior else None)):
+        fail("revision_changed")
+    selection = AidApplicationStudent.objects.filter(pk=row.selection_id, application_id=app.pk).first()
+    if selection is None or str(selection.pk) not in original.selection_ids:
+        fail("selection_mismatch")
+    student = next((item for item in result["students"] if item["selection_id"] == str(selection.pk)), None)
+    if student is None:
+        fail("selection_mismatch")
+    current = _is_current(assessment, state, head, timezone.now()) and result["ready"]
+    policy = assessment.policy.policy_payload
+    release = (row.amount_cents == 0 and prior is not None and prior.amount_cents > 0 and prior.assessment_id == assessment.pk
+        and policy["adjustments"]["allow_zero_release_from_historical_assessment"] is True)
+    if not current and not release:
+        fail("assessment_not_current")
+    _read_reason(row, key)
+    remaining = [item for item in latest if item is not prior]
+    student_total = sum(item.amount_cents for item in remaining if item.submission_id == original.pk
+                        and item.selection_id == row.selection_id) + row.amount_cents
+    household_total = sum(item.amount_cents for item in remaining if item.submission_id == original.pk) + row.amount_cents
+    allocated = sum(item.amount_cents for item in remaining) + row.amount_cents
+    budget = (head or assessment.policy).plan.as_plan().annual_aid_budget_cents
+    if not release:
+        bucket = next(item for item in student["buckets"] if item["bucket"] == row.bucket)
+        maximum = policy["bucket_rules"][row.bucket]["maximum_award_cents"]
+        if not policy["stacking"]["allow_above_recommendation"]:
+            maximum = min(maximum, bucket["recommendation_cents"])
+        if row.amount_cents > maximum:
+            fail("award_cap_exceeded")
+        if student_total > min(student["cost_ceiling_cents"], policy["limits"]["student_award_cap_cents"]):
+            fail("student_cap_exceeded")
+        if household_total > policy["limits"]["household_award_cap_cents"]:
+            fail("household_cap_exceeded")
+        nonzero = sum(item.amount_cents > 0 for item in remaining if item.submission_id == original.pk
+                      and item.selection_id == row.selection_id) + (row.amount_cents > 0)
+        if policy["stacking"]["mode"] == "SINGLE_NONZERO_BUCKET" and nonzero > 1:
+            fail("stacking_conflict")
+        if allocated > budget:
+            fail("budget_exceeded")
+    return {"schema": "synthetic-student-aid-decision-audit-v1", "submission_id": str(original.pk),
+        "assessment_id": str(assessment.pk), "policy_id": str(assessment.policy_id), "selection_id": str(row.selection_id),
+        "bucket": row.bucket, "revision": row.revision, "supersedes_id": str(prior.pk) if prior else None,
+        "source_version": assessment.source_version, "previous_amount_cents": prior.amount_cents if prior else 0,
+        "amount_cents": row.amount_cents, "student_total_cents": student_total, "household_total_cents": household_total,
+        "school_allocated_cents": allocated, "school_budget_cents": budget, "release": release}
+
+
+@_model_hook
+def validate_decision_record(row):
+    app = row.submission.application
+    _, user, grant = _actor(get_user_model().objects.get(pk=row.actor_user_id), app.school_id, PERMISSIONS["decide"])
+    _, original = _case(app.school_id, app.academic_year_id, app.pk)
+    _not_family(user, original)
+    if grant.pk != row.actor_grant_id:
+        fail("authority_changed")
+    _decision_checks(row, _key())
+
+
+@_model_hook
+def validate_decision_audit_record(row):
+    decision = SyntheticStudentAidDecision.objects.select_related("submission__application", "assessment__policy__plan").get(pk=row.decision_id)
+    app = decision.submission.application
+    _, user, grant = _actor(get_user_model().objects.get(pk=row.actor_user_id), app.school_id, PERMISSIONS["decide"])
+    _, original = _case(app.school_id, app.academic_year_id, app.pk)
+    _not_family(user, original)
+    if row.actor_user_id != decision.actor_user_id or row.action_id != decision.action_id or grant.pk != decision.actor_grant_id:
+        fail("audit_invalid")
+    if canonical(row.metadata) != canonical(_decision_checks(decision, _key())):
+        fail("audit_invalid")
+
+
+@transaction.atomic
+def record_synthetic_aid_policy(*, user, school_id, academic_year_id, plan_id, action_id,
+                                expected_revision, version: str, policy_payload):
+    _enabled()
+    school, current, grant = _actor(user, school_id, PERMISSIONS["configure"])
+    _year(school.pk, academic_year_id)
+    _require_audits(school_id, academic_year_id)
+    uuid_value(action_id)
+    uuid_value(plan_id)
+    integer(expected_revision)
+    payload = validate_policy(policy_payload)
+    digest = policy_digest(payload)
+    prior = SyntheticAidPolicyRevision.objects.filter(action_id=action_id).first()
+    if prior is not None:
+        if (prior.school_id != school_id or prior.academic_year_id != academic_year_id or prior.plan_id != plan_id
+                or prior.created_by_id != current.pk or prior.revision != expected_revision + 1
+                or prior.version != version or prior.policy_sha256 != digest):
+            fail("action_conflict")
+        return prior
+    head = _policy_head(school_id, academic_year_id)
+    if expected_revision != (head.revision if head else 0):
+        fail("revision_changed")
+    row = SyntheticAidPolicyRevision(school_id=school_id, academic_year_id=academic_year_id, plan_id=plan_id,
+        revision=expected_revision + 1, version=version, created_by=current, actor_grant=grant, action_id=action_id,
+        policy_payload=payload, policy_sha256=digest)
+    row.save()
+    return row
+
+
+@_retry_aborted_assessment
+@transaction.atomic
+def record_submitted_assessment(*, user, school_id, academic_year_id, application_id, action_id,
+                                expected_source_version, policy_id, fixture_id, expected_fixture_revision,
+                                expected_fixture_digest, key=None):
+    _enabled()
+    _, current, grant = _actor(user, school_id, PERMISSIONS["assess"])
+    app, original = _case(school_id, academic_year_id, application_id)
+    _require_audits(school_id, academic_year_id)
+    _not_family(current, original)
+    key = _key(key)
+    uuid_value(action_id)
+    uuid_value(fixture_id)
+    integer(expected_source_version, 1)
+    integer(expected_fixture_revision, 1)
+    digest_value(expected_fixture_digest)
+    policy = _policy(policy_id, school_id, academic_year_id)
+    state = _effective(original, key)
+    head = _policy_head(school_id, academic_year_id)
+    if state["withdrawn"] or state["version"] != expected_source_version or head is None or policy.pk != head.pk:
+        fail("source_changed")
+    if original.plan_id is None or original.plan_id != policy.plan_id:
+        fail("plan_mismatch")
+    prior = SyntheticSubmittedAssessment.objects.filter(action_id=action_id).select_related("submission__application", "policy__plan").first()
+    if prior is not None:
+        if (prior.submission_id != original.pk or prior.actor_user_id != current.pk or prior.source_version != expected_source_version
+                or prior.policy_id != policy.pk or prior.fixture_id != fixture_id or prior.fixture_revision != expected_fixture_revision):
+            fail("action_conflict")
+        captured = _assessment_plaintext(prior, key)
+        if not compare_digest(captured["fixture_digest"], expected_fixture_digest):
+            fail("action_conflict")
+        _assessment_evidence(prior, key)
+        return prior
+    fixture = _registry_fixture(fixture_id)
+    selected_digest = fixture_digest(fixture)
+    if fixture.fixture_revision != expected_fixture_revision or not compare_digest(selected_digest, expected_fixture_digest):
+        fail("fixture_changed")
+    now = timezone.now()
+    row = SyntheticSubmittedAssessment(submission=original, source_version=expected_source_version,
+        source_decision=state["decision"], policy=policy, plan=policy.plan, actor_user=current, actor_grant=grant,
+        action_id=action_id, fixture_id=fixture_id, fixture_revision=fixture.fixture_revision, assessed_at=now)
+    _fixture_binding(fixture, row, original)
+    result, row.valid_until, derived = evaluate_fixture(payload=policy.policy_payload, fixture=fixture,
+        evidence=state, plan=policy.plan.as_plan(), at=now, catalog=_catalog())
+    row.result_payload = result
+    verifier_bindings = _capture_verifier_bindings(fixture, original)
+    plain = canonical({"schema": "synthetic-submitted-assessment-evidence-v1", "fixture": fixture_json(fixture),
+        "fixture_digest": selected_digest, "verifier_bindings": verifier_bindings, "result": result, "derived": derived})
+    if len(plain) > 262144:
+        fail("evidence_too_large")
+    row.evidence_ciphertext = _encrypt(plain, key, _assessment_aad(row))
+    row.evidence_sha256 = sha256(row.evidence_ciphertext).hexdigest()
+    row.save()
+    return row
+
+
+@transaction.atomic
+def record_student_bucket_decision(*, user, school_id, academic_year_id, application_id, action_id,
+                                   assessment_id, selection_id, bucket, expected_revision, amount_cents, reason, key=None):
+    _enabled()
+    _, current, grant = _actor(user, school_id, PERMISSIONS["decide"])
+    app, original = _case(school_id, academic_year_id, application_id)
+    _require_audits(school_id, academic_year_id)
+    _not_family(current, original)
+    key = _key(key)
+    uuid_value(action_id)
+    uuid_value(selection_id)
+    integer(expected_revision)
+    integer(amount_cents)
+    if type(bucket) is not str or bucket not in BUCKETS:
+        fail("bucket_invalid")
+    plain_reason = _reason(reason)
+    assessment = _assessment(assessment_id, original)
+    prior_action = SyntheticStudentAidDecision.objects.filter(action_id=action_id).select_related("submission__application", "assessment__policy").first()
+    if prior_action is not None:
+        if (prior_action.submission_id != original.pk or prior_action.assessment_id != assessment_id
+                or prior_action.selection_id != selection_id or prior_action.bucket != bucket
+                or prior_action.revision != expected_revision + 1 or prior_action.amount_cents != amount_cents
+                or prior_action.actor_user_id != current.pk or _read_reason(prior_action, key) != reason):
+            fail("action_conflict")
+        result = _assessment_evidence(assessment, key)
+        state = _effective(original, key)
+        if not (_is_current(assessment, state, _policy_head(school_id, academic_year_id), timezone.now()) and result["ready"]):
+            if not prior_action.audit.metadata["release"]:
+                fail("assessment_not_current")
+        return prior_action
+    prior = _latest(school_id, academic_year_id).filter(submission=original, selection_id=selection_id, bucket=bucket).first()
+    if expected_revision != (prior.revision if prior else 0):
+        fail("revision_changed")
+    row = SyntheticStudentAidDecision(submission=original, assessment=assessment, selection_id=selection_id, bucket=bucket,
+        revision=expected_revision + 1, supersedes=prior, amount_cents=amount_cents, actor_user=current,
+        actor_grant=grant, action_id=action_id)
+    row.reason_ciphertext = _encrypt(plain_reason, key, _reason_aad(row))
+    metadata = _decision_checks(row, key)
+    row._save_with_audit(metadata)
+    return row
+
+
+def _assessment_view(row, state, head, key):
+    result = _assessment_evidence(row, key)
+    current = _is_current(row, state, head, timezone.now())
+    return {"assessment": row, "policy": row.policy, "source_version": row.source_version,
+        "current_source_version": state["version"], "current": current, "withdrawn": state["withdrawn"],
+        "stale": not current, "ready": result["ready"], "students": result["students"],
+        "totals": {"recommendation_cents": result["household_recommendation_cents"], "school_budget_cents": result["school_budget_cents"]},
+        "evidence_states": [{"selection_id": row["selection_id"], "bucket": item["bucket"], "state": item["state"]}
+                            for row in result["students"] for item in row["buckets"]]}
+
+
+@transaction.atomic
+def read_submitted_assessment(*, user, school_id, academic_year_id, application_id, assessment_id, key=None):
+    _actor(user, school_id)
+    _, original = _case(school_id, academic_year_id, application_id)
+    key = _key(key)
+    return _assessment_view(_assessment(assessment_id, original), _effective(original, key),
+        _policy_head(school_id, academic_year_id), key)
+
+
+@transaction.atomic
+def read_synthetic_aid_policies(*, user, school_id, academic_year_id):
+    _actor(user, school_id)
+    _year(school_id, academic_year_id)
+    return list(SyntheticAidPolicyRevision.objects.select_related("plan").filter(school_id=school_id,
+        academic_year_id=academic_year_id).order_by("-revision"))
+
+
+@transaction.atomic
+def read_submitted_aid_fixture_choices(*, user, school_id, academic_year_id, application_id):
+    _actor(user, school_id)
+    _, original = _case(school_id, academic_year_id, application_id)
+    registry = getattr(settings, "JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES", {})
+    if type(registry) is not dict:
+        return []
+    return [{"fixture_id": value.fixture_id, "fixture_revision": value.fixture_revision,
+             "fixture_digest": fixture_digest(value), "policy_id": value.policy_id, "source_version": value.source_version}
+            for key, value in registry.items() if type(value) is SubmittedAidFixture and key == value.fixture_id
+            and (value.school_id, value.academic_year_id, value.application_id, value.submission_id) ==
+                (school_id, academic_year_id, application_id, original.pk)]
+
+
+def _case_projection(original, user, key, *, director):
+    app = original.application
+    state = _effective(original, key)
+    head = _policy_head(app.school_id, app.academic_year_id)
+    assessments = [_assessment_view(row, state, head, key) for row in SyntheticSubmittedAssessment.objects.select_related(
+        "submission__application", "policy__plan").filter(submission=original).order_by("-created_at", "-pk")]
+    latest = assessments[0] if assessments else None
+    rows = list(_latest(app.school_id, app.academic_year_id).filter(submission=original))
+    by_slot = {(row.selection_id, row.bucket): row for row in rows}
+    writable = getattr(settings, "JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE", False) is True
+    separate = director and original.actor_user_id != user.pk and not HouseholdAccess.objects.filter(
+        household_id=app.household_id, user_id=user.pk, is_active=True).exists()
+    decide = bool(writable and separate and aid_authorized(user, app.school_id, PERMISSIONS["decide"]))
+    can_assess = bool(writable and separate and not state["withdrawn"] and aid_authorized(user, app.school_id, PERMISSIONS["assess"]))
+    results = {row["selection_id"]: row for row in latest["students"]} if latest else {}
+    students = []
+    for child in state["children"]:
+        result = results.get(child["selection_id"])
+        recommendations = {item["bucket"]: item["recommendation_cents"] for item in result["buckets"]} if result else {}
+        buckets = []
+        for bucket in BUCKETS:
+            decision = by_slot.get((UUID(child["selection_id"]), bucket))
+            can_release = bool(decide and decision is not None and decision.amount_cents > 0 and
+                decision.assessment.policy.policy_payload["adjustments"]["allow_zero_release_from_historical_assessment"])
+            buckets.append({"bucket": bucket, "recommendation_cents": recommendations.get(bucket), "decision": decision,
+                "amount_cents": decision.amount_cents if decision else None, "revision": decision.revision if decision else 0,
+                "can_decide": bool(decide and latest and latest["current"] and latest["ready"]), "can_release": can_release})
+        students.append({name: child[name] for name in ("selection_id", "student_id", "first_name", "last_name")} | {"buckets": buckets})
+    current_ids = {row.pk for row in rows}
+    history = []
+    for row in SyntheticStudentAidDecision.objects.select_related("submission__application", "assessment__policy", "audit").filter(
+            submission=original).order_by("created_at", "pk"):
+        _read_reason(row, key)
+        history.append({"decision": row,
+            "kind": "RELEASE" if row.audit.metadata["release"] else "ADJUSTMENT" if row.supersedes_id else "INITIAL",
+            "source_version": row.assessment.source_version, "policy_version": row.assessment.policy.version,
+            "current": row.pk in current_ids})
+    return {"original_submission": original, "source_version": state["version"], "withdrawn": state["withdrawn"],
+        "current_policy": head, "assessment": latest, "assessments": assessments, "students": students,
+        "approved_total_cents": sum(row.amount_cents for row in rows),
+        "recommended_total_cents": latest["totals"]["recommendation_cents"] if latest and latest["current"] else None,
+        "history": history, "can_assess": can_assess}
+
+
+@transaction.atomic
+def read_family_aid_decisions(*, user, school_id, household_id, academic_year_id, key=None):
+    app, _ = _locked_case(user=user, school_id=school_id, household_id=household_id, academic_year_id=academic_year_id)
+    return _case_projection(_read_snapshot(app), user, _key(key), director=False)
+
+
+@transaction.atomic
+def read_director_aid_decisions(*, user, school_id, academic_year_id, application_id, key=None):
+    _actor(user, school_id)
+    _, original = _case(school_id, academic_year_id, application_id)
+    return _case_projection(original, user, _key(key), director=True)
+
+
+@transaction.atomic
+def read_school_aid_totals(*, user, school_id, academic_year_id):
+    _actor(user, school_id)
+    _year(school_id, academic_year_id)
+    policy = _policy_head(school_id, academic_year_id)
+    rows = list(_latest(school_id, academic_year_id))
+    key, checked = _key(), set()
+    for row in rows:
+        _read_reason(row, key)
+        if row.assessment_id not in checked:
+            _assessment_evidence(row.assessment, key)
+            checked.add(row.assessment_id)
+    allocated = sum(row.amount_cents for row in rows)
+    budget = policy.plan.as_plan().annual_aid_budget_cents if policy else None
+    return {"policy": policy, "plan_revision": policy.plan.revision if policy else None, "budget_cents": budget,
+        "allocated_cents": allocated, "remaining_cents": budget - allocated if budget is not None else None,
+        "overallocated": budget is not None and allocated > budget,
+        "by_bucket": {bucket: sum(row.amount_cents for row in rows if row.bucket == bucket) for bucket in BUCKETS}}

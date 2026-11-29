@@ -1,5 +1,57 @@
 # Standalone Jireh production readiness — NO-GO
 
+## November 29 sprint — submitted assessment and school decisions
+
+**Commercial status remains NO-GO.** Priority 2 was delivered through protected
+[PR #190](https://github.com/Arete0920/Jirehfinancialaid/pull/190), merged as
+`77ca085f9781fc3fa3ef468ef18466d681679b88`. All eight exact-main checks passed,
+including [PostgreSQL and Django](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46249788129),
+the [submission/correction Chromium journey](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46249788100),
+SonarCloud and the [checkpoint bundle](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46249788148).
+Issue #45 records the exact-main result. This is not the final sprint package.
+
+Priority 3 binds each assessment to an immutable submitted version, an explicit
+school/year policy revision and its pinned school plan. Need uses the existing
+regional calculation against frozen financial answers. The other four buckets
+use explicitly registered fictional evidence. Every bucket requires its stated
+rule, provenance, freshness and cap; missing, ineligible, unverified, stale and
+valid zero remain distinct. An unresolved bucket withholds recommendations.
+Displayed fixture identity, revision and content digest must still match when
+a new assessment is recorded. Accepted retries and historical replay use the
+authenticated captured evidence, including the verifier authority accepted at
+that time. Revoking authority blocks new actions without erasing valid history.
+
+Separate named permissions govern policy configuration, assessment and student
+decisions. An active school director grant alone is insufficient, and a member
+of the applicant household cannot assess or decide their own case. Persisted
+student/bucket decisions and adjustments are separate from recommendations and
+the existing fixed $250 presentation offer. Their required audit and allocation
+are atomic. School/year serialization protects shared budget, tuition, stacking
+and student/household limits; family, officer and totals readers use the same
+latest-slot projection. Amendments and withdrawal retain prior commitments
+until an explicitly permitted reviewed zero adjustment releases them.
+
+Migration 0023 protects scope, source/policy linkage, chronological revisions,
+immutable evidence, budget limits and required decision audit in PostgreSQL.
+The application authenticates and replays encrypted assessment evidence;
+database-owner insertion is not evidence of verified financial input. The
+restricted runtime must deny direct journal writes and use reviewed transition
+functions before writable deployment is admitted.
+
+| Evidence / requirement | Observed status |
+| --- | --- |
+| Focused service checks | 33 SQLite tests: 26 passed and 7 PostgreSQL-only cases skipped. Includes all five bucket states, stale fixture content/revision, verifier authority, accepted retry/history after revocation, encrypted evidence replay and recoverable calculation failures. |
+| PostgreSQL integrity and concurrency | 43 distinct focused cases passed across scoped PostgreSQL 16.16 runs: 41 integrated service/reader cases, a real cross-school verifier deadlock followed by a new-transaction retry, and signed-route rollback/retry exhaustion. Required protected CI remains pending. |
+| Independent review | Fixture content/version binding, verifier authority, historical retry, year scoping, calculation errors and cross-school deadlock handling reviewed and corrected. Signed assessment retries enclose both session checks and the complete atomic action; three aborted attempts return a recoverable 409 without a retained assessment. |
+| Readers and changed Chromium journey | Eight focused HTTP cases passed, plus the signed retry/rollback case on PostgreSQL and SQLite. The existing browser journey now continues from approved correction through submitted assessment, a separately recorded student/bucket decision and matching family/case/school totals. The browser fixture helper passed; required integrated Chromium execution remains pending. |
+| Explicit policy limits | Fictional coefficients and evidence are isolated acceptance inputs. Commercial eligibility, freshness, caps and decision authority remain unapproved. The reused household-cost contract supports one or two selected students; larger-household assessment requires an approved allocation/discount contract. Application and submission retain their existing multi-child scope. |
+| Persistent runtime, recovery and exact final package | Priorities 4–6 remain open. A passing disposable test database does not establish these results. |
+| Azure, CompuWerx and commercial release | Held under the existing authorization sequence. No provider contact, live settlement, cloud mutation or real-school activation. |
+
+Reverse migration refuses to delete retained policy, assessment or decision
+history on every supported backend. Protected merge, independent review and
+exact-main check evidence must be recorded before this priority is delivered.
+
 ## November 29 sprint — reviewed corrections and withdrawal
 
 **Commercial status remains NO-GO.** Priority 1 was delivered through protected

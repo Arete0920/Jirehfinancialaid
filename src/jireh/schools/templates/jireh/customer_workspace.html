@@ -52,6 +52,28 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if household %}<p><a href="{% url 'jireh_workspace_review' household.school_id household.pk year.pk %}">Read current effective version</a> · <a href="{% url 'jireh_workspace_original_submission' household.school_id household.pk year.pk %}">Read original version 1</a> · <a href="{% url 'jireh_workspace_amendments' household.school_id household.pk year.pk %}">Correction and withdrawal history</a></p>{% endif %}
 </section>
 {% endif %}
+{% if submitted_aid.visible %}
+<section class="panel" aria-labelledby="submitted-aid-heading">
+<h2 id="submitted-aid-heading">Submitted aid assessment and school decisions</h2>
+{% if submitted_aid.assessment %}<p>Latest saved assessment: source version {{ submitted_aid.assessment.source_version }} · policy {{ submitted_aid.assessment.policy.version }} · {{ submitted_aid.assessment.assessed_at }}</p>
+{% if not submitted_aid.assessment.current %}<p class="notice">This assessment is historical or no longer current. Its recommendation is retained for reference. Recorded decisions remain in totals until an authorized adjustment or release.</p>{% elif not submitted_aid.assessment.ready %}<p>Evidence is unresolved. The assessment has no recommendation.</p>{% endif %}
+{% else %}<p>No submitted aid assessment has been recorded.</p>{% endif %}
+{% for student in submitted_aid.students %}<h3>{{ student.first_name }} {{ student.last_name }}</h3>
+<div class="table-wrap"><table data-aid-student="{{ student.selection_id }}"><thead><tr><th>Bucket</th><th>Saved recommendation</th><th>Recorded fictional school decision</th><th>Revision</th>{% if mode == "case" %}<th>Action</th>{% endif %}</tr></thead><tbody>
+{% for slot in student.buckets %}<tr data-aid-bucket="{{ slot.bucket }}"><td>{{ slot.label }}</td><td>{% if slot.has_recommendation %}{{ slot.recommendation }}{% else %}Unavailable{% endif %}</td><td>{% if slot.has_decision %}{{ slot.amount }}{% else %}Not recorded{% endif %}</td><td>{% if slot.has_decision %}{{ slot.revision }}{% else %}—{% endif %}</td>
+{% if mode == "case" %}<td>{% if slot.can_decide %}<a href="{% url 'jireh_workspace_student_aid_decision' school.pk year.pk submitted_aid.application_id submitted_aid.assessment.id student.selection_id slot.bucket %}">{% if slot.has_decision %}Adjust decision{% else %}Record decision{% endif %}</a>{% endif %}{% if slot.can_release %} <a href="{% url 'jireh_workspace_student_aid_decision' school.pk year.pk submitted_aid.application_id slot.decision.assessment_id student.selection_id slot.bucket %}">Review release</a>{% endif %}{% if not slot.can_decide and not slot.can_release %}Read-only{% endif %}</td>{% endif %}</tr>{% endfor %}
+</tbody></table></div>{% endfor %}
+<p>Latest recorded decision total: <strong id="submitted-aid-approved-total">{% if submitted_aid.history %}{{ submitted_aid.approved_total }}{% else %}No decisions recorded{% endif %}</strong>.</p>
+<p class="muted">Recommendations do not authorize aid. These separately recorded school decisions are fictional and do not establish a binding award, payment or tuition credit.</p>
+{% if submitted_aid.assessments %}<h3>Assessment history</h3>{% for assessment in submitted_aid.assessments %}<p>{% if mode == "case" %}<a href="{% url 'jireh_workspace_submitted_assessment' school.pk year.pk submitted_aid.application_id assessment.id %}">Assessment for source version {{ assessment.source_version }}</a>{% else %}Assessment for source version {{ assessment.source_version }}{% endif %} · {{ assessment.policy.version }} · {% if assessment.current %}Current{% else %}Historical / stale{% endif %} · {% if assessment.ready %}Saved recommendation {{ assessment.recommendation }}{% else %}Recommendation unavailable{% endif %}</p>{% endfor %}{% endif %}
+{% if submitted_aid.history %}<h3>Decision and adjustment history</h3>
+<div class="table-wrap"><table id="submitted-aid-history"><thead><tr><th>Student / bucket</th><th>Action</th><th>Recorded amount</th><th>Revision / source</th><th>Recorded</th></tr></thead><tbody>
+{% for entry in submitted_aid.history %}<tr><td>{{ entry.student_name }} · {{ entry.label }}</td><td>{{ entry.kind }} · {% if entry.current %}Latest slot amount{% else %}Superseded{% endif %}</td><td>{{ entry.amount }}</td><td>{{ entry.revision }} · source version {{ entry.source_version }} · {{ entry.policy_version }}{% if not entry.assessment_current %} · historical assessment{% endif %}</td><td>{{ entry.created_at }}</td></tr>{% endfor %}
+</tbody></table></div>{% endif %}
+{% if mode == "case" and submitted_aid.can_assess %}<h3>Record a submitted assessment</h3>
+{% if submitted_assessment_form %}<p>The evidence must already be registered for this exact submitted version and saved policy.</p><form method="post" action="{% url 'jireh_workspace_record_submitted_assessment' school.pk year.pk submitted_aid.application_id %}">{% csrf_token %}{{ submitted_assessment_form.as_p }}<button type="submit">Record submitted assessment</button></form>{% else %}<p>A current saved policy and matching registered evidence are required before assessment.</p>{% endif %}{% endif %}
+</section>
+{% endif %}
 {% if mode == "login" %}
 <section class="panel login">
 <h1>Sign in</h1><p>Use your assigned account to access your household or school.</p>
@@ -402,6 +424,13 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <div class="metric"><strong id="household-total">{{ workload.distinct_draft_households }}</strong>Distinct draft households</div>
 <div class="metric"><strong id="child-total">{{ workload.selected_household_student_links }}</strong>Selected household-child links</div>
 </div><p class="muted">Draft counts only. No submitted applications, payable awards or disbursements are included.</p></section>
+{% if submitted_aid_summary.visible %}<section class="panel" aria-labelledby="submitted-aid-summary-heading">
+<h2 id="submitted-aid-summary-heading">Submitted fictional school decisions</h2>
+<p>Latest recorded student/bucket amounts: <strong id="submitted-aid-school-total">{{ submitted_aid_summary.allocated }}</strong>.</p>
+{% if submitted_aid_summary.policy %}<p>Policy {{ submitted_aid_summary.policy.version }} · school plan revision {{ submitted_aid_summary.plan_revision }} · budget {{ submitted_aid_summary.budget }} · remaining {{ submitted_aid_summary.remaining }}</p>{% else %}<p>No current policy budget is available. Recorded decisions are retained.</p>{% endif %}
+{% if submitted_aid_summary.overallocated %}<p class="notice">Recorded decisions exceed the current fictional budget. An authorized adjustment is required.</p>{% endif %}
+<div class="table-wrap"><table><thead><tr><th>Bucket</th><th>Recorded amount</th></tr></thead><tbody>{% for bucket in submitted_aid_summary.buckets %}<tr><td>{{ bucket.label }}</td><td>{{ bucket.amount }}</td></tr>{% endfor %}</tbody></table></div>
+<p class="muted">Adjustments replace a student/bucket amount. Corrected or withdrawn submissions do not automatically release recorded amounts. These totals exclude the fixed offer rehearsal and draft need decisions.</p></section>{% endif %}
 {% if fictional_summary %}
 <section class="panel" aria-labelledby="fictional-report-heading">
 <h2 id="fictional-report-heading">Fictional decision reporting</h2>
@@ -428,6 +457,24 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if inventory.has_more %}<p class="muted">First 100 records shown. Full pagination is not yet available.</p>{% endif %}
 {% else %}<p>No application records.</p>{% endif %}
 </section>
+{% elif mode == "submitted_assessment" %}
+<p><a href="{% url 'jireh_workspace_case' school.pk year.pk application_id %}">Return to application case</a></p>
+<h1>Saved submitted aid assessment</h1><p>Source version {{ assessment_view.source_version }} · policy {{ assessment_view.policy.version }} · assessed {{ assessment_view.assessed_at }}</p>
+<p>{% if assessment_view.current %}Current assessment{% else %}Historical / stale assessment{% endif %} · valid through {{ assessment_view.valid_until }}</p>
+{% if not assessment_view.ready %}<p class="notice">Evidence is unresolved. No recommendation is available; unavailable amounts are not zero.</p>{% endif %}
+{% for student in assessment_view.students %}<section class="panel"><h2>{{ student.first_name }} {{ student.last_name }}</h2>
+<p>Tuition {{ student.tuition }} · sibling discount {{ student.sibling_discount }} · required fees {{ student.required_fee }} · cost ceiling {{ student.cost_ceiling }}</p>
+<div class="table-wrap"><table><thead><tr><th>Bucket</th><th>Evidence status</th><th>Saved recommendation</th></tr></thead><tbody>{% for bucket in student.buckets %}<tr><td>{{ bucket.label }}</td><td>{{ bucket.state }}</td><td>{% if bucket.has_recommendation %}{{ bucket.recommendation }}{% else %}Unavailable{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+</section>{% endfor %}<p>Household recommendation: {% if assessment_view.ready %}{{ assessment_view.recommendation }}{% else %}Unavailable{% endif %}. A recommendation is separate from a recorded school decision.</p>
+{% elif mode == "submitted_aid_decision" %}
+<p><a href="{% url 'jireh_workspace_case' school.pk year.pk application_id %}">Return to application case</a></p>
+<h1>{% if aid_zero_release %}Release a recorded fictional amount{% elif aid_slot.has_decision %}Adjust fictional school decision{% else %}Record fictional school decision{% endif %}</h1>
+<p>{{ aid_student.first_name }} {{ aid_student.last_name }} · {{ aid_slot.label }} · assessment source version {{ assessment_view.source_version }} · policy {{ assessment_view.policy.version }}</p>
+<p>Latest recorded amount: {% if aid_slot.has_decision %}{{ aid_slot.amount }} · revision {{ aid_slot.revision }}{% else %}Not recorded{% endif %}.</p>
+<p><a href="{% url 'jireh_workspace_submitted_assessment' school.pk year.pk application_id assessment_view.id %}">Read the exact saved assessment</a></p>
+{% if aid_zero_release %}<p class="notice">This historical assessment permits only an explicit zero release. Enter 0.00 to release the recorded amount; no release occurs automatically.</p>{% endif %}
+{% if aid_action_available %}<section class="panel"><form method="post">{% csrf_token %}{{ decision_form.as_p }}<button type="submit">Record fictional school decision</button></form></section>{% else %}<p>Decision action unavailable. Current evidence and separate school authority are required.</p>{% endif %}
+<p class="muted">This action appends a school decision or adjustment. It does not change the saved recommendation or create a binding award, payment or tuition credit.</p>
 {% elif mode == "need_projection" %}
 <p><a href="{% url 'jireh_workspace_case' school.pk year.pk application_id %}">Return to application review</a></p>
 <h1>Fictional need aid projection</h1><p>{{ school.name }} · {{ year.name }}</p>
@@ -473,7 +520,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% else %}
 <p>Saved evidence is insufficient for a need estimate.</p>
 {% endif %}
-<p>Combined recommendation and award decision unavailable.</p>
+{% if submitted_aid.visible %}<p>Submitted assessment recommendations and fictional school decisions are shown separately above.</p>{% else %}<p>Combined recommendation and award decision unavailable.</p>{% endif %}
 </section>
 {% if signed_decision %}
 <section class="panel" aria-labelledby="signed-decision-heading">

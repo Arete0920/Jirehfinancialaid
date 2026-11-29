@@ -3,7 +3,7 @@ from functools import wraps
 
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.http import Http404
+from django.http import Http404, HttpResponse
 from django.urls import path
 
 from jireh.schools.customer_workspace import workspace_need_decision
@@ -21,6 +21,9 @@ from jireh.schools.workspace_amendments import (
     workspace_amendments, workspace_amendment_collection, workspace_amendment_editor,
     workspace_amendment_proposal, workspace_amendment_withdrawal, workspace_submission_version,
     workspace_amendment_requests, workspace_amendment_request, workspace_amendment_collection_withdrawal,
+)
+from jireh.schools.workspace_submitted_aid import (
+    workspace_record_submitted_assessment, workspace_submitted_assessment, workspace_student_aid_decision,
 )
 from .customer_financial_policy import financial_profile_available, financial_scope_allowed
 from .customer_portal import _director_allowed, _family_allowed, portal_only
@@ -65,8 +68,7 @@ def signed_contributor_decision(request, school_id, academic_year_id, applicatio
     return result
 
 
-def signed_amendment_view(view):
-    @portal_only
+def _signed_amendment_transaction(view):
     @transaction.atomic
     @wraps(view)
     def guarded(request, school_id, academic_year_id, application_id, **kwargs):
@@ -81,8 +83,36 @@ def signed_amendment_view(view):
     return guarded
 
 
+def signed_amendment_view(view):
+    return portal_only(_signed_amendment_transaction(view))
+
+
+def signed_submitted_assessment(view):
+    # Retain both signed-session checks in the retried outer transaction.
+    # An inner savepoint cannot release locks held by this route wrapper.
+    from jireh.financial_aid.submitted_aid import SubmittedAidError, _retry_aborted_assessment
+
+    retried = _retry_aborted_assessment(_signed_amendment_transaction(view))
+
+    @portal_only
+    @wraps(view)
+    def guarded(*args, **kwargs):
+        try:
+            return retried(*args, **kwargs)
+        except SubmittedAidError:
+            return HttpResponse("The assessment changed concurrently. Reload the case and retry the same action.", status=409)
+    return guarded
+
+
 _FAMILY = "customer/family/<uuid:school_id>/<uuid:household_id>/<uuid:academic_year_id>/"
+_SUBMITTED_AID = "customer/director/<uuid:school_id>/<uuid:academic_year_id>/cases/<uuid:application_id>/aid/"
 urlpatterns = [*portal_patterns,
+    path(_SUBMITTED_AID + "assess/", signed_submitted_assessment(workspace_record_submitted_assessment),
+         name="jireh_workspace_record_submitted_assessment"),
+    path(_SUBMITTED_AID + "assessments/<uuid:assessment_id>/", signed_amendment_view(workspace_submitted_assessment),
+         name="jireh_workspace_submitted_assessment"),
+    path(_SUBMITTED_AID + "assessments/<uuid:assessment_id>/students/<uuid:selection_id>/<slug:bucket>/decision/",
+         signed_amendment_view(workspace_student_aid_decision), name="jireh_workspace_student_aid_decision"),
     path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/cases/<uuid:application_id>/decision/",
          signed_need_decision, name="jireh_signed_need_decision"),
     path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/cases/<uuid:application_id>/contributor-decision/",

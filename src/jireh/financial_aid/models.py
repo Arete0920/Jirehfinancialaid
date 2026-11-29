@@ -1279,3 +1279,160 @@ class SyntheticAmendmentDecision(_SyntheticAmendmentRecord):
                     raise ValidationError("Next amendment version required.")
         except ValueError:
             raise ValidationError("Current valid amendment evidence required.") from None
+
+
+class _SyntheticSubmittedAidRecord(UUIDStampedModel):
+    """Append-only isolated assessment/decision evidence, separate from the demo."""
+
+    action_id = models.UUIDField(unique=True)
+
+    class Meta:
+        abstract = True
+
+    def clean(self):
+        super().clean()
+        if (getattr(settings, "JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE", False) is not True
+                or self.action_id is None or self.action_id.int == 0):
+            raise ValidationError("Fictional submitted aid action unavailable.")
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Submitted aid history is immutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Submitted aid history is immutable.")
+
+
+class SyntheticAidPolicyRevision(_SyntheticSubmittedAidRecord):
+    """Explicit school/year rules; no commercial policy is supplied by default."""
+
+    school = models.ForeignKey(School, on_delete=models.PROTECT)
+    academic_year = models.ForeignKey(AcademicYear, on_delete=models.PROTECT)
+    plan = models.ForeignKey(FictionalSchoolPlanRevision, on_delete=models.PROTECT)
+    revision = models.PositiveIntegerField()
+    version = models.CharField(max_length=64)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    actor_grant = models.ForeignKey("schools.SchoolStaffAccess", on_delete=models.PROTECT)
+    policy_payload = models.JSONField()
+    policy_sha256 = models.CharField(max_length=64)
+
+    class Meta:
+        permissions = [("configure_synthetic_aid_policy", "Configure fictional submitted aid policy")]
+        constraints = [
+            models.UniqueConstraint(fields=["school", "academic_year", "revision"],
+                                    name="jireh_sub_aid_policy_revision"),
+            models.UniqueConstraint(fields=["school", "academic_year", "version"],
+                                    name="jireh_sub_aid_policy_version"),
+            models.CheckConstraint(condition=Q(revision__gt=0), name="jireh_sub_aid_policy_positive"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.school_id and self.academic_year_id and self.plan_id and self.created_by_id and self.actor_grant_id:
+            from .submitted_aid import validate_policy_record
+
+            validate_policy_record(self)
+
+
+class SyntheticSubmittedAssessment(_SyntheticSubmittedAidRecord):
+    """Frozen evaluation of one submitted version using one explicit policy."""
+
+    submission = models.ForeignKey(SyntheticFinalSubmission, on_delete=models.PROTECT)
+    source_version = models.PositiveIntegerField()
+    source_decision = models.ForeignKey(SyntheticAmendmentDecision, on_delete=models.PROTECT, null=True, blank=True)
+    policy = models.ForeignKey(SyntheticAidPolicyRevision, on_delete=models.PROTECT)
+    plan = models.ForeignKey(FictionalSchoolPlanRevision, on_delete=models.PROTECT)
+    actor_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    actor_grant = models.ForeignKey("schools.SchoolStaffAccess", on_delete=models.PROTECT)
+    fixture_id = models.UUIDField()
+    fixture_revision = models.PositiveIntegerField()
+    assessed_at = models.DateTimeField()
+    valid_until = models.DateTimeField()
+    evidence_ciphertext = models.BinaryField(max_length=262172, editable=False)
+    evidence_sha256 = models.CharField(max_length=64)
+    result_payload = models.JSONField()
+
+    class Meta:
+        permissions = [("assess_synthetic_submitted_aid", "Assess fictional submitted aid evidence")]
+        constraints = [
+            models.CheckConstraint(condition=(Q(source_version=1, source_decision__isnull=True)
+                | Q(source_version__gt=1, source_decision__isnull=False)), name="jireh_sub_assessment_source"),
+            models.CheckConstraint(condition=Q(fixture_revision__gt=0), name="jireh_sub_assessment_fixture_rev"),
+            models.CheckConstraint(condition=Q(valid_until__gt=models.F("assessed_at")),
+                                   name="jireh_sub_assessment_validity"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if (self.submission_id and self.policy_id and self.plan_id
+                and self.actor_user_id and self.actor_grant_id):
+            from .submitted_aid import validate_assessment_record
+
+            validate_assessment_record(self)
+
+
+class SyntheticStudentAidDecision(_SyntheticSubmittedAidRecord):
+    """One authorized student/bucket slot or its explicit replacement."""
+
+    submission = models.ForeignKey(SyntheticFinalSubmission, on_delete=models.PROTECT)
+    assessment = models.ForeignKey(SyntheticSubmittedAssessment, on_delete=models.PROTECT)
+    selection = models.ForeignKey(AidApplicationStudent, on_delete=models.PROTECT)
+    bucket = models.CharField(max_length=16, choices=[
+        ("need", "Need"), ("mission", "Mission"), ("marketing", "Marketing/enrollment"),
+        ("merit", "Merit"), ("hardship", "Hardship"),
+    ])
+    revision = models.PositiveIntegerField()
+    supersedes = models.OneToOneField("self", on_delete=models.PROTECT, null=True, blank=True,
+                                    related_name="successor")
+    amount_cents = models.PositiveBigIntegerField()
+    actor_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    actor_grant = models.ForeignKey("schools.SchoolStaffAccess", on_delete=models.PROTECT)
+    reason_ciphertext = models.BinaryField(max_length=16412, editable=False)
+
+    class Meta:
+        permissions = [("decide_synthetic_student_aid", "Decide fictional submitted student aid")]
+        constraints = [
+            models.UniqueConstraint(fields=["submission", "selection", "bucket", "revision"],
+                                    name="jireh_sub_decision_slot_revision"),
+            models.CheckConstraint(condition=(Q(revision=1, supersedes__isnull=True)
+                | Q(revision__gt=1, supersedes__isnull=False)), name="jireh_sub_decision_predecessor"),
+            models.CheckConstraint(condition=Q(bucket__in=["need", "mission", "marketing", "merit", "hardship"]),
+                                   name="jireh_sub_decision_bucket"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if (self.submission_id and self.assessment_id and self.selection_id
+                and self.actor_user_id and self.actor_grant_id):
+            from .submitted_aid import validate_decision_record
+
+            validate_decision_record(self)
+
+    def save(self, *args, **kwargs):
+        raise ValidationError("Record a student aid decision together with its required audit.")
+
+    def _save_with_audit(self, metadata):
+        from django.db import transaction
+
+        with transaction.atomic():
+            super().save(force_insert=True)
+            SyntheticStudentAidDecisionAudit.objects.create(
+                decision=self, actor_user_id=self.actor_user_id, action_id=self.action_id, metadata=metadata,
+            )
+        return self
+
+
+class SyntheticStudentAidDecisionAudit(_SyntheticSubmittedAidRecord):
+    """Required atomic record of the policy, actor and checked budget transition."""
+
+    decision = models.OneToOneField(SyntheticStudentAidDecision, on_delete=models.PROTECT, related_name="audit")
+    actor_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    metadata = models.JSONField()
+
+    def clean(self):
+        super().clean()
+        if self.decision_id and self.actor_user_id:
+            from .submitted_aid import validate_decision_audit_record
+
+            validate_decision_audit_record(self)
