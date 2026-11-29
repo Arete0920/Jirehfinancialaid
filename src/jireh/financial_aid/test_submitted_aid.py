@@ -36,7 +36,7 @@ from .submitted_aid import (
 )
 from .submitted_aid_policy import (
     SubmittedAidBucketEvidence, SubmittedAidError, SubmittedAidFixture, SubmittedAidStudent, fixture_digest,
-    household_cost_supported, validate_policy,
+    household_cost_supported, project_questionnaire_policy, validate_policy,
 )
 from .synthetic_amendments import (
     record_amendment_collection_consent, request_correction, request_withdrawal, review_amendment_request,
@@ -310,6 +310,30 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             with self.subTest(change=changes.index(change)), self.assertRaises(SubmittedAidError):
                 self.next_policy(payload)
         self.assertEqual(SyntheticAidPolicyRevision.objects.count(), 1)
+
+    def test_questionnaire_policy_projection_preserves_explicit_financial_rules(self):
+        payload = deepcopy(self.payload)
+        payload["financial"].update(reporting_year=2025, balance_date="2025-12-31",
+                                    min_cents=10, max_cents=900000)
+        members = self.aid_fixture.authorized_member_ids
+        policy, balance_date = project_questionnaire_policy(payload, member_ids=members)
+        self.assertEqual(policy.reporting_year, 2025)
+        self.assertEqual(balance_date.isoformat(), "2025-12-31")
+        self.assertEqual((policy.min_cents, policy.max_cents), (10, 900000))
+        self.assertEqual(policy.categories, (("EMPLOYMENT",), ("CASH",), ("MORTGAGE",), ("HOUSING",)))
+        self.assertEqual(policy.member_ids, members)
+        payload["financial"]["categories"]["income"].clear()
+        self.assertEqual(policy.categories[0], ("EMPLOYMENT",))
+
+    def test_questionnaire_policy_projection_rejects_invalid_policy_and_members(self):
+        members = self.aid_fixture.authorized_member_ids
+        for invalid in ((), list(members), (str(uuid4()),) * 2, ("invalid",)):
+            with self.subTest(invalid=invalid), self.assertRaises(SubmittedAidError):
+                project_questionnaire_policy(self.payload, member_ids=invalid)
+        payload = deepcopy(self.payload)
+        payload["financial"]["balance_date"] = "2025-12-31"
+        with self.assertRaises(SubmittedAidError):
+            project_questionnaire_policy(payload, member_ids=members)
 
     def test_need_grade_and_sibling_allocations_are_checked_against_submitted_answers(self):
         initial = self.aid_fixture

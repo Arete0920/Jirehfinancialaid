@@ -171,6 +171,28 @@ def validate_policy(payload):
     return deepcopy(payload)
 
 
+def project_questionnaire_policy(payload, *, member_ids):
+    """Project a reviewed fictional policy; callers must authorize scope and members.
+
+    This does not select a saved revision, grant access, or enable live intake.
+    Keep the reporting period and balance date from the same validated payload.
+    """
+    approved = validate_policy(payload)
+    if type(member_ids) is not tuple or not member_ids:
+        fail("fixture_invalid")
+    for member in member_ids:
+        uuid_string(member)
+    if len(set(member_ids)) != len(member_ids):
+        fail("fixture_invalid")
+    financial = approved["financial"]
+    policy = FictionalQuestionnairePolicy(
+        financial["reporting_year"], financial["min_cents"], financial["max_cents"],
+        tuple(tuple(financial["categories"][section]) for section in _SECTIONS),
+        member_ids,
+    )
+    return policy, date.fromisoformat(financial["balance_date"])
+
+
 def household_cost_supported(payload, student_count):
     """Expose the saved cost contract's capability without selecting a policy."""
     validate_policy(payload)
@@ -404,11 +426,9 @@ def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog):
             if explicit_costs else family_education_cost(plan, grades))
     if sum(row.allocated_sibling_discount_cents for row in students) != cost.discount_cents:
         fail("discount_allocation_invalid")
-    financial = payload["financial"]
-    policy = FictionalQuestionnairePolicy(financial["reporting_year"], financial["min_cents"], financial["max_cents"],
-        tuple(tuple(financial["categories"][section]) for section in _SECTIONS), fixture.authorized_member_ids)
+    policy, balance_date = project_questionnaire_policy(payload, member_ids=fixture.authorized_member_ids)
     totals = _financial_totals(evidence["answers"], catalog=catalog,
-        context=SimpleNamespace(questionnaire_policy=policy, balance_date=date.fromisoformat(financial["balance_date"])))
+        context=SimpleNamespace(questionnaire_policy=policy, balance_date=balance_date))
     need_policy = payload["need"]
     region = resolve_fictional_hud_area(geography=fixture.geography, crosswalk=fixture.crosswalk,
         expected_hud_fiscal_year=need_policy["dataset_year"], expected_crosswalk_sha256=need_policy["crosswalk_sha256"])
