@@ -11,7 +11,9 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
-from .services import remove_student_from_draft, select_student_for_draft, selected_student_ids_for_draft
+from .services import remove_student_from_draft, select_student_for_draft, selected_student_ids_for_application
+from .questionnaire_validation import QuestionnaireValidationError
+from .submission_contract import SubmissionContractError
 
 
 @never_cache
@@ -19,7 +21,7 @@ from .services import remove_student_from_draft, select_student_for_draft, selec
 @require_GET
 def selected_students(request, school_id, household_id, academic_year_id):
     try:
-        draft, ids = selected_student_ids_for_draft(
+        draft, ids = selected_student_ids_for_application(
             user=request.user,
             school_id=school_id,
             household_id=household_id,
@@ -29,6 +31,8 @@ def selected_students(request, school_id, household_id, academic_year_id):
         return JsonResponse({"detail": "Forbidden."}, status=403)
     except Http404:
         return JsonResponse({"detail": "Not found."}, status=404)
+    except (SubmissionContractError, QuestionnaireValidationError):
+        return JsonResponse({"detail": "Submitted record unavailable."}, status=503)
     return JsonResponse(
         {
             "application_id": str(draft.pk),

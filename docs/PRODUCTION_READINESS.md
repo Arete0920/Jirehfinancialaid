@@ -1,5 +1,56 @@
 # Standalone Jireh production readiness — NO-GO
 
+## November 29 sprint — immutable submission integration
+
+**Commercial status remains NO-GO.** The current change implements Priority 1
+of the owner-authorized standalone fictional-data sprint. It is based on main
+`e0a6139185ca65b69077b140c67a660d494d20e8` (PR #188). Protected merge and exact-main
+checks must be recorded in issue #45 before this work is called delivered.
+
+The isolated financial acceptance profile now has an explicit final submission
+action. It requires the existing exact-review consent, the one USD 5,500-cent
+annual school/household obligation, a uniquely reconciled server-recorded
+fictional settlement, and the current immutable intake episode. It atomically
+stores encrypted answers and the frozen child/document/question manifest, the
+review and consent references, settlement, action identity, actor, school-plan
+reference, timestamp, and required audit before changing the application to
+SUBMITTED. There is no browser settlement writer or live processor adapter.
+
+Migration 0021 adds PostgreSQL relationship, lifecycle, immutable-evidence and
+commit guards. Evidence mutations serialize against submission. Reopening
+intake cannot revive an expired attempt. Household grant status changes advance
+a database-managed consent epoch; the upgrade also repairs old epochs whose
+transition history invalidated an open receipt, preserving the receipt itself.
+Reversal, duplicate settlement or revoked consent blocks submission/retry.
+Authorized historical reads remain independent of intake and creation flags.
+
+Family, director and document readers preserve the original submitted record.
+Draft mutations remain unavailable after submission; draft workload counts
+exclude submitted cases. Existing historical fictional need decisions remain
+linked to their original handoff and evidence. New decisions on submitted
+versions, amendments and withdrawal review are the subsequent sprint priorities.
+The fixed $250 presentation offer remains a separate rehearsal.
+
+| Evidence / requirement | Observed status |
+| --- | --- |
+| Existing baseline | Six exact-main checks were successful at the source baseline; unchanged presentation approval is preserved. |
+| Financial contract suite | 258 tests passed locally on Python 3.12.14. |
+| Focused PostgreSQL 16.16 submission, readers, settlement and authenticated portal checks | 64 tests passed, including concurrent exact/conflicting submits, edit versus submit, raw SQL refusal, snapshot/audit rollback and receipt readback. |
+| Final upgrade-repair regression and integrated mandatory suites | Pending final candidate runs; record results and exact commit in issue #45. |
+| Independent review | Transaction races, grant lifecycle, current-user authorization, document lock order and evidence-error responses reviewed and corrected. Required execution evidence remains separate. |
+| Changed Chromium journey | Extended existing family/director journey through trusted fixture settlement and submitted readback; required CI execution pending. Local pinned browser download was denied, and no executable was available. |
+| Persistent restricted runtime, real scanner, deployment roles and recovery | Separate Priority 4–5 work; disposable PostgreSQL results do not satisfy these requirements. |
+| Amendment and submitted award workflow | Priorities 2–3 remain open. |
+| Azure, CompuWerx, live policy and commercial release | Held under the existing owner sequence; no new authorization or activation. |
+
+The application validates encrypted evidence with an external key. PostgreSQL
+protects its references and immutability; it cannot authenticate AES-GCM without
+that key. Restricted runtime-role proof must prevent arbitrary snapshot and
+journal insertion before writable deployment can be accepted. Reverse migration
+refuses to discard intake or submitted history; recovery from retained encrypted
+backups must be rehearsed separately.
+
+
 **Status:** NO-GO. **Scope:** `Arete0920/Jirehfinancialaid`, not CROWN.
 **Verified protected-main application checkpoint (2026-11-26 Eastern):**
 [`f94d41d120be3efb0880086d0263f66684a26c78`](https://github.com/Arete0920/Jirehfinancialaid/commit/f94d41d120be3efb0880086d0263f66684a26c78), merged

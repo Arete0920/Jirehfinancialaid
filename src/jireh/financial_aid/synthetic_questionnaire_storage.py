@@ -12,12 +12,12 @@ from django.http import Http404
 
 from jireh.schools.models import HouseholdAccess, School
 from .fictional_school_questions import school_questions_for_draft
-from .models import SyntheticQuestionnaireDraft, SyntheticQuestionnaireEvent
+from .models import AidApplication, SyntheticQuestionnaireDraft, SyntheticQuestionnaireEvent
 from .questionnaire_candidate import (
     validate_v1_field_catalog, validate_v1_financial_candidate,
 )
 from .questionnaire_validation import QuestionnaireValidationError
-from .services import _require_existing_draft
+from .services import _require_existing_application, _require_existing_draft
 
 _TEST_SETTINGS = frozenset({
     "jireh.schools.test_settings", "jireh.schools.postgres_test_settings",
@@ -179,8 +179,15 @@ def save_fictional_questionnaire(
 def read_fictional_questionnaire(
     *, user, school_id, household_id, academic_year_id, key,
 ):
-    """Return an authorized snapshot, not a verified or submitted application."""
+    """Return current draft answers or the authorized immutable submitted answers."""
     _guard(key)
+    scope = dict(user=user, school_id=school_id, household_id=household_id, academic_year_id=academic_year_id)
+    application = _require_existing_application(**scope)
+    if application.status == AidApplication.STATUS_SUBMITTED:
+        from .synthetic_final_submission import read_fictional_final_submission, snapshot_evidence
+
+        snapshot = read_fictional_final_submission(**scope)
+        return snapshot.questionnaire_revision, snapshot_evidence(snapshot, key)["answers"]
     draft = _locked_draft(user, school_id, household_id, academic_year_id)
     row = SyntheticQuestionnaireDraft.objects.filter(application=draft).first()
     if row is None:

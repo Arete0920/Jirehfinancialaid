@@ -1,9 +1,10 @@
 """Disposable family review page using saved, independently scoped records."""
 import hmac
+from uuid import UUID
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import Http404, HttpResponse
 from django.shortcuts import redirect
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
@@ -11,9 +12,11 @@ from django.views.decorators.http import require_POST, require_http_methods
 
 from jireh.financial_aid.document_lifecycle import DocumentLifecycleError
 from jireh.financial_aid.models import (
-    SYNTHETIC_HANDOFF_NOTICE_VERSION, SyntheticAidSubmission, SyntheticPrepaymentHandoff,
+    AidApplication, SYNTHETIC_HANDOFF_NOTICE_VERSION, SyntheticAidSubmission, SyntheticPrepaymentHandoff,
 )
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
+from jireh.financial_aid.services import _require_existing_application
+from jireh.financial_aid.submission_contract import SubmissionContractError
 from jireh.financial_aid.synthetic_document_views import PrivateDocumentStorageError
 from jireh.financial_aid.synthetic_submission import record_synthetic_demo_submission
 from jireh.runtime.customer_financial_policy import financial_scope_allowed
@@ -43,6 +46,28 @@ def workspace_review(request, school_id, household_id, academic_year_id):
                  key=getattr(settings, "JIREH_SYNTHETIC_QUESTIONNAIRE_KEY", None))
     if request.GET:
         return HttpResponse("Query parameters not accepted.", status=400)
+    family_scope = {name: value for name, value in scope.items() if name != "key"}
+    application = _require_existing_application(**family_scope)
+    if application.status == AidApplication.STATUS_SUBMITTED:
+        if request.method == "POST":
+            return HttpResponse("Submitted applications are read-only.", status=409)
+        from jireh.financial_aid.synthetic_application_review import _financial_sections, _money
+        from jireh.financial_aid.synthetic_final_submission import (
+            read_fictional_final_submission, receipt_metadata, snapshot_evidence,
+        )
+
+        try:
+            snapshot = read_fictional_final_submission(**family_scope)
+            evidence = snapshot_evidence(snapshot, scope["key"])
+        except (SubmissionContractError, QuestionnaireValidationError):
+            return HttpResponse("Submitted record unavailable.", status=503)
+        return _page(
+            request, "review", household=application.household, year=application.academic_year,
+            submitted=True, submission_receipt=receipt_metadata(snapshot),
+            review={"revision": snapshot.questionnaire_revision, "children": evidence["children"],
+                    "sections": _financial_sections(evidence["answers"]), "documents": evidence["documents"],
+                    "school_questions": evidence["school_questions"], "fee": _money(snapshot.settlement.amount_cents)},
+        )
     try:
         if request.method == "POST":
             if (request.content_type != "application/x-www-form-urlencoded"
@@ -74,8 +99,10 @@ def workspace_review(request, school_id, household_id, academic_year_id):
         }
     handoff = None
     consent = None
+    final_submission = None
     if financial_scope_allowed(school_id, household_id, academic_year_id):
         from .workspace_consent import consent_context
+        from jireh.financial_aid.synthetic_final_submission import final_submission_context
 
         consent = consent_context(review=state, **{name: value for name, value in scope.items() if name != "key"})
         available = (
@@ -88,11 +115,55 @@ def workspace_review(request, school_id, household_id, academic_year_id):
                 confirmation=state["confirmation"],
             ).exists(),
         }
+        try:
+            final_submission = final_submission_context(expected_digest=state["digest"], **family_scope)
+        except SubmissionContractError:
+            final_submission = {"ready": False, "unavailable": True}
+        except (FictionalReviewError, QuestionnaireValidationError, DocumentLifecycleError,
+                PrivateDocumentStorageError, OSError):
+            return HttpResponse("Fictional review unavailable.", status=503)
     response = _page(request, "review", household=draft.household,
                      year=draft.academic_year, review=state,
-                     submission_preflight=preflight, rehearsal_receipt=rehearsal_receipt, handoff=handoff, consent=consent)
+                     submission_preflight=preflight, rehearsal_receipt=rehearsal_receipt, handoff=handoff,
+                     consent=consent, final_submission=final_submission)
     response["Referrer-Policy"] = "same-origin"
     return response
+
+
+@require_POST
+@csrf_protect
+def workspace_final_submission(request, school_id, household_id, academic_year_id):
+    """Explicit fixture-only submission; settlement is never entered by a browser."""
+    from jireh.financial_aid.synthetic_application_review import FictionalReviewError
+    from jireh.financial_aid.synthetic_final_submission import submit_fictional_application
+
+    fields = request.POST
+    if (request.GET or request.content_type != "application/x-www-form-urlencoded"
+            or set(fields) - {"csrfmiddlewaretoken"} != {"action_id", "state_digest", "confirmed"}
+            or any(len(fields.getlist(name)) != 1 for name in fields)
+            or fields.get("confirmed") != "yes"):
+        return HttpResponse("Explicit fictional submission required.", status=400)
+    try:
+        action_id = UUID(fields["action_id"])
+        if not action_id.int or str(action_id) != fields["action_id"]:
+            raise ValueError()
+    except (ValueError, TypeError, AttributeError):
+        return HttpResponse("Invalid submission action.", status=400)
+    try:
+        submit_fictional_application(
+            user=request.user, school_id=school_id, household_id=household_id,
+            academic_year_id=academic_year_id, action_id=action_id,
+            expected_digest=fields["state_digest"], confirmed=True,
+        )
+    except FictionalReviewError as exc:
+        if str(exc) in ("review_state_changed", "review_incomplete", "review_confirmation_required"):
+            return HttpResponse("Submission requirements changed. Reload the application review before trying again.", status=409)
+        return HttpResponse("Fictional submission unavailable. Try again later.", status=503)
+    except (QuestionnaireValidationError, DocumentLifecycleError, PrivateDocumentStorageError, OSError):
+        return HttpResponse("Fictional submission unavailable. Try again later.", status=503)
+    except (SubmissionContractError, ValidationError, IntegrityError):
+        return HttpResponse("Submission requirements changed. Reload the application review before trying again.", status=409)
+    return redirect("jireh_workspace_review", school_id, household_id, academic_year_id)
 
 
 @require_POST

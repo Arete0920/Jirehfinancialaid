@@ -15,7 +15,10 @@ from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_POST, require_safe
 
 from jireh.financial_aid.family_views import family_annual_draft
+from jireh.financial_aid.models import AidApplication
+from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
 from jireh.financial_aid.services import child_selection_commands
+from jireh.financial_aid.submission_contract import SubmissionContractError
 from jireh.financial_aid.views import staff_application_detail, staff_application_index, staff_draft_workload
 from jireh.schools.access import require_aid_director_access, require_household_access
 from jireh.schools.fictional_need_decisions import read_signed_family_decision
@@ -165,16 +168,33 @@ def portal_family(request, school_id, household_id, academic_year_id):
     if draft_response.status_code not in (200, 404):
         return draft_response
     draft = json.loads(draft_response.content) if draft_response.status_code == 200 else None
-    students = household_students(request, school_id, household_id)
-    if students.status_code != 200:
-        return students
     commands, roster_locked = {}, False
-    if draft is not None:
-        roster_draft, commands, roster_locked = child_selection_commands(user=request.user, **scope)
-        if str(roster_draft.pk) != draft["id"]:
-            raise Http404()
-    children = [{**student, "selected": False, **commands.get(student["id"], {})}
-                for student in json.loads(students.content)["students"]]
+    submitted = draft is not None and draft["status"] == AidApplication.STATUS_SUBMITTED
+    submission_receipt = None
+    if submitted:
+        from jireh.financial_aid.synthetic_final_submission import (
+            read_fictional_final_submission, receipt_metadata, snapshot_evidence,
+        )
+
+        try:
+            snapshot = read_fictional_final_submission(user=request.user, **scope)
+            evidence = snapshot_evidence(snapshot, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+            submission_receipt = receipt_metadata(snapshot)
+        except (SubmissionContractError, QuestionnaireValidationError):
+            return HttpResponse("Submitted record unavailable.", status=503)
+        children = [{"id": child["student_id"], "first_name": child["first_name"],
+                     "last_name": child["last_name"], "selected": True} for child in evidence["children"]]
+        roster_locked = True
+    else:
+        students = household_students(request, school_id, household_id)
+        if students.status_code != 200:
+            return students
+        if draft is not None:
+            roster_draft, commands, roster_locked = child_selection_commands(user=request.user, **scope)
+            if str(roster_draft.pk) != draft["id"]:
+                raise Http404()
+        children = [{**student, "selected": False, **commands.get(student["id"], {})}
+                    for student in json.loads(students.content)["students"]]
     selected_count = sum(child["selected"] for child in children)
     financial = financial_scope_allowed(school_id, household_id, academic_year_id)
     family_decision = read_signed_family_decision(
@@ -183,13 +203,18 @@ def portal_family(request, school_id, household_id, academic_year_id):
     if family_decision is not None:
         family_decision["dollars"] = f'{Decimal(family_decision["amount_cents"]) / 100:,.2f}'
     consent = None
-    if financial and draft is not None:
+    final_submission_enabled = False
+    if financial and draft is not None and not submitted:
         from jireh.schools.workspace_consent import consent_context
+        from jireh.financial_aid.synthetic_final_submission import fixture_final_submission_allowed
 
         consent = consent_context(user=request.user, **scope)
+        final_submission_enabled = fixture_final_submission_allowed(school_id, household_id, academic_year_id)
     response = _page(request, "family", household=household, year=year, draft=draft, family_decision=family_decision,
                      children=children, selected_count=selected_count, roster_locked=roster_locked, questionnaire_enabled=financial,
-                     documents_enabled=financial, review_enabled=financial, consent=consent)
+                     documents_enabled=financial, review_enabled=financial, consent=consent,
+                     submitted=submitted, submission_receipt=submission_receipt,
+                     final_submission_enabled=final_submission_enabled)
     if consent is not None:
         # Native HTTPS consent forms need a same-origin Origin or Referer for CSRF.
         # Never send the household URL as a referrer to another origin.
@@ -255,7 +280,9 @@ def portal_case(request, school_id, academic_year_id, application_id):
             ).first()
     response = _page(request, "case", school=school, year=year, case=case, need_amounts=need_amounts,
                      signed_decision=decision, contributor_review_pending=contributor_pending,
-                     contributor_decision=contributor_decision)
+                     contributor_decision=contributor_decision,
+                     submitted=case["status"] == AidApplication.STATUS_SUBMITTED,
+                     submission_receipt=case.get("submission_receipt"))
     if decision is not None or contributor_pending:
         # The same-origin form POST needs an Origin or Referer for Django CSRF.
         response["Referrer-Policy"] = "same-origin"

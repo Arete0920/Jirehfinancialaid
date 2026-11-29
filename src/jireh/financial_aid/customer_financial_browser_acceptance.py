@@ -1,12 +1,15 @@
 """Opt-in browser acceptance of the existing fixture-only financial profile."""
 import base64
+from datetime import timedelta
 from decimal import Decimal
+from uuid import uuid4
 
 from django.contrib.auth.models import Permission
 
 from cryptography.hazmat.primitives import serialization
 from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from jireh.schools.demo_seed import DEMO_SCHOOL_A_CODE
 from jireh.schools.models import Student
@@ -18,10 +21,12 @@ from . import test_customer_financial_portal as financial
 from .annual_school_plan import FICTIONAL_15145_PLAN
 from .models import (
     AidApplication, FictionalNeedDecision, SyntheticAidOffer, SyntheticAidSubmission,
-    SyntheticApplicationReview, SyntheticQuestionnaireDraft,
+    SyntheticApplicationReview, SyntheticFinalSubmission, SyntheticFinalSubmissionAudit,
+    SyntheticIntakeWindow, SyntheticPendingPayment, SyntheticQuestionnaireDraft,
 )
 from .school_plan_revisions import record_fictional_school_plan
 from .synthetic_document_views import _ALLOWED_FIXTURES
+from .synthetic_settlement import record_fictional_payment_event
 
 
 @override_settings(**financial.CustomerFinancialPortalTests._overridden_settings)
@@ -91,10 +96,11 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
             serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
             serialization.NoEncryption(),
         )
+        sign_count = _database_readback(lambda: type(self.credential).objects.get(pk=self.credential.pk).sign_count)
         cdp.send("WebAuthn.addCredential", {"authenticatorId": authenticator, "credential": {
             "credentialId": base64.b64encode(fixtures.CREDENTIAL_ID).decode(),
             "isResidentCredential": False, "rpId": fixtures.RP,
-            "privateKey": base64.b64encode(private).decode(), "signCount": 0,
+            "privateKey": base64.b64encode(private).decode(), "signCount": sign_count,
         }})
         page.get_by_role("button", name="Verify security key").click()
         expect(page.get_by_role("heading", name="Your workspace")).to_be_visible(timeout=15000)
@@ -270,7 +276,87 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
                 expect(page.get_by_text("Additional review completed.", exact=True)).to_be_visible()
                 expect(page.get_by_text("Alternate evidence accepted", exact=True)).to_have_count(0)
                 self.assertEqual(page.goto(case_page).status, 403)
+                with self.settings(JIREH_SYNTHETIC_FINAL_SUBMISSION_ACCEPTANCE=True,
+                                   JIREH_SYNTHETIC_SETTLEMENT_ACCEPTANCE=True):
+                    self._submit_and_read_history(context, page, expect, family_url, case_url, case_page, queue_url)
                 self.assertFalse(errors, errors)
                 print("PASS: authenticated family financial browser, saved PDF and review, signed director case readback", flush=True)
             finally:
                 browser.close()
+
+    def _submit_and_read_history(self, context, page, expect, family_url, case_url, case_page, queue_url):
+        """Extend the accepted journey through one durable fixture-only submission."""
+        def open_intake():
+            now = timezone.now()
+            SyntheticIntakeWindow.objects.create(academic_year_id=self.year.pk, version=1,
+                opens_at=now - timedelta(minutes=1), closes_at=now + timedelta(hours=1))
+
+        _database_readback(open_intake)
+        page.goto(family_url)
+        page.get_by_role("link", name="Open financial questionnaire").click()
+        # The old unpaid attempt was permanently withdrawn. Saving a new
+        # revision gives the family a new review; it does not revive that attempt.
+        page.get_by_role("button", name="Save fictional answers").click()
+        expect(page.locator("#questionnaire-revision")).to_have_text("Saved revision: 2")
+        page.get_by_role("link", name="Return to annual application").click()
+        page.get_by_role("link", name="Review fictional application").click()
+        page.get_by_role("checkbox", name="I reviewed this saved fictional application.").check()
+        page.get_by_role("button", name="Confirm fictional review").click()
+        page.get_by_role("checkbox", name="Reaffirm the use clause for this fictional review.").check()
+        page.get_by_role("checkbox", name="Attest to the accuracy of this fictional review.").check()
+        page.get_by_role("button", name="Record fictional review consent").click()
+        page.get_by_role("checkbox", name="Share this confirmed fictional draft with your school’s financial aid director.").check()
+        page.get_by_role("button", name="Hand off confirmed draft").click()
+        page.get_by_role("checkbox", name="Prepare this fictional $55 fee obligation without collecting payment.").check()
+        page.get_by_role("button", name="Prepare fictional payment readiness").click()
+        expect(page.locator("#submission-readiness-status")).to_have_text("Awaiting fictional settlement")
+        expect(page.get_by_role("button", name="Submit fictional application")).to_have_count(0)
+
+        def settle_fixture():
+            attempt = SyntheticPendingPayment.objects.get(application_id=self.draft.pk, invalidated_at__isnull=True)
+            record_fictional_payment_event(attempt_id=attempt.pk, event_key=uuid4(), kind="SETTLED",
+                                           amount_cents=5500, currency="USD")
+
+        # Trusted test setup is independent of HTTP. There is no browser writer
+        # for settlement and no provider transaction in this acceptance profile.
+        _database_readback(settle_fixture)
+        page.reload()
+        expect(page.locator("#submission-readiness-status")).to_have_text("Fictional submission ready")
+        page.get_by_role("checkbox", name="Submit this reviewed fictional application and preserve its saved information.").check()
+        page.get_by_role("button", name="Submit fictional application").click()
+        expect(page.get_by_role("heading", name="Fictional submission receipt")).to_be_visible()
+        receipt = page.locator("#submitted-receipt-id").inner_text()
+        page.reload()
+        expect(page.locator("#submitted-receipt-id")).to_have_text(receipt)
+        expect(page.get_by_role("button", name="Confirm fictional review")).to_have_count(0)
+        for width in (320, 768, 1280):
+            page.set_viewport_size({"width": width, "height": 900})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+        page.goto(family_url)
+        expect(page.locator("#draft-state")).to_have_text("SUBMITTED — read-only")
+        expect(page.get_by_role("button", name="Remove Elementary", exact=True)).to_have_count(0)
+        page.get_by_role("link", name="Read supporting documents").click()
+        with page.expect_download() as document:
+            page.get_by_role("link", name="Download saved PDF").click()
+        self.assertEqual(document.value.path().read_bytes(), _ALLOWED_FIXTURES[0])
+        expect(page.get_by_role("button", name="Save fictional document")).to_have_count(0)
+        page.goto(fixtures.ORIGIN + "/customer/")
+        page.get_by_role("button", name="Sign out").click()
+        self._director_login(context, page, expect, case_url)
+        self.assertEqual(page.goto(queue_url).status, 200)
+        expect(page.locator("#draft-total")).to_have_text("0")
+        self.assertEqual(page.goto(case_page).status, 200)
+        expect(page.locator("#director-prepayment-handoff")).to_have_text("Historical submitted evidence")
+        expect(page.locator("#case-child-count")).to_have_text("2")
+        expect(page.locator("#submitted-receipt-id")).to_have_text(receipt)
+        expect(page.get_by_role("button", name="Record fictional need decision")).to_have_count(0)
+        self.assertEqual(page.goto(family_url).status, 403)
+        self.assertEqual(_database_readback(SyntheticFinalSubmission.objects.count), 1)
+        self.assertEqual(_database_readback(SyntheticFinalSubmissionAudit.objects.count), 1)
+        self.assertEqual(_database_readback(FictionalNeedDecision.objects.count), 1)
+        page.goto(fixtures.ORIGIN + "/customer/")
+        page.get_by_role("button", name="Sign out").click()
+        self._family_login(page, expect)
+        self.assertEqual(page.goto(family_url).status, 200)
+        expect(page.locator("#draft-state")).to_have_text("SUBMITTED — read-only")
+        print("PASS: server-settled fictional submission, encrypted receipt reload, frozen family and director reads", flush=True)

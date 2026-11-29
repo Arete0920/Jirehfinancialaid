@@ -22,6 +22,7 @@ from .synthetic_consent import current_review_receipt
 from .synthetic_prepayment_handoff import current_prepayment_handoff
 from .synthetic_questionnaire_storage import _locked_draft
 from .synthetic_settlement import has_settlement_history
+from .synthetic_intake import attempt_window_current, final_intake_required, require_intake_window
 
 
 def _require_scope(user, school_id, household_id, academic_year_id):
@@ -42,6 +43,9 @@ def _invalidate(attempt):
 def _refresh(draft):
     active = SyntheticPendingPayment.objects.filter(application=draft, invalidated_at__isnull=True).first()
     if active is None:
+        return None
+    if not attempt_window_current(active, draft):
+        _invalidate(active)
         return None
     revision = SyntheticQuestionnaireDraft.objects.filter(application=draft).values_list("revision", flat=True).first()
     handoff = current_prepayment_handoff(
@@ -79,6 +83,7 @@ def prepare_pending_payment(*, user, school_id, household_id, academic_year_id, 
 
 def _prepare_from_review(review, active, handoff_id, disclosure_version):
     draft = review["draft"]
+    window = require_intake_window(draft) if final_intake_required() else None
     if has_settlement_history(draft):
         raise SubmissionContractError("submission_payment_exception_review_required")
     handoff = SyntheticPrepaymentHandoff.objects.filter(
@@ -113,6 +118,7 @@ def _prepare_from_review(review, active, handoff_id, disclosure_version):
         application=draft, handoff_id=proposal.handoff_id, consent_receipt=consent,
         disclosure_version=proposal.consent_version,
         fee_amount_cents=fee.amount_cents, fee_currency=fee.currency, fee_obligation_key=fee.obligation_key,
+        intake_window=window,
     )
 
 

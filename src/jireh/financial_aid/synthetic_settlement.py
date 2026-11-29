@@ -22,6 +22,7 @@ from .models import AidApplication, SyntheticPaymentEvent, SyntheticPendingPayme
 from .submission_contract import OfflinePaymentReconciliation, SubmissionContractError
 from .synthetic_application_review import read_fictional_application_review
 from .synthetic_consent import _locked_scope, current_review_receipt
+from .synthetic_intake import attempt_window_current
 
 
 def _uuid(value):
@@ -87,7 +88,7 @@ def _matching_event(app, review, consent):
         raise SubmissionContractError("submission_payment_exception_review_required")
     event = settlements[0]
     attempt = event.attempt
-    if (attempt.invalidated_at is not None or consent is None
+    if (attempt.invalidated_at is not None or consent is None or not attempt_window_current(attempt, app)
             or attempt.handoff.confirmation_id != review.pk or attempt.consent_receipt_id != consent.pk):
         raise SubmissionContractError("submission_payment_exception_review_required")
     if SyntheticPaymentEvent.objects.filter(original=event, kind=SyntheticPaymentEvent.REVERSED).exists():
@@ -112,6 +113,11 @@ def read_current_fictional_reconciliation(*, expected_digest, **scope):
     consent = current_review_receipt(app, review)
     if consent is None or consent.grant_id != grant.pk:
         raise SubmissionContractError("consent_review_required")
+    return _reconciled_event(app, review, consent)
+
+
+def _reconciled_event(app, review, consent):
+    """Resolve original durable event under the caller's school/application locks."""
     event = _matching_event(app, review, consent)
     fee = quote_application_submission_fee(
         application_id=app.pk, school_id=app.school_id, household_id=app.household_id,
@@ -129,5 +135,5 @@ def read_current_fictional_reconciliation(*, expected_digest, **scope):
         academic_year_id=app.academic_year_id, obligation_key=fee.obligation_key,
         amount_cents=event.amount_cents, currency=event.currency, receipt_id=event.pk,
         terminal_success=True, source_authenticated=True, durably_reconciled=True,
-        originating_review_digest=state["digest"], attempt_is_current=True,
+        originating_review_digest=review.state_digest, attempt_is_current=True,
     )

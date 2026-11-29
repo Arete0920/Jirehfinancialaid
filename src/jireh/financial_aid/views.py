@@ -5,7 +5,9 @@ read-only: no raw family finances, document content, awards or mutations.
 The explicit authenticated fixture profile may expose revision-bound assessment metadata.
 """
 
+from django.conf import settings
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.views.decorators.cache import never_cache
@@ -15,6 +17,8 @@ from jireh.schools.access import require_aid_director_access
 from jireh.schools.models import AcademicYear
 
 from .models import AidApplication, AidApplicationStudent
+from .questionnaire_validation import QuestionnaireValidationError
+from .submission_contract import SubmissionContractError
 
 
 @never_cache
@@ -60,15 +64,23 @@ def staff_application_index(request, school_id, academic_year_id):
 
 @never_cache
 @require_safe
+@transaction.atomic
 def staff_application_detail(request, school_id, academic_year_id, application_id):
-    """Authorized read-only draft case detail for disposable test routing only.
+    """Authorized read-only case detail for disposable test routing only.
 
     This excludes household identity, raw financial answers, document content
     and awards. The separately gated fixture profile adds read-only assessment
     evidence. The URL is untrusted school scope.
     """
+    from jireh.runtime.customer_financial_policy import financial_profile_available
+
+    financial = financial_profile_available()
     try:
         school = require_aid_director_access(request.user, school_id=school_id)
+        if financial:
+            from jireh.schools.grant_admin import _lock_authorized_school
+
+            school = _lock_authorized_school(actor=request.user, school_id=school.pk)
     except PermissionDenied:
         return JsonResponse({"detail": "Forbidden."}, status=403)
     except Http404:
@@ -79,19 +91,36 @@ def staff_application_detail(request, school_id, academic_year_id, application_i
         .filter(
             pk=application_id,
             academic_year_id=academic_year_id,
-            status=AidApplication.STATUS_DRAFT,
+            status__in=(AidApplication.STATUS_DRAFT, AidApplication.STATUS_SUBMITTED),
         )
         .first()
     )
     if application is None:
         return JsonResponse({"detail": "Not found."}, status=404)
 
-    selected_ids = list(
-        AidApplicationStudent.objects.for_school(school.pk).active()
-        .filter(application_id=application.pk)
-        .order_by("household_student__student_id")
-        .values_list("household_student__student_id", flat=True)
-    )
+    submission_receipt = None
+    if application.status == AidApplication.STATUS_SUBMITTED:
+        from .synthetic_final_submission import (
+            read_director_final_submission, receipt_metadata, snapshot_evidence,
+        )
+
+        try:
+            snapshot = read_director_final_submission(
+                user=request.user, school_id=school.pk, academic_year_id=academic_year_id,
+                application_id=application.pk,
+            )
+            evidence = snapshot_evidence(snapshot, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+            selected_ids = sorted(child["student_id"] for child in evidence["children"])
+            submission_receipt = receipt_metadata(snapshot)
+        except (SubmissionContractError, QuestionnaireValidationError):
+            return JsonResponse({"detail": "Submitted record unavailable."}, status=503)
+    else:
+        selected_ids = list(
+            AidApplicationStudent.objects.for_school(school.pk).active()
+            .filter(application_id=application.pk)
+            .order_by("household_student__student_id")
+            .values_list("household_student__student_id", flat=True)
+        )
     case = {
         "school_id": str(school.pk),
         "academic_year_id": str(application.academic_year_id),
@@ -100,12 +129,15 @@ def staff_application_detail(request, school_id, academic_year_id, application_i
         "selected_student_count": len(selected_ids),
         "selected_student_ids": [str(student_id) for student_id in selected_ids],
     }
-    from jireh.runtime.customer_financial_policy import financial_profile_available
-
-    if financial_profile_available():
+    if submission_receipt is not None:
+        case["submission_receipt"] = submission_receipt
+    if financial:
         from jireh.runtime.customer_assessment import read_authenticated_case_assessment
 
-        evidence = read_authenticated_case_assessment(request, school.pk, academic_year_id, application.pk)
+        try:
+            evidence = read_authenticated_case_assessment(request, school.pk, academic_year_id, application.pk)
+        except (SubmissionContractError, QuestionnaireValidationError):
+            return JsonResponse({"detail": "Submitted record unavailable."}, status=503)
         if evidence is not None:
             case["financial_evidence"] = evidence
     return JsonResponse(case)
@@ -133,12 +165,12 @@ def staff_draft_workload(request, school_id, academic_year_id):
     )
     application_rows = list(
         AidApplication.objects.for_school(school.pk)
-        .filter(academic_year_id=year.pk)
+        .filter(academic_year_id=year.pk, status=AidApplication.STATUS_DRAFT)
         .values("id", "school_id", "academic_year_id", "household_id", "status")
     )
     selection_rows = list(
         AidApplicationStudent.objects.for_school(school.pk).active()
-        .filter(application__academic_year_id=year.pk)
+        .filter(application__academic_year_id=year.pk, application__status=AidApplication.STATUS_DRAFT)
         .values(
             "application_id", "application__school_id",
             "application__academic_year_id", "application__household_id",

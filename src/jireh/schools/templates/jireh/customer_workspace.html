@@ -32,9 +32,19 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% endif %}
 </header>
 <main>
-<div class="notice"><strong>Acceptance workspace — fictional records only.</strong> This is not a live customer service. Enter fictional records only. Real financial data, documents, final submission, binding awards and payments are prohibited.</div>
+<div class="notice"><strong>Acceptance workspace — fictional records only.</strong> This is not a live customer service. Enter fictional records only. {% if submitted or final_submission or final_submission_enabled %}Real financial data, documents, submissions, binding awards and payments are prohibited.{% else %}Real financial data, documents, final submission, binding awards and payments are prohibited.{% endif %}</div>
 {% if local_presenter %}<p><a href="{% url 'jireh_local_demo' %}">Return to presenter guide</a></p>{% endif %}
 <div id="message" role="alert" aria-live="polite"></div>
+{% if submission_receipt %}
+<section class="panel" aria-labelledby="submitted-receipt-heading">
+<h2 id="submitted-receipt-heading">Fictional submission receipt</h2>
+<p id="submitted-receipt-id">Receipt: {{ submission_receipt.receipt_id }}</p>
+<p>Submitted: {{ submission_receipt.submitted_at }} · Financial revision {{ submission_receipt.questionnaire_revision }}</p>
+<p>Read-only submitted record: {{ submission_receipt.child_count }} children and {{ submission_receipt.document_count }} documents.</p>
+{% if submission_receipt.settlement_reversed %}<p id="submission-settlement-reversed" class="notice">The fictional settlement was reversed. The original submitted record is preserved; contact your school about the next step.</p>{% endif %}
+<p class="muted">This fictional receipt records the saved application. It does not approve aid or establish a live payment.</p>
+</section>
+{% endif %}
 {% if mode == "login" %}
 <section class="panel login">
 <h1>Sign in</h1><p>Use your assigned account to access your household or school.</p>
@@ -68,8 +78,12 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <h1>Annual financial aid application</h1><p>{{ household.school.name }} · {{ year.name }} · {{ household.name }}</p>
 <section class="panel"><h2>Application status</h2>
 {% if draft %}
+{% if submitted %}<p class="tag" id="draft-state">SUBMITTED — read-only</p><p class="muted">Reference: {{ draft.id }}</p>
+<p>Your fictional application was submitted. The information shown is the original submitted record.</p>
+{% else %}
 <p class="tag" id="draft-state">DRAFT — saved</p><p class="muted">Reference: {{ draft.id }}</p>
 <p>This is a saved household draft, not a submitted application.</p>
+{% endif %}
 {% else %}
 <p id="draft-state">No draft exists for this year.</p>
 <form data-command="mutation" method="post" action="{% url 'jireh_workspace_draft' household.school_id household.pk year.pk %}">{% csrf_token %}<button type="submit">Create annual draft</button></form>
@@ -77,7 +91,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </section>
 <section class="panel" aria-labelledby="children-included"><h2 id="children-included">Children included</h2>
 <p id="selected-count">{{ selected_count }} selected</p>
-<p class="muted">Include only the children applying for aid. Changing this roster requires a fresh application review.</p>
+{% if submitted %}<p class="muted">These children were included in the submitted application.</p>{% else %}<p class="muted">Include only the children applying for aid. Changing this roster requires a fresh application review.</p>{% endif %}
 {% for child in children %}
 <div class="row"><div><strong>{{ child.first_name }} {{ child.last_name }}</strong></div>
 {% if child.selected %}<div><span class="tag">Included</span>
@@ -112,14 +126,17 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% endif %}
 <section class="panel"><h2>Financial information and submission</h2>
 {% if draft and questionnaire_enabled %}
+{% if submitted %}<p>Read the financial information saved with your submitted application.</p>
+{% else %}
 <p>Save, resume and correct four sections of fictional financial information. School-specific questions appear when configured.</p>
+{% endif %}
 <a class="button" href="{% url 'jireh_workspace_questionnaire' household.school_id household.pk year.pk %}">Open financial questionnaire</a>
 {% else %}<p>Financial entry is unavailable until a draft and the disposable acceptance gate are present.</p>{% endif %}
-<p class="muted">Final submission and payments are unavailable.</p>
+{% if final_submission_enabled %}<p class="muted">Open the application review to check fictional submission readiness. Live submissions and payments are unavailable.</p>{% elif not submitted %}<p class="muted">Final submission and payments are unavailable.</p>{% endif %}
 </section>
 {% if draft and documents_enabled %}
-<section class="panel"><h2>Supporting documents</h2><p>Practice with the two generated fictional PDFs. No real document uploads are accepted.</p>
-<a class="button" href="{% url 'jireh_workspace_documents' household.school_id household.pk year.pk %}">Manage supporting documents</a></section>
+<section class="panel"><h2>Supporting documents</h2>{% if submitted %}<p>Download the fictional PDFs included in the submitted record.</p>{% else %}<p>Practice with the two generated fictional PDFs. No real document uploads are accepted.</p>{% endif %}
+<a class="button" href="{% url 'jireh_workspace_documents' household.school_id household.pk year.pk %}">{% if submitted %}Read supporting documents{% else %}Manage supporting documents{% endif %}</a></section>
 {% endif %}
 {% if family_decision %}
 <section class="panel"><h2>Fictional director decision</h2>
@@ -131,16 +148,17 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% elif mode == "review" %}
 <p><a href="{% url 'jireh_workspace_family' household.school_id household.pk year.pk %}">Return to annual application</a></p>
 <h1>Review fictional application</h1><p>{{ household.school.name }} · {{ household.name }} · {{ year.name }}</p>
-<section class="panel"><h2>Saved information</h2><p>Financial revision: {{ review.revision }}</p>
+<section class="panel"><h2>{% if submitted %}Submitted information{% else %}Saved information{% endif %}</h2><p>Financial revision: {{ review.revision }}</p>
 <h3>Children included</h3>{% for child in review.children %}<p>{{ child.first_name }} {{ child.last_name }}</p>{% empty %}<p>None selected.</p>{% endfor %}
 {% for section in review.sections %}<h3>{{ section.name }}</h3>{% for row in section.rows %}<p>{{ row.category }} · ${{ row.amount }} · {{ row.period }}</p>{% empty %}<p>No saved rows.</p>{% endfor %}{% endfor %}
 {% if review.school_questions %}
 <h3>Fictional school questions</h3>
 {% for question in review.school_questions %}<p>{{ question.label }} · {{ question.value }} · {{ question.version }}</p>{% endfor %}
 {% endif %}
-<h3>Supporting documents</h3>{% for document in review.documents %}<p>Verified fictional PDF version {{ document.version }}</p>{% empty %}<p>None saved.</p>{% endfor %}
+<h3>Supporting documents</h3>{% for document in review.documents %}<p>{% if submitted %}Submitted{% else %}Verified{% endif %} fictional PDF version {{ document.version }}</p>{% empty %}<p>None saved.</p>{% endfor %}
 </section>
-<section class="panel"><h2>Review confirmation</h2><p>Annual household application fee at final submission: ${{ review.fee }}. No charge or final submission is available here.</p>
+{% if not submitted %}
+<section class="panel"><h2>Review confirmation</h2><p>Annual household application fee at final submission: ${{ review.fee }}. {% if final_submission %}Only the fictional submission workflow is available here.{% else %}No charge or final submission is available here.{% endif %}</p>
 <p>Rehearsal disclosure: {{ review.version }}. This is not legal consent, verification of actual finances, or approval of aid.</p>
 {% if review.reasons %}
 <p id="review-status">Incomplete rehearsal</p>
@@ -186,6 +204,18 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p id="submission-state">Application state: {{ submission_preflight.application_state }}</p>
 <p id="submission-revision">Reviewed financial revision: {{ submission_preflight.questionnaire_revision }}</p>
 <p id="submission-fee">Annual household fee at submission: ${{ review.fee }} {{ submission_preflight.fee_currency }}</p>
+{% if final_submission %}
+{% if final_submission.ready %}
+<p id="submission-readiness-status" class="tag">Fictional submission ready</p>
+<form method="post" action="{% url 'jireh_workspace_final_submission' household.school_id household.pk year.pk %}">
+{% csrf_token %}<input type="hidden" name="action_id" value="{{ final_submission.action_id }}"><input type="hidden" name="state_digest" value="{{ review.digest }}">
+<label><input type="checkbox" name="confirmed" value="yes" required> Submit this reviewed fictional application and preserve its saved information.</label>
+<button type="submit">Submit fictional application</button></form>
+{% elif final_submission.unavailable %}<p id="submission-readiness-status" class="tag">Fictional submission unavailable</p><p>Submission requirements changed. Reload this review before trying again.</p>
+{% elif not final_submission.intake_open %}<p id="submission-readiness-status" class="tag">Fictional intake closed</p><p>Your saved application is preserved. Contact your school about the intake window before submitting.</p>
+{% elif final_submission.settlement_recorded %}<p id="submission-readiness-status" class="tag">Fictional submission unavailable</p><p>A fictional settlement is recorded and needs reconciliation. Contact your school; do not start another fee attempt.</p>
+{% else %}<p id="submission-readiness-status" class="tag">Awaiting fictional settlement</p><p>A recorded fictional settlement and current application review are required.</p>{% endif %}
+{% else %}
 <p id="submission-readiness-status" class="tag">Final submission unavailable</p>
 <ul id="submission-blockers">
 {% for code in submission_preflight.blocking_codes %}
@@ -200,7 +230,9 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </li>
 {% endfor %}
 </ul>
-{% if consent and handoff.current and consent.review_receipt %}
+{% endif %}
+{% if consent and handoff.current and consent.review_receipt and not final_submission.settlement_recorded and not final_submission.unavailable %}
+{% if not final_submission or final_submission.intake_open %}
 {% if consent.pending_current %}<p id="pending-payment-status" class="tag">Fictional payment readiness recorded — unpaid</p>
 <form method="post" action="{% url 'jireh_workspace_consent' household.school_id household.pk year.pk %}">{% csrf_token %}
 <input type="hidden" name="action" value="withdraw_attempt"><input type="hidden" name="attempt_id" value="{{ consent.pending_attempt_id }}">
@@ -212,8 +244,8 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <input type="hidden" name="action" value="prepare"><input type="hidden" name="handoff_id" value="{{ consent.handoff_id }}">
 <label><input type="checkbox" name="confirmed" value="yes" required> Prepare this fictional $55 fee obligation without collecting payment.</label>
 <button type="submit">Prepare fictional payment readiness</button></form>
-{% endif %}{% endif %}
-<p>No payment is collected or simulated here. Final paid submission is disabled; review confirmation alone is not consent or a completed application.</p>
+{% endif %}{% endif %}{% endif %}
+{% if final_submission %}<p>No live payment is collected here. Submission requires an existing fictional settlement; this page cannot record one.</p>{% else %}<p>No payment is collected or simulated here. Final paid submission is disabled; review confirmation alone is not consent or a completed application.</p>{% endif %}
 </section>
 {% if handoff %}
 <section class="panel"><h2>Fictional director handoff</h2>
@@ -239,9 +271,11 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% else %}<p>Confirm the current fictional review before recording a rehearsal receipt.</p>{% endif %}
 <p>No legal submission, payment, or actual aid decision is authorized by this receipt.</p></section>
 {% endif %}
+{% endif %}
 {% elif mode == "documents" %}
 <p><a href="{% url 'jireh_workspace_family' household.school_id household.pk year.pk %}">Return to annual application</a></p>
 <h1>Supporting documents</h1><p>{{ household.school.name }} · {{ household.name }} · {{ year.name }}</p>
+{% if submitted %}<p class="tag">Submitted documents — read-only</p>{% else %}
 <section class="panel"><h2>Fictional file intake</h2>
 <p>Download either sample, select the downloaded file, and save it. Only the exact generated samples are accepted. Do not select actual tax or financial records.</p>
 <p><a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk 'original' %}">Original fictional PDF</a> · <a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk 'corrected' %}">Corrected fictional PDF</a></p>
@@ -251,20 +285,26 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <button type="submit">Save fictional document</button></form>
 <p class="muted">The file name is not transmitted or retained. The fixed sample allowlist is not antivirus certification.</p>
 </section>
+{% endif %}
 <section class="panel"><h2>Saved document versions</h2><p id="document-count">{{ documents|length }} listed</p>
 {% for document in documents %}
 <div class="row" data-document-version="{{ document.version }}">
 <div><strong>Fictional PDF · version {{ document.version }}</strong><p class="muted">{{ document.byte_count }} bytes · {% if document.state == "ACTIVE" %}Saved{% else %}Removal pending{% endif %}</p></div>
 {% if document.state == "ACTIVE" %}<a href="{% url 'jireh_workspace_document_read' household.school_id household.pk year.pk document.id %}">Download saved PDF</a>{% endif %}
-<form data-command="document-remove" method="post" action="{% url 'jireh_workspace_document_remove' household.school_id household.pk year.pk document.id %}">{% csrf_token %}<button type="submit" class="secondary">{% if document.state == "ACTIVE" %}Remove version {{ document.version }}{% else %}Retry removal {{ document.version }}{% endif %}</button></form>
+{% if not submitted %}<form data-command="document-remove" method="post" action="{% url 'jireh_workspace_document_remove' household.school_id household.pk year.pk document.id %}">{% csrf_token %}<button type="submit" class="secondary">{% if document.state == "ACTIVE" %}Remove version {{ document.version }}{% else %}Retry removal {{ document.version }}{% endif %}</button></form>{% endif %}
 </div>
 {% empty %}<p>No saved fictional documents.</p>{% endfor %}
 {% if documents_truncated %}<p class="muted">Only the 50 most recent active or pending versions are shown.</p>{% endif %}
-<p class="muted">For a correction, save and independently download the corrected version before explicitly removing the superseded version. This disposable rehearsal allows at most 50 saved versions over the life of a draft. No automatic replacement or final application submission occurs.</p>
+{% if submitted %}<p class="muted">The document versions listed here were preserved with the submitted application.</p>{% else %}<p class="muted">For a correction, save and independently download the corrected version before explicitly removing the superseded version. This disposable rehearsal allows at most 50 saved versions over the life of a draft. No automatic replacement or final application submission occurs.</p>{% endif %}
 </section>
 {% elif mode == "questionnaire" %}
 <p><a href="{% url 'jireh_workspace_family' household.school_id household.pk year.pk %}">Return to annual application</a></p>
 <h1>Financial questionnaire</h1><p>{{ household.school.name }} · {{ household.name }} · {{ year.name }}</p>
+{% if submitted %}
+<p id="questionnaire-revision" class="tag">Submitted revision: {{ saved_revision }} — read-only</p>
+{% for section in submitted_sections %}<section class="panel"><h2>{{ section.name }}</h2>{% for row in section.rows %}<p>{{ row.category }} · ${{ row.amount }} · {{ row.period }}</p>{% endfor %}</section>{% endfor %}
+{% if submitted_school_questions %}<section class="panel"><h2>Fictional school questions</h2>{% for question in submitted_school_questions %}<p>{{ question.label }} · {{ question.value }} · {{ question.version }}</p>{% endfor %}</section>{% endif %}
+{% else %}
 <p class="muted">Fictional reporting year {{ reporting_year }}. This is a partial rehearsal, not approved financial policy or verified financial information.</p>
 <p id="questionnaire-revision" class="tag">Saved revision: {{ saved_revision }}</p>
 {% if questionnaire_error %}<p class="notice" role="alert">{{ questionnaire_error }}</p>{% endif %}
@@ -291,6 +331,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <button type="submit">Save fictional answers</button>
 </form>
 <p class="muted">Saved answers are not a completed application, legal attestation or payment. Select Delete on a row and save to remove it.</p>
+{% endif %}
 {% elif mode == "director" %}
 <p><a href="{% url 'jireh_workspace' %}">Your workspace</a></p>
 <h1>Director workload</h1><p>{{ school.name }} · {{ year.name }}</p>
@@ -351,7 +392,8 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if evidence %}
 <section class="panel" aria-labelledby="authenticated-assessment-heading">
 <h2 id="authenticated-assessment-heading">Fictional assessment evidence</h2>
-{% if evidence.prepayment_handoff_current %}<p id="director-prepayment-handoff">Current fictional draft handed off</p>
+{% if evidence.submitted_snapshot %}<p id="director-prepayment-handoff">Historical submitted evidence</p>
+{% elif evidence.prepayment_handoff_current %}<p id="director-prepayment-handoff">Current fictional draft handed off</p>
 {% else %}<p id="director-prepayment-handoff">No current fictional handoff</p>{% endif %}
 {% if evidence.need.status == "available" %}
 <p>Questionnaire revision {{ evidence.need.questionnaire_revision }} · School plan revision {{ evidence.need.plan_revision }}</p>
@@ -370,7 +412,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </section>
 {% if signed_decision %}
 <section class="panel" aria-labelledby="signed-decision-heading">
-<h2 id="signed-decision-heading">Record a fictional need decision</h2>
+<h2 id="signed-decision-heading">{% if signed_decision.can_record %}Record a fictional need decision{% else %}Historical fictional need decision{% endif %}</h2>
 {% if signed_decision.dollars %}
 <p>Latest decision: <strong id="signed-director-decision-amount">{{ signed_decision.dollars }}</strong> · Revision {{ signed_decision.revision }}</p>
 {% endif %}
@@ -382,7 +424,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <dt>Remaining under school plan revision {{ signed_decision.budget.plan_revision }}</dt><dd id="signed-budget-remaining">{{ signed_decision.budget.remaining_dollars }}</dd>
 </dl>
 {% endif %}
-<form method="post" action="{% url 'jireh_signed_need_decision' school.pk year.pk case.application_id %}">
+{% if signed_decision.can_record %}<form method="post" action="{% url 'jireh_signed_need_decision' school.pk year.pk case.application_id %}">
 {% csrf_token %}
 <input type="hidden" name="handoff" value="{{ signed_decision.handoff_id }}">
 <input type="hidden" name="decision_revision" value="{{ signed_decision.revision }}">
@@ -393,6 +435,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <label><input type="checkbox" name="confirmed" value="yes" required> Confirm the fictional decision</label>
 <button type="submit">Record fictional need decision</button>
 </form>
+{% endif %}
 </section>
 {% endif %}
 {% endif %}

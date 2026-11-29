@@ -22,6 +22,7 @@ from django.utils import timezone
 from jireh.schools.access import require_household_access
 from jireh.schools.models import HouseholdAccess, School
 from .models import AidApplication, FinancialDocument, FinancialDocumentEvent
+from .services import _require_existing_application
 
 
 class DocumentLifecycleError(ValueError):
@@ -127,6 +128,18 @@ def _authorized_draft(user, school_id, household_id, academic_year_id, *, lock):
     return application
 
 
+def _authorized_document_read(*, user, school_id, household_id, academic_year_id):
+    """Keep historical read authority separate from draft document mutation."""
+    scope = dict(user=user, school_id=school_id, household_id=household_id, academic_year_id=academic_year_id)
+    application = _require_existing_application(**scope)
+    if application.status == AidApplication.STATUS_DRAFT:
+        return _authorized_draft(**scope, lock=True), None
+    from .synthetic_final_submission import read_fictional_final_submission, snapshot_evidence
+
+    snapshot = read_fictional_final_submission(**scope)
+    return snapshot.application, snapshot_evidence(snapshot, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+
+
 @transaction.atomic
 def create_synthetic_document(
     *, user, school_id, household_id, academic_year_id,
@@ -219,23 +232,30 @@ def read_synthetic_document(
 ) -> bytes:
     """Serialize protected reads with deletion's fail-closed tombstone."""
     _require_backend(backend)
-    application = _authorized_draft(
-        user, school_id, household_id, academic_year_id, lock=True,
+    application, evidence = _authorized_document_read(
+        user=user, school_id=school_id, household_id=household_id, academic_year_id=academic_year_id,
     )
-    row = FinancialDocument.objects.for_school(application.school_id).select_for_update().filter(
-        application=application, household_id=application.household_id,
-        pk=document_id, state=FinancialDocument.STATE_ACTIVE,
-    ).first()
-    if row is None:
-        raise Http404("Document not found.")
+    if evidence is not None:
+        document = next((item for item in evidence["documents"] if item["id"] == str(document_id)), None)
+        if document is None:
+            raise Http404("Document not found.")
+        object_key, byte_count, sha256 = document["object_key"], document["byte_count"], document["sha256"]
+    else:
+        row = FinancialDocument.objects.for_school(application.school_id).filter(
+            application=application, household_id=application.household_id,
+            pk=document_id, state=FinancialDocument.STATE_ACTIVE,
+        ).first()
+        if row is None:
+            raise Http404("Document not found.")
+        object_key, byte_count, sha256 = row.object_key, row.byte_count, row.sha256
     try:
-        data = backend.get(str(row.object_key))
+        data = backend.get(str(object_key))
     except Exception:
         _deny("document_storage_read_failed")
     if (
         type(data) is not bytes
-        or len(data) != row.byte_count
-        or hashlib.sha256(data).hexdigest() != row.sha256
+        or len(data) != byte_count
+        or hashlib.sha256(data).hexdigest() != sha256
     ):
         _deny("document_integrity_failed")
     return data
@@ -265,6 +285,7 @@ def delete_synthetic_document(
     # cannot make document content readable to application clients.
     _remove_ciphertext(row, backend)
     with transaction.atomic():
+        AidApplication.objects.select_for_update().get(pk=row.application_id)
         row = FinancialDocument.objects.select_for_update().get(pk=row.pk)
         if row.state == FinancialDocument.STATE_DELETE_PENDING:
             _finish_document_deletion(row, user.pk)
@@ -293,6 +314,13 @@ def recover_synthetic_document_deletion(
         pk=operator.pk, is_active=True, is_staff=True, is_superuser=False,
     ).exists():
         raise PermissionDenied("Document recovery assignment required.")
+    application_id = FinancialDocument.objects.for_school(school_id).filter(
+        pk=document_id,
+    ).values_list("application_id", flat=True).first()
+    if not AidApplication.objects.select_for_update().filter(
+        pk=application_id, school_id=school_id, status=AidApplication.STATUS_DRAFT,
+    ).exists():
+        raise Http404("Document not found.")
     row = FinancialDocument.objects.for_school(school_id).select_for_update().only(
         "school_id", "object_key", "state",
     ).filter(

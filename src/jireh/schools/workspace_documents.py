@@ -13,7 +13,7 @@ from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST, require_http_methods, require_safe
 
 from jireh.financial_aid.document_lifecycle import (
-    DocumentLifecycleError, _authorized_draft, create_synthetic_document,
+    DocumentLifecycleError, _authorized_draft, _authorized_document_read, create_synthetic_document,
     delete_synthetic_document, read_synthetic_document,
 )
 from jireh.financial_aid.models import FinancialDocument
@@ -81,16 +81,21 @@ def workspace_documents(request, school_id, household_id, academic_year_id):
     try:
         scope = _scope(request, school_id, household_id, academic_year_id)
         with transaction.atomic():
-            draft = _authorized_draft(**scope, lock=True)
-            rows = list(FinancialDocument.objects.for_school(draft.school_id).filter(
-                application=draft, household_id=draft.household_id,
-                state__in=(FinancialDocument.STATE_ACTIVE, FinancialDocument.STATE_DELETE_PENDING),
-            ).order_by("-version").values("id", "version", "byte_count", "state")[:51])
+            draft, evidence = _authorized_document_read(**scope)
+            if evidence is None:
+                rows = list(FinancialDocument.objects.for_school(draft.school_id).filter(
+                    application=draft, household_id=draft.household_id,
+                    state__in=(FinancialDocument.STATE_ACTIVE, FinancialDocument.STATE_DELETE_PENDING),
+                ).order_by("-version").values("id", "version", "byte_count", "state")[:51])
+            else:
+                rows = [{**document, "state": FinancialDocument.STATE_ACTIVE}
+                        for document in reversed(evidence["documents"])]
     except (PermissionDenied, Http404, ValueError) as exc:
         return _error(exc)
     return _page(
         request, "documents", household=draft.household, year=draft.academic_year,
         documents=rows[:50], documents_truncated=len(rows) > 50,
+        submitted=evidence is not None,
         document_request_key=str(uuid4()), document_max_bytes=_POLICY.maximum_bytes,
     )
 
@@ -137,7 +142,6 @@ def workspace_document_upload(request, school_id, household_id, academic_year_id
 def workspace_document_read(request, school_id, household_id, academic_year_id, document_id):
     try:
         scope = _scope(request, school_id, household_id, academic_year_id)
-        _authorized_draft(**scope, lock=False)
         data = read_synthetic_document(**scope, document_id=document_id, backend=_backend())
     except (PermissionDenied, Http404, DocumentLifecycleError,
             PrivateDocumentStorageError, OSError, ValueError) as exc:
