@@ -56,7 +56,7 @@ def record_synthetic_officer_offer(
     if not SyntheticAidSubmission.objects.filter(application_id=application.pk).exists():
         raise ValidationError("synthetic_receipt_required")
     selection = (
-        AidApplicationStudent.objects.for_school(school.pk)
+        AidApplicationStudent.objects.for_school(school.pk).active()
         .filter(
             application_id=application.pk,
             household_student__household_id=application.household_id,

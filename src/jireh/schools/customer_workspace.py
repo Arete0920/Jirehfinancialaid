@@ -26,7 +26,7 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_POST, require_safe
 
 from jireh.financial_aid.family_views import family_annual_draft
-from jireh.financial_aid.student_views import selected_students
+from jireh.financial_aid.services import child_selection_commands
 from jireh.financial_aid.views import (
     staff_application_detail, staff_application_index, staff_draft_workload,
 )
@@ -168,19 +168,16 @@ def workspace_family(request, school_id, household_id, academic_year_id):
     students = _read_json(students_response)
     if students is None:
         return students_response
-    ids = set()
+    commands, roster_locked = {}, False
     if draft is not None:
-        selection_response = selected_students(request, **scope)
-        selected = _read_json(selection_response)
-        if selected is None:
-            return selection_response
-        if selected["application_id"] != draft["id"]:
+        roster_draft, commands, roster_locked = child_selection_commands(user=request.user, **scope)
+        if str(roster_draft.pk) != draft["id"]:
             return HttpResponseNotFound()
-        ids = set(selected["student_ids"])
     children = [
-        {**student, "selected": student["id"] in ids}
+        {**student, "selected": False, **commands.get(student["id"], {})}
         for student in students["students"]
     ]
+    selected_count = sum(child["selected"] for child in children)
     family_decision = read_family_decision(
         user=request.user, school_id=school_id, household_id=household_id, year_id=academic_year_id,
     ) if draft else None
@@ -188,7 +185,7 @@ def workspace_family(request, school_id, household_id, academic_year_id):
         family_decision["dollars"] = _dollars(family_decision.pop("amount_cents"))
     return _page(
         request, "family", household=household, year=year,
-        draft=draft, children=children, selected_count=len(ids), family_decision=family_decision,
+        draft=draft, children=children, selected_count=selected_count, roster_locked=roster_locked, family_decision=family_decision,
         questionnaire_enabled=getattr(settings, "JIREH_SYNTHETIC_QUESTIONNAIRE_STORAGE", False) is True,
         documents_enabled=getattr(settings, "JIREH_SYNTHETIC_DOCUMENTS_ONLY", False) is True,
         review_enabled=getattr(settings, "JIREH_SYNTHETIC_APPLICATION_REVIEW", False) is True,

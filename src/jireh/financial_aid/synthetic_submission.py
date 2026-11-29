@@ -53,7 +53,7 @@ def record_synthetic_demo_submission(
         raise Http404("Draft not found.")
     if contributor_review_pending(draft.pk):
         raise ValidationError("synthetic_additional_review_pending")
-    if not AidApplicationStudent.objects.for_school(household.school_id).filter(
+    if not AidApplicationStudent.objects.for_school(household.school_id).active().filter(
         application_id=draft.pk,
         household_student__household_id=household.pk,
     ).exists():

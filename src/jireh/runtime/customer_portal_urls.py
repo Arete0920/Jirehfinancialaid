@@ -7,7 +7,8 @@ from .customer_urls import urlpatterns as core_patterns
 
 # Preserve the existing browser template's reverse names. Both names address
 # the exact same guarded core endpoint, not duplicate business implementations.
-_aliases = {"jireh_customer_draft": "jireh_workspace_draft", "jireh_customer_select": "jireh_workspace_select"}
+_aliases = {"jireh_customer_draft": "jireh_workspace_draft", "jireh_customer_select": "jireh_workspace_select",
+            "jireh_customer_reselect": "jireh_workspace_reselect", "jireh_customer_remove": "jireh_workspace_remove"}
 urlpatterns = [*core_patterns, *[
     URLPattern(item.pattern, item.callback, item.default_args, name=_aliases[item.name])
     for item in core_patterns if item.name in _aliases

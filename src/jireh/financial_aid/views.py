@@ -87,7 +87,7 @@ def staff_application_detail(request, school_id, academic_year_id, application_i
         return JsonResponse({"detail": "Not found."}, status=404)
 
     selected_ids = list(
-        AidApplicationStudent.objects.for_school(school.pk)
+        AidApplicationStudent.objects.for_school(school.pk).active()
         .filter(application_id=application.pk)
         .order_by("household_student__student_id")
         .values_list("household_student__student_id", flat=True)
@@ -137,7 +137,7 @@ def staff_draft_workload(request, school_id, academic_year_id):
         .values("id", "school_id", "academic_year_id", "household_id", "status")
     )
     selection_rows = list(
-        AidApplicationStudent.objects.for_school(school.pk)
+        AidApplicationStudent.objects.for_school(school.pk).active()
         .filter(application__academic_year_id=year.pk)
         .values(
             "application_id", "application__school_id",

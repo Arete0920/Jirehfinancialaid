@@ -3,11 +3,12 @@
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.http import Http404
+from django.utils import timezone
 
 from jireh.schools.access import require_household_access
-from jireh.schools.models import AcademicYear, HouseholdStudent
+from jireh.schools.models import AcademicYear, HouseholdAccess, HouseholdStudent, School
 
-from .models import AidApplication, AidApplicationStudent, AidAuditEvent, SyntheticAidSubmission
+from .models import AidApplication, AidApplicationStudent, AidAuditEvent, SyntheticAidSubmission, SyntheticPendingPayment
 
 
 @transaction.atomic
@@ -78,7 +79,7 @@ def selected_student_ids_for_draft(
         academic_year_id=academic_year_id,
     )
     student_ids = (
-        AidApplicationStudent.objects.for_school(draft.school_id)
+        AidApplicationStudent.objects.for_school(draft.school_id).active()
         .filter(
             application_id=draft.pk,
             household_student__household_id=draft.household_id,
@@ -89,38 +90,102 @@ def selected_student_ids_for_draft(
     return draft, list(student_ids)
 
 
-@transaction.atomic
-def select_student_for_draft(
-    *, user, school_id, household_id, academic_year_id, student_id
-):
-    """Idempotently include a child already linked to the exact household.
-
-    Creating a selection cannot create a draft or a student-household link.
-    No financial assessment, submission, fee or grant of access occurs.
-    """
-    draft = _require_existing_draft(
-        user=user, school_id=school_id, household_id=household_id,
-        academic_year_id=academic_year_id, lock=True,
-    )
+def _locked_selection_draft(*, user, school_id, household_id, academic_year_id):
+    # Serialize against grant revocation and other saved-evidence mutations.
+    scope = dict(user=user, school_id=school_id, household_id=household_id,
+                 academic_year_id=academic_year_id)
+    draft = _require_existing_draft(**scope)
+    if not School.objects.select_for_update().filter(pk=draft.school_id, is_active=True).exists():
+        raise Http404("Draft not found.")
+    if not HouseholdAccess.objects.select_for_update().filter(
+        household_id=draft.household_id, household__is_active=True,
+        user_id=user.pk, user__is_active=True, is_active=True,
+    ).exists():
+        raise Http404("Draft not found.")
+    draft = _require_existing_draft(**scope, lock=True)
     if SyntheticAidSubmission.objects.filter(application_id=draft.pk).exists():
         raise ValidationError("Synthetic presentation receipt freezes child selection.")
-    link = (
-        HouseholdStudent.objects.for_school(draft.school_id)
-        .filter(household_id=draft.household_id, student_id=student_id)
-        .first()
+    return draft
+
+
+def _invalidate_selection_payment(draft):
+    when = timezone.now()
+    SyntheticPendingPayment.objects.filter(application=draft, invalidated_at__isnull=True).update(
+        invalidated_at=when, updated_at=when,
     )
+
+
+@transaction.atomic
+def select_student_for_draft(
+    *, user, school_id, household_id, academic_year_id, student_id, after_selection_id=None,
+):
+    """Include a linked child, or reselect against the exact removed generation.
+
+    A stale first inclusion or stale re-selection cannot undo a later removal.
+    Each successful new inclusion has its own immutable historical identity.
+    """
+    draft = _locked_selection_draft(user=user, school_id=school_id, household_id=household_id,
+                                    academic_year_id=academic_year_id)
+    link = HouseholdStudent.objects.for_school(draft.school_id).filter(
+        household_id=draft.household_id, student_id=student_id,
+    ).first()
     if link is None:
         raise Http404("Student not linked to this household.")
-
-    selection, _created = AidApplicationStudent.objects.get_or_create(
-        application=draft, household_student=link
+    history = AidApplicationStudent.objects.filter(application=draft, household_student=link)
+    latest = history.order_by("-generation").first()
+    if latest is None:
+        if after_selection_id is not None:
+            raise ValidationError("Child selection changed.")
+        generation = 1
+    elif latest.removed_at is None:
+        if after_selection_id is not None and not history.filter(
+            pk=after_selection_id, generation=latest.generation - 1, removed_at__isnull=False,
+        ).exists():
+            raise ValidationError("Child selection changed.")
+        return latest
+    else:
+        if latest.pk != after_selection_id:
+            raise ValidationError("Child selection changed.")
+        generation = latest.generation + 1
+    selection = AidApplicationStudent.objects.create(
+        application=draft, household_student=link, generation=generation,
     )
-    if _created:
-        AidAuditEvent.objects.create(
-            school=draft.school,
-            application=draft,
-            student_selection=selection,
-            actor_user=user,
-            action=AidAuditEvent.ACTION_STUDENT_SELECTED,
-        )
+    AidAuditEvent.objects.create(school=draft.school, application=draft, student_selection=selection,
+                                 actor_user=user, action=AidAuditEvent.ACTION_STUDENT_SELECTED)
+    _invalidate_selection_payment(draft)
     return selection
+
+
+@transaction.atomic
+def remove_student_from_draft(*, user, school_id, household_id, academic_year_id, selection_id):
+    """Remove exactly one inclusion episode; retries never remove a later one."""
+    draft = _locked_selection_draft(user=user, school_id=school_id, household_id=household_id,
+                                    academic_year_id=academic_year_id)
+    selection = AidApplicationStudent.objects.for_school(draft.school_id).filter(
+        application=draft, pk=selection_id, household_student__household_id=draft.household_id,
+    ).first()
+    if selection is None:
+        raise Http404("Student selection not found.")
+    if selection.removed_at is None:
+        selection.removed_at = timezone.now()
+        selection.removed_by = user
+        selection.save(update_fields=["removed_at", "removed_by", "updated_at"])
+        _invalidate_selection_payment(draft)
+    return selection
+
+
+def child_selection_commands(*, user, school_id, household_id, academic_year_id):
+    """Authorized readback of current action identifiers; never financial answers."""
+    draft = _require_existing_draft(user=user, school_id=school_id, household_id=household_id,
+                                    academic_year_id=academic_year_id)
+    frozen = SyntheticAidSubmission.objects.filter(application_id=draft.pk).exists()
+    rows = AidApplicationStudent.objects.for_school(draft.school_id).filter(
+        application=draft, household_student__household_id=draft.household_id,
+    ).order_by("generation").values_list("household_student__student_id", "pk", "removed_at")
+    commands = {}
+    for student_id, selection_id, removed_at in rows:
+        entry = {"selected": removed_at is None}
+        if not frozen:
+            entry["selection_id" if removed_at is None else "removed_selection_id"] = selection_id
+        commands[str(student_id)] = entry
+    return draft, commands, frozen

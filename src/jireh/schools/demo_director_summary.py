@@ -88,7 +88,7 @@ def _summary(school, year):
         .values("id", "school_id", "academic_year_id", "household_id", "status")
     )
     selections = list(
-        AidApplicationStudent.objects.for_school(school.pk)
+        AidApplicationStudent.objects.for_school(school.pk).active()
         .filter(application__academic_year_id=year.pk)
         .values(
             "id", "application_id", "application__school_id",

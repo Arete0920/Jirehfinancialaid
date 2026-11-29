@@ -2,7 +2,7 @@
 from django.urls import path
 
 from jireh.financial_aid.family_views import family_annual_draft
-from jireh.financial_aid.student_views import select_student
+from jireh.financial_aid.student_views import remove_student, select_student
 from .customer_workspace import (
     acceptance_only, workspace_case, workspace_case_offer, workspace_case_projection, workspace_income_evidence,
     workspace_director, workspace_family, workspace_home, workspace_need_decision,
@@ -27,6 +27,10 @@ urlpatterns = [
     path(FAMILY + "draft/", acceptance_only(family_annual_draft), name="jireh_workspace_draft"),
     path(FAMILY + "students/<uuid:student_id>/", acceptance_only(select_student),
          name="jireh_workspace_select"),
+    path(FAMILY + "students/<uuid:student_id>/reselect/<uuid:after_selection_id>/",
+         acceptance_only(select_student), name="jireh_workspace_reselect"),
+    path(FAMILY + "selections/<uuid:selection_id>/remove/", acceptance_only(remove_student),
+         name="jireh_workspace_remove"),
     path(FAMILY + "questionnaire/", acceptance_only(workspace_questionnaire),
          name="jireh_workspace_questionnaire"),
     path(FAMILY + "documents/", acceptance_only(workspace_documents), name="jireh_workspace_documents"),

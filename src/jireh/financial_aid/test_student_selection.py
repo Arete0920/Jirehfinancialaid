@@ -4,9 +4,10 @@ from datetime import date
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models.deletion import ProtectedError
 from django.http import Http404
+from django.utils import timezone
 from django.test import Client, TestCase
 from django.urls import reverse
 
@@ -15,9 +16,10 @@ from jireh.schools.models import (
 )
 from jireh.schools.services import link_student_to_household
 
-from .models import AidApplicationStudent
+from .models import AidApplicationStudent, AidAuditEvent, SyntheticAidSubmission
 from .services import (
     get_or_create_annual_draft,
+    remove_student_from_draft,
     select_student_for_draft,
     selected_student_ids_for_draft,
 )
@@ -381,6 +383,72 @@ class AnnualDraftStudentSelectionTests(TestCase):
                 household_id=self.household.pk,
                 academic_year_id=self.year.pk,
             )
+
+    def test_removed_child_history_and_reselection_are_exact_and_idempotent(self):
+        first = select_student_for_draft(**self._args())
+        other = select_student_for_draft(**self._args(user=self.separate_parent, household=self.separate_household))
+        scope = self._args()
+        scope.pop("student_id")
+        removed = remove_student_from_draft(**scope, selection_id=first.pk)
+        self.assertEqual(removed.removed_by_id, self.parent.pk)
+        self.assertIsNotNone(removed.removed_at)
+        self.assertEqual(remove_student_from_draft(**scope, selection_id=first.pk).removed_at, removed.removed_at)
+        self.assertEqual(selected_student_ids_for_draft(**scope)[1], [])
+        with self.assertRaises(ValidationError):
+            select_student_for_draft(**self._args())
+        second = select_student_for_draft(**self._args(), after_selection_id=first.pk)
+        self.assertNotEqual(second.pk, first.pk)
+        self.assertEqual(second.generation, 2)
+        self.assertEqual(select_student_for_draft(**self._args(), after_selection_id=first.pk).pk, second.pk)
+        self.assertEqual(remove_student_from_draft(**scope, selection_id=first.pk).removed_at, removed.removed_at)
+        self.assertEqual(selected_student_ids_for_draft(**scope)[1], [self.child.pk])
+        self.assertEqual(AidAuditEvent.objects.filter(student_selection_id__in=(first.pk, second.pk)).count(), 2)
+        self.assertTrue(AidApplicationStudent.objects.active().filter(pk=other.pk).exists())
+        remove_student_from_draft(**scope, selection_id=second.pk)
+        with self.assertRaises(ValidationError):
+            select_student_for_draft(**self._args(), after_selection_id=first.pk)
+        self.assertEqual(AidApplicationStudent.objects.filter(application=self.primary_draft).count(), 2)
+        self.assertEqual(selected_student_ids_for_draft(**scope)[1], [])
+
+    def test_child_removal_denies_wrong_scope_and_frozen_receipts(self):
+        from .synthetic_submission import record_synthetic_demo_submission
+
+        first = select_student_for_draft(**self._args())
+        scope = self._args()
+        scope.pop("student_id")
+        for invalid in ({"user": self.separate_parent}, {"school_id": self.other_school.pk},
+                        {"household_id": self.separate_household.pk}, {"academic_year_id": self.next_year.pk}):
+            with self.subTest(invalid=invalid), self.assertRaises(Http404):
+                remove_student_from_draft(**(scope | invalid), selection_id=first.pk)
+        receipt = record_synthetic_demo_submission(**scope, accuracy_attested=True)
+        with self.assertRaises(ValidationError):
+            remove_student_from_draft(**scope, selection_id=first.pk)
+        self.assertTrue(AidApplicationStudent.objects.active().filter(pk=first.pk).exists())
+        self.assertTrue(SyntheticAidSubmission.objects.filter(pk=receipt.pk).exists())
+
+    def test_postgres_child_history_direct_write_guards(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("PostgreSQL selection history triggers required.")
+        first = select_student_for_draft(**self._args())
+        scope = self._args()
+        scope.pop("student_id")
+        for changes in ({"generation": 2}, {"removed_at": timezone.now(), "removed_by_id": self.separate_parent.pk}):
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                AidApplicationStudent.objects.filter(pk=first.pk).update(**changes)
+        remove_student_from_draft(**scope, selection_id=first.pk)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            AidApplicationStudent.objects.filter(pk=first.pk).update(removed_at=None, removed_by_id=None)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            AidApplicationStudent.objects.bulk_create([AidApplicationStudent(
+                application=self.primary_draft, household_student=first.household_student, generation=3,
+            )])
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            SyntheticAidSubmission.objects.bulk_create([SyntheticAidSubmission(
+                application=self.primary_draft, actor_user=self.parent,
+                consent_version="synthetic-demo-v1", accuracy_attested=True,
+            )])
+        with self.assertRaises(IntegrityError), transaction.atomic(), connection.cursor() as cursor:
+            cursor.execute("DELETE FROM financial_aid_aidapplicationstudent WHERE id=%s", [first.pk])
 
     def test_response_has_identifiers_not_financial_data(self):
         client, token = self._csrf_client()

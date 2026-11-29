@@ -142,6 +142,52 @@ class CustomerFinancialPortalTests(TransactionTestCase):
         self.assertEqual(SyntheticConsentReceipt.objects.filter(application=self.draft).count(), 1)
         self.assertContains(self.get(self.client, self.family()), "Fictional collection consent recorded")
 
+    def test_roster_correction_invalidates_confirmed_review_and_unpaid_attempt(self):
+        from .models import AidApplicationStudent, SyntheticConsentReceipt
+        from .submission_contract import ACCURACY_VERSION, USE_CONSENT_VERSION
+
+        child = Student.objects.create(school=self.school, first_name="Fictional", last_name="Child")
+        link_student_to_household(school_id=self.school.pk, household_id=self.household.pk, student_id=child.pk)
+        included = self.post(self.client, self.url("select", child.pk), {}, self.csrf())
+        self.assertEqual(included.status_code, 200)
+        first = included.json()["selection_id"]
+        self.collect_consent()
+        self.assertEqual(self.form("questionnaire", self.rows()).status_code, 302)
+        self.assertEqual(self.upload(_ALLOWED_FIXTURES[0]).status_code, 200)
+        digest = self.get(self.client, self.url("review")).context["review"]["digest"]
+        self.assertEqual(self.form("review", {"state_digest": digest, "reviewed": "yes"}).status_code, 302)
+        collection = SyntheticConsentReceipt.objects.get(review__isnull=True)
+        affirm = {"action": "review", "action_id": str(uuid4()), "collection_id": str(collection.pk),
+                  "state_digest": digest, "use_version": USE_CONSENT_VERSION, "use_affirmed": "yes",
+                  "accuracy_version": ACCURACY_VERSION, "accuracy_affirmed": "yes"}
+        self.assertEqual(self.form("consent", affirm).status_code, 302)
+        handoff = {"state_digest": digest, "handed_off": "yes", "notice_version": "fictional-handoff-v1"}
+        self.assertEqual(self.form("prepayment_handoff", handoff).status_code, 302)
+        attempt = {"action": "prepare", "handoff_id": str(SyntheticPrepaymentHandoff.objects.get().pk),
+                   "confirmed": "yes"}
+        self.assertEqual(self.form("consent", attempt).status_code, 302)
+        remove_url = self.url("remove", first)
+        self.assertEqual(self.post(self.client, remove_url, {}, self.csrf()).status_code, 200)
+        self.assertContains(self.get(self.client, self.family()), "0 selected")
+        self.assertIsNotNone(SyntheticPendingPayment.objects.get().invalidated_at)
+        self.assertEqual(self.post(self.client, self.url("select", child.pk), {}, self.csrf()).status_code, 409)
+        restored = self.post(self.client, self.url("reselect", child.pk, first), {}, self.csrf())
+        self.assertEqual(restored.status_code, 200)
+        self.assertNotEqual(restored.json()["selection_id"], first)
+        self.assertEqual(self.post(self.client, remove_url, {}, self.csrf()).status_code, 200)
+        self.assertContains(self.get(self.client, self.family()), "1 selected")
+        review = self.get(self.client, self.url("review"))
+        self.assertNotEqual(review.context["review"]["digest"], digest)
+        self.assertIsNone(review.context["review"]["confirmation"])
+        self.assertEqual(self.form("prepayment_handoff", handoff).status_code, 409)
+        self.assertEqual(self.form("consent", attempt).status_code, 409)
+        self.assertEqual(AidApplicationStudent.objects.filter(application=self.draft).count(), 2)
+        self.assertEqual(AidApplicationStudent.objects.active().filter(application=self.draft).count(), 1)
+        self.assertEqual(SyntheticApplicationReview.objects.count(), 1)
+        self.assertEqual(SyntheticPendingPayment.objects.count(), 1)
+        self.assertEqual(SyntheticConsentReceipt.objects.count(), 2)
+        self.assertFalse(SyntheticAidSubmission.objects.exists())
+
     def test_authenticated_encrypted_financial_journey_stays_draft(self):
         page = self.get(self.client, self.family())
         self.assertContains(page, "Open financial questionnaire")

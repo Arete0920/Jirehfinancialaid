@@ -60,9 +60,10 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
     answers = _decrypt(snapshot, draft, key) if snapshot else {}
     sections = _financial_sections(answers)
     school_questions = school_questions_for_draft(draft, answers.get("school_questions", []))
-    selections = list(AidApplicationStudent.objects.for_school(draft.school_id).filter(
+    history = list(AidApplicationStudent.objects.for_school(draft.school_id).filter(
         application=draft, household_student__household_id=draft.household_id,
     ).select_related("household_student__student").order_by("pk"))
+    selections = [row for row in history if row.removed_at is None]
     children = [selection.household_student.student for selection in selections]
     docs = list(FinancialDocument.objects.for_school(draft.school_id).filter(
         application=draft, household_id=draft.household_id,
@@ -93,6 +94,10 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         [str(row.pk) for row in selections],
         [[str(row.pk), row.version, row.state] for row in docs],
     ]
+    # A return to an earlier roster must not resurrect a confirmed review.
+    removals = [[str(row.pk), row.removed_at.isoformat()] for row in history if row.removed_at is not None]
+    if removals:
+        identity.append(removals)
     digest = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode("utf-8")).hexdigest()
     confirmation = None
     if snapshot and not reasons:
