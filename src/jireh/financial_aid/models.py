@@ -1095,11 +1095,11 @@ class _SyntheticAmendmentRecord(UUIDStampedModel):
 class SyntheticAmendmentReceipt(_SyntheticAmendmentRecord):
     """Affirmative collection evidence or a version-bound family request."""
 
-    COLLECTION = "COLLECTION"
+    PURPOSE_COLLECTION = "COLLECTION"
     CORRECTION_REQUEST = "CORRECTION_REQUEST"
     WITHDRAWAL_REQUEST = "WITHDRAWAL_REQUEST"
     purpose = models.CharField(max_length=24, choices=[
-        (COLLECTION, "Collection consent"), (CORRECTION_REQUEST, "Correction request"),
+        (PURPOSE_COLLECTION, "Collection consent"), (CORRECTION_REQUEST, "Correction request"),
         (WITHDRAWAL_REQUEST, "Withdrawal request"),
     ])
     actor_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
@@ -1145,10 +1145,10 @@ class SyntheticAmendmentReceipt(_SyntheticAmendmentRecord):
                 or not grant.is_active or not grant.user.is_active or self.grant_epoch != grant.updated_at
                 or self.withdrawn_at is not None):
             raise ValidationError("Amendment requester scope mismatch.")
-        if self.purpose in (self.COLLECTION, self.CORRECTION_REQUEST) and (
+        if self.purpose in (self.PURPOSE_COLLECTION, self.CORRECTION_REQUEST) and (
                 self.use_version != USE_CONSENT_VERSION or self.use_digest != USE_CONSENT_SHA256):
             raise ValidationError("Amendment use consent required.")
-        if self.purpose == self.COLLECTION:
+        if self.purpose == self.PURPOSE_COLLECTION:
             if self.reason_ciphertext:
                 raise ValidationError("Collection receipt cannot contain a request reason.")
             return
@@ -1163,7 +1163,7 @@ class SyntheticAmendmentReceipt(_SyntheticAmendmentRecord):
                     or self.proposal.review_digest != self.review_digest
                     or self.collection.actor_user_id != self.actor_user_id
                     or self.collection.grant_epoch != self.grant_epoch
-                    or self.collection.purpose != self.COLLECTION or self.collection.withdrawn_at is not None):
+                    or self.collection.purpose != self.PURPOSE_COLLECTION or self.collection.withdrawn_at is not None):
                 raise ValidationError("Amendment review and consent binding mismatch.")
 
 
@@ -1193,7 +1193,7 @@ class SyntheticAmendmentProposal(_SyntheticAmendmentRecord):
             return
         collection = self.collection
         if (collection.submission_id != self.submission_id
-                or collection.purpose != SyntheticAmendmentReceipt.COLLECTION
+                or collection.purpose != SyntheticAmendmentReceipt.PURPOSE_COLLECTION
                 or collection.withdrawn_at is not None
                 or not fullmatch(r"[0-9a-f]{64}", self.review_digest or "")
                 or not 28 < len(self.answers_ciphertext) <= 32796
@@ -1241,7 +1241,7 @@ class SyntheticAmendmentDecision(_SyntheticAmendmentRecord):
             user_id=self.reviewer_user_id, is_active=True, role="AID_DIRECTOR",
         ).first()
         if (request.submission_id != self.submission_id
-                or request.purpose == SyntheticAmendmentReceipt.COLLECTION
+                or request.purpose == SyntheticAmendmentReceipt.PURPOSE_COLLECTION
                 or request.actor_user_id == self.reviewer_user_id
                 or grant is None or grant.school_id != self.submission.application.school_id
                 or grant.user_id != self.reviewer_user_id or not grant.is_active

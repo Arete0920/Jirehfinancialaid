@@ -393,7 +393,7 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
         page.get_by_role("link", name="Review submitted application requests").click()
         page.get_by_role("link", name="Correction request for version 1", exact=True).click()
         expect(page.get_by_role("heading", name="Review correction request", exact=True)).to_be_visible()
-        page.get_by_label("Outcome", exact=True).select_option("APPROVED")
+        page.get_by_label("Outcome:", exact=True).select_option("APPROVED")
         page.get_by_label("Reason for this review decision (fictional only)").fill(
             "Approved the exact fictional correction and retained its original evidence.")
         page.get_by_role("checkbox", name="I reviewed the exact request and confirm this decision.").check()

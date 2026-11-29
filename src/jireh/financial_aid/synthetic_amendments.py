@@ -156,7 +156,7 @@ def _receipt_current(receipt, grant):
 
 def _collection(original, grant, collection_id=None):
     rows = SyntheticAmendmentReceipt.objects.select_related("grant__user").filter(
-        submission=original, grant=grant, purpose=SyntheticAmendmentReceipt.COLLECTION,
+        submission=original, grant=grant, purpose=SyntheticAmendmentReceipt.PURPOSE_COLLECTION,
         grant_epoch=grant.updated_at, withdrawn_at__isnull=True,
         use_version=USE_CONSENT_VERSION, use_digest=USE_CONSENT_SHA256,
     )
@@ -349,7 +349,7 @@ def record_amendment_collection_consent(*, action_id, use_affirmed, use_version,
         _error("collection_required")
     prior = SyntheticAmendmentReceipt.objects.filter(action_id=action_id).first()
     if prior is not None:
-        if (prior.submission_id != original.pk or prior.purpose != SyntheticAmendmentReceipt.COLLECTION
+        if (prior.submission_id != original.pk or prior.purpose != SyntheticAmendmentReceipt.PURPOSE_COLLECTION
                 or not _receipt_current(prior, grant)):
             _error("action_conflict")
         return prior
@@ -358,7 +358,7 @@ def record_amendment_collection_consent(*, action_id, use_affirmed, use_version,
     if _collection(original, grant) is not None:
         _error("action_conflict")
     return _save(SyntheticAmendmentReceipt(submission=original, action_id=action_id,
-        purpose=SyntheticAmendmentReceipt.COLLECTION, actor_user_id=grant.user_id, grant=grant,
+        purpose=SyntheticAmendmentReceipt.PURPOSE_COLLECTION, actor_user_id=grant.user_id, grant=grant,
         grant_epoch=grant.updated_at, use_version=USE_CONSENT_VERSION, use_digest=USE_CONSENT_SHA256))
 
 
