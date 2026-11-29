@@ -64,6 +64,19 @@ def current_review_receipt(draft, review):
     ).first()
 
 
+def require_collection_for_intake(draft, user):
+    """Require current affirmative evidence under the caller's existing lock.
+
+    Other disposable profiles retain their independently tested contracts.
+    No production financial-intake profile is authorized by this check.
+    """
+    if not financial_scope_allowed(draft.school_id, draft.household_id, draft.academic_year_id):
+        return
+    grant = HouseholdAccess.objects.filter(household_id=draft.household_id, user=user, is_active=True).first()
+    if grant is None or not nonprivileged_family_account(user) or _current_collection(draft, grant) is None:
+        raise SubmissionContractError("consent_collection_required")
+
+
 def _prior(draft, grant, action_id):
     return SyntheticConsentReceipt.objects.filter(application=draft, grant=grant, action_id=action_id).first()
 

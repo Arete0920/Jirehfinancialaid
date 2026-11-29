@@ -146,6 +146,13 @@ def create_synthetic_document(
     application = _authorized_draft(
         user, school_id, household_id, academic_year_id, lock=True,
     )
+    from .submission_contract import SubmissionContractError
+    from .synthetic_consent import require_collection_for_intake
+
+    try:
+        require_collection_for_intake(application, user)
+    except SubmissionContractError as exc:
+        raise DocumentLifecycleError(str(exc)) from None
     sha = hashlib.sha256(data).hexdigest()
     existing = FinancialDocument.objects.for_school(application.school_id).filter(
         application=application, request_key=requested,

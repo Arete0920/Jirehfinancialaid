@@ -20,6 +20,7 @@ label{display:block;font-weight:650;margin-top:12px}input,select{font:inherit;bo
 .row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #e1e8e2}.row:last-child{border-bottom:0}
 .row form{margin:0}#message:empty{display:none}#message{border:1px solid #d9b56d;color:#6d461b;background:#fff8e9;padding:12px;border-radius:8px}
 table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:left;padding:10px;border-bottom:1px solid #dce7df;overflow-wrap:anywhere}th{font-size:14px}td{font-size:14px}.table-wrap{overflow:auto}
+.application-records th:not(:first-child),.application-records td:not(:first-child){white-space:nowrap;overflow-wrap:normal;width:1%}
 @media(max-width:600px){main{padding:18px 12px}.panel{padding:16px}.row{align-items:flex-start;flex-wrap:wrap}header{padding:14px 16px}}
 </style>
 </head>
@@ -85,6 +86,25 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </div>
 {% empty %}<p>No children are linked to this household.</p>{% endfor %}
 </section>
+{% if consent %}
+<section class="panel" aria-labelledby="collection-consent-heading">
+<h2 id="collection-consent-heading">Fictional collection consent</h2>
+<p class="muted">Draft disclosure wording for rehearsal only. This is not legal consent or an approved privacy notice. Do not enter actual financial information.</p>
+{% if consent.collection %}
+<p id="collection-consent-status" class="tag">Fictional collection consent recorded</p>
+<form method="post" action="{% url 'jireh_workspace_consent' household.school_id household.pk year.pk %}">{% csrf_token %}
+<input type="hidden" name="action" value="withdraw_collection"><input type="hidden" name="receipt_id" value="{{ consent.collection.pk }}">
+<label><input type="checkbox" name="confirmed" value="yes" required> Withdraw collection consent and stop new financial entry.</label>
+<button class="secondary" type="submit">Withdraw fictional collection consent</button></form>
+{% else %}
+<p id="collection-consent-status">Collection consent required before saving fictional answers or documents.</p>
+<p>{{ consent.use_clause }}</p>
+<form method="post" action="{% url 'jireh_workspace_consent' household.school_id household.pk year.pk %}">{% csrf_token %}
+<input type="hidden" name="action" value="collection"><input type="hidden" name="action_id" value="{{ consent.action_id }}"><input type="hidden" name="use_version" value="{{ consent.use_version }}">
+<label><input type="checkbox" name="use_affirmed" value="yes" required> Affirm this collection clause for the fictional rehearsal.</label>
+<button type="submit">Record fictional collection consent</button></form>
+{% endif %}</section>
+{% endif %}
 <section class="panel"><h2>Financial information and submission</h2>
 {% if draft and questionnaire_enabled %}
 <p>Save, resume and correct four sections of fictional financial information. School-specific questions appear when configured.</p>
@@ -136,6 +156,26 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <form method="post" action="{% url 'jireh_workspace_contributor_exception' household.school_id household.pk year.pk %}">
 {% csrf_token %}<button type="submit">Request private contributor review</button></form>
 {% else %}<p>Return to this page for your private review update.</p>{% endif %}</section>
+{% if consent %}
+<section class="panel" aria-labelledby="review-consent-heading">
+<h2 id="review-consent-heading">Consent and accuracy attestation</h2>
+<p class="muted">Fictional rehearsal of the proposed disclosure. No legal consent, approved privacy notice, or real financial submission.</p>
+{% if not consent.collection %}<p><a href="{% url 'jireh_workspace_family' household.school_id household.pk year.pk %}#collection-consent-heading">Record fictional collection consent first.</a></p>
+{% elif not review.confirmation or submission_preflight.contributor_review_status == "pending" %}<p>Confirm the current saved review and resolve any contributor review first.</p>
+{% elif consent.review_receipt %}
+<p id="review-consent-status" class="tag">Current fictional consent and accuracy recorded</p>
+<form method="post" action="{% url 'jireh_workspace_consent' household.school_id household.pk year.pk %}">{% csrf_token %}
+<input type="hidden" name="action" value="withdraw_review"><input type="hidden" name="receipt_id" value="{{ consent.review_receipt.pk }}">
+<label><input type="checkbox" name="confirmed" value="yes" required> Withdraw the current review consent and accuracy evidence.</label>
+<button class="secondary" type="submit">Withdraw fictional review consent</button></form>
+{% else %}
+<form method="post" action="{% url 'jireh_workspace_consent' household.school_id household.pk year.pk %}">{% csrf_token %}
+<input type="hidden" name="action" value="review"><input type="hidden" name="action_id" value="{{ consent.action_id }}"><input type="hidden" name="collection_id" value="{{ consent.collection.pk }}"><input type="hidden" name="state_digest" value="{{ review.digest }}"><input type="hidden" name="use_version" value="{{ consent.use_version }}"><input type="hidden" name="accuracy_version" value="{{ consent.accuracy_version }}">
+<p>{{ consent.use_clause }}</p><label><input type="checkbox" name="use_affirmed" value="yes" required> Reaffirm the use clause for this fictional review.</label>
+<p>{{ consent.accuracy_clause }}</p><label><input type="checkbox" name="accuracy_affirmed" value="yes" required> Attest to the accuracy of this fictional review.</label>
+<button type="submit">Record fictional review consent</button></form>
+{% endif %}</section>
+{% endif %}
 <section class="panel" aria-labelledby="submission-readiness-heading">
 <h2 id="submission-readiness-heading">Submission readiness</h2>
 <p id="submission-state">Application state: {{ submission_preflight.application_state }}</p>
@@ -155,7 +195,16 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </li>
 {% endfor %}
 </ul>
-<p>No payment is collected or simulated here. Final paid submission is disabled; confirmation is not consent or a completed application.</p>
+{% if consent and handoff.current and consent.review_receipt %}
+{% if consent.pending_current %}<p id="pending-payment-status" class="tag">Fictional payment readiness recorded — unpaid</p>
+{% elif consent.pending_unavailable %}<p id="pending-payment-status">Previous attempt is no longer current. It is retained in history and cannot be reopened.</p>
+{% elif consent.handoff_id %}
+<form method="post" action="{% url 'jireh_workspace_consent' household.school_id household.pk year.pk %}">{% csrf_token %}
+<input type="hidden" name="action" value="prepare"><input type="hidden" name="handoff_id" value="{{ consent.handoff_id }}">
+<label><input type="checkbox" name="confirmed" value="yes" required> Prepare this fictional $55 fee obligation without collecting payment.</label>
+<button type="submit">Prepare fictional payment readiness</button></form>
+{% endif %}{% endif %}
+<p>No payment is collected or simulated here. Final paid submission is disabled; review confirmation alone is not consent or a completed application.</p>
 </section>
 {% if handoff %}
 <section class="panel"><h2>Fictional director handoff</h2>
@@ -260,7 +309,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% endif %}
 <section class="panel"><h2>Application records</h2>
 {% if inventory.applications %}
-<div class="table-wrap"><table aria-label="Saved application records"><thead><tr><th>Application reference</th><th>Status</th><th>Review</th></tr></thead><tbody>
+<div class="table-wrap"><table class="application-records" aria-label="Saved application records"><thead><tr><th>Application reference</th><th>Status</th><th>Review</th></tr></thead><tbody>
 {% for case in inventory.applications %}
 <tr><td>{{ case.id }}</td><td>{{ case.status }}</td><td><a href="{% url 'jireh_workspace_case' school.pk year.pk case.id %}">Open case</a></td></tr>
 {% endfor %}

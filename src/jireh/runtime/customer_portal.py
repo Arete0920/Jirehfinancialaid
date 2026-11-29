@@ -184,9 +184,19 @@ def portal_family(request, school_id, household_id, academic_year_id):
     ) if financial and draft is not None else None
     if family_decision is not None:
         family_decision["dollars"] = f'{Decimal(family_decision["amount_cents"]) / 100:,.2f}'
-    return _page(request, "family", household=household, year=year, draft=draft, family_decision=family_decision,
-                 children=children, selected_count=len(ids), questionnaire_enabled=financial,
-                 documents_enabled=financial, review_enabled=financial)
+    consent = None
+    if financial and draft is not None:
+        from jireh.schools.workspace_consent import consent_context
+
+        consent = consent_context(user=request.user, **scope)
+    response = _page(request, "family", household=household, year=year, draft=draft, family_decision=family_decision,
+                     children=children, selected_count=len(ids), questionnaire_enabled=financial,
+                     documents_enabled=financial, review_enabled=financial, consent=consent)
+    if consent is not None:
+        # Native HTTPS consent forms need a same-origin Origin or Referer for CSRF.
+        # Never send the household URL as a referrer to another origin.
+        response["Referrer-Policy"] = "same-origin"
+    return response
 
 
 @ensure_csrf_cookie

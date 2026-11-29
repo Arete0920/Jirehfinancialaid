@@ -127,6 +127,8 @@ def workspace_document_upload(request, school_id, household_id, academic_year_id
         )
     except (PermissionDenied, Http404, ValidationError, IntegrityError, DocumentLifecycleError,
             PrivateDocumentStorageError, OSError) as exc:
+        if isinstance(exc, DocumentLifecycleError) and str(exc) == "consent_collection_required":
+            return JsonResponse({"detail": "Record fictional collection consent on the annual application before saving documents."}, status=409)
         return _error(exc)
     return JsonResponse({"document_id": str(row.pk), "version": row.version, "demo_only": True})
 
