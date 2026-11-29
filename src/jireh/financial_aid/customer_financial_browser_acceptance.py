@@ -124,6 +124,16 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
 
     def _save_answers(self, page, expect):
         expect(page.locator("#questionnaire-revision")).to_have_text("Saved revision: 0")
+        viewport = page.viewport_size
+        self.assertIsNotNone(viewport)
+        try:
+            page.set_viewport_size({"width": 320, "height": 900})
+            expect(page.locator("#id_household-0-role")).to_be_visible()
+            expect(page.locator("#id_household-1-role")).to_be_visible()
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
+                            "Household declaration form overflow at 320px")
+        finally:
+            page.set_viewport_size(viewport)
         for section, category in (("income", "EMPLOYMENT"), ("assets", "CASH"),
                                   ("liabilities", "MORTGAGE"), ("expenses", "HOUSING")):
             page.locator(f"#id_{section}-0-category").select_option(category)

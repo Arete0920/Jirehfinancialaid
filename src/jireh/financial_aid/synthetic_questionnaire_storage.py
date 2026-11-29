@@ -1,7 +1,7 @@
 """Disposable encrypted questionnaire persistence; no runtime route."""
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from hmac import compare_digest
 from uuid import UUID
@@ -13,8 +13,9 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.http import Http404
 
-from jireh.schools.models import HouseholdAccess, School
+from jireh.schools.models import HouseholdAccess, HouseholdStudent, School
 from .fictional_school_questions import school_questions_for_draft
+from .household_declarations import validate_household_declaration_shape, validate_household_declarations
 from .models import AidApplication, SyntheticQuestionnaireDraft, SyntheticQuestionnaireEvent
 from .questionnaire_candidate import (
     V1_ENUM_CHOICES, validate_v1_field_catalog, validate_v1_financial_candidate,
@@ -44,9 +45,10 @@ class FictionalQuestionnairePolicy:
 
 @dataclass(frozen=True, repr=False)
 class _PolicyBinding:
-    fingerprint: str
+    fingerprint: str | None
     revision_id: str | None = None
     revision_sha256: str | None = None
+    member_ids: tuple | None = None
 
 
 def _guard(key):
@@ -104,7 +106,7 @@ def _locked_draft(user, school_id, household_id, academic_year_id):
 def _encode(answers, catalog, policy, *, draft, previous):
     if type(policy) is not FictionalQuestionnairePolicy:
         raise QuestionnaireValidationError("questionnaire_policy_invalid")
-    if type(answers) is not dict or set(answers) - {*_SECTIONS, "school_questions"}:
+    if type(answers) is not dict or set(answers) - {*_SECTIONS, "school_questions", "household"}:
         raise QuestionnaireValidationError("questionnaire_sections_invalid")
     if type(policy.categories) is not tuple or len(policy.categories) != 4:
         raise QuestionnaireValidationError("questionnaire_policy_invalid")
@@ -112,7 +114,7 @@ def _encode(answers, catalog, policy, *, draft, previous):
     # Empty snapshots also require the frozen development catalog.
     validate_v1_field_catalog(catalog)
     for section, rows in answers.items():
-        if section == "school_questions":
+        if section in ("school_questions", "household"):
             continue
         if type(rows) is not list or len(rows) > 32:
             raise QuestionnaireValidationError("questionnaire_rows_invalid")
@@ -127,6 +129,17 @@ def _encode(answers, catalog, policy, *, draft, previous):
             if (policy.balance_date is not None and section in ("assets", "liabilities")
                     and row["as_of_date"] != policy.balance_date):
                 raise QuestionnaireValidationError("questionnaire_balance_date_mismatch")
+    if "household" in answers or "household" in previous:
+        household = answers.get("household", previous.get("household"))
+        if type(household) is not dict or set(household) != {"members"}:
+            raise QuestionnaireValidationError("household_declarations_invalid")
+        links = HouseholdStudent.objects.for_school(draft.school_id).filter(household_id=draft.household_id)
+        members = validate_household_declarations(
+            household["members"], authorized_member_ids=policy.member_ids,
+            authorized_student_link_ids=tuple(str(value) for value in links.values_list("pk", flat=True)),
+            previous_rows=previous.get("household", {}).get("members", ()),
+        )
+        answers = {**answers, "household": {"members": members}}
     if "school_questions" in answers or "school_questions" in previous:
         saved_questions = previous.get("school_questions", [])
         question_rows = answers.get("school_questions", saved_questions)
@@ -215,19 +228,35 @@ def _decode_snapshot(row, draft, key):
             raise QuestionnaireValidationError("questionnaire_integrity_failed")
         return decoded, None
     schema = decoded["schema"]
+    declared = schema == "fictional-questionnaire-policy-v3"
     fields = {"schema", "answers", "policy_sha256"}
-    if schema == "fictional-questionnaire-policy-v2":
+    if declared:
+        fields.add("member_ids")
+    if schema == "fictional-questionnaire-policy-v2" or (declared and "policy_revision" in decoded):
         fields.add("policy_revision")
-    if (schema not in ("fictional-questionnaire-policy-v1", "fictional-questionnaire-policy-v2")
+    fingerprint = decoded.get("policy_sha256")
+    unbound = declared and fingerprint is None and "policy_revision" not in decoded
+    if (schema not in ("fictional-questionnaire-policy-v1", "fictional-questionnaire-policy-v2",
+                       "fictional-questionnaire-policy-v3")
             or set(decoded) != fields
             or type(decoded["answers"]) is not dict
-            or set(decoded["answers"]) - {*_SECTIONS, "school_questions"}
-            or type(decoded["policy_sha256"]) is not str
-            or len(decoded["policy_sha256"]) != 64
-            or any(c not in "0123456789abcdef" for c in decoded["policy_sha256"])):
+            or set(decoded["answers"]) - {*_SECTIONS, "school_questions", *({"household"} if declared else set())}
+            or (not unbound and (type(fingerprint) is not str or len(fingerprint) != 64
+                                 or any(c not in "0123456789abcdef" for c in fingerprint)))):
         raise QuestionnaireValidationError("questionnaire_integrity_failed")
-    binding = _PolicyBinding(decoded["policy_sha256"])
-    if schema == "fictional-questionnaire-policy-v2":
+    binding = _PolicyBinding(fingerprint)
+    if declared:
+        household = decoded["answers"].get("household")
+        if (type(decoded["member_ids"]) is not list or type(household) is not dict
+                or set(household) != {"members"}):
+            raise QuestionnaireValidationError("questionnaire_integrity_failed")
+        try:
+            validate_household_declaration_shape(household["members"],
+                                                authorized_member_ids=tuple(decoded["member_ids"]))
+        except QuestionnaireValidationError:
+            raise QuestionnaireValidationError("questionnaire_integrity_failed") from None
+        binding = replace(binding, member_ids=tuple(decoded["member_ids"]))
+    if "policy_revision" in fields:
         reference = decoded["policy_revision"]
         if (type(reference) is not dict or set(reference) != {"id", "sha256"}
                 or type(reference["id"]) is not str or type(reference["sha256"]) is not str
@@ -240,7 +269,7 @@ def _decode_snapshot(row, draft, key):
                 raise ValueError()
         except ValueError:
             raise QuestionnaireValidationError("questionnaire_integrity_failed") from None
-        binding = _PolicyBinding(binding.fingerprint, reference["id"], reference["sha256"])
+        binding = replace(binding, revision_id=reference["id"], revision_sha256=reference["sha256"])
     return decoded["answers"], binding
 
 
@@ -249,8 +278,11 @@ def _decrypt(row, draft, key):
 
 
 def _require_bound_policy(binding, policy):
+    if type(policy) is not FictionalQuestionnairePolicy:
+        raise QuestionnaireValidationError("questionnaire_policy_invalid")
     if binding is not None and (
-        not compare_digest(binding.fingerprint, _policy_fingerprint(policy))
+        (binding.fingerprint is not None and not compare_digest(binding.fingerprint, _policy_fingerprint(policy)))
+        or (binding.member_ids is not None and binding.member_ids != policy.member_ids)
         or (binding.revision_id is not None
             and (binding.revision_id, binding.revision_sha256) != (policy.revision_id, policy.revision_sha256))
     ):
@@ -261,9 +293,11 @@ def _policy_for_snapshot(row, draft, key, fixture_policy):
     """Recover exact provenance; the caller must authorize scope and members."""
     _, binding = _decode_snapshot(row, draft, key)
     policy = fixture_policy
+    if binding is not None and binding.member_ids is not None:
+        policy = replace(policy, member_ids=binding.member_ids)
     if binding is not None and binding.revision_id is not None:
         policy = _resolve_policy_reference(
-            binding.revision_id, binding.revision_sha256, draft, fixture_policy.member_ids)
+            binding.revision_id, binding.revision_sha256, draft, policy.member_ids)
     _require_bound_policy(binding, policy)
     return policy
 
@@ -308,13 +342,17 @@ def save_fictional_questionnaire(
     payload = _encode(answers, catalog, policy, draft=draft, previous=previous)
     # Never retroactively assign a policy to legacy answers. New snapshots
     # authenticate their exact validation rules inside the existing AEAD scope.
-    if row is None or binding is not None:
-        envelope = {"schema": "fictional-questionnaire-policy-v1", "answers": json.loads(payload),
-                    "policy_sha256": _policy_fingerprint(policy)}
+    normalized = json.loads(payload)
+    if row is None or binding is not None or "household" in normalized:
+        bound = row is None or (binding is not None and binding.fingerprint is not None)
+        envelope = {"schema": "fictional-questionnaire-policy-v1", "answers": normalized,
+                    "policy_sha256": _policy_fingerprint(policy) if bound else None}
         if ((row is None and policy.revision_id is not None)
                 or (binding is not None and binding.revision_id is not None)):
             envelope.update(schema="fictional-questionnaire-policy-v2", policy_revision={
                 "id": policy.revision_id, "sha256": policy.revision_sha256})
+        if "household" in normalized:
+            envelope.update(schema="fictional-questionnaire-policy-v3", member_ids=list(policy.member_ids))
         payload = json.dumps(
             envelope,
             sort_keys=True, separators=(",", ":"), allow_nan=False,
