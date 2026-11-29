@@ -3,6 +3,7 @@ from contextlib import ExitStack
 from copy import deepcopy
 from inspect import signature
 import secrets
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import urlencode
 from uuid import uuid4
@@ -10,7 +11,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.contrib.auth.models import Permission
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import connection
+from django.db import IntegrityError, connection
 from django.test import RequestFactory, TestCase, override_settings
 from django.utils import timezone
 
@@ -189,6 +190,8 @@ class RestrictedServiceAdapterTests(SubmittedAidFixtureMixin, TestCase):
         with patch("jireh.runtime.restricted_admission.restricted_profile_requested", return_value=True), \
                 patch("jireh.runtime.restricted_admission.restricted_profile_configured", return_value=True), \
                 patch.object(transitions, "restricted_profile_configured", return_value=True), \
+                patch.object(transitions, "connection", SimpleNamespace(
+                    vendor="unsupported", alias="default", in_atomic_block=True)), \
                 patch.object(SyntheticSubmittedAssessment, "save", side_effect=AssertionError("ORM fallback")):
             with self.assertRaises(RestrictedTransitionUnavailable):
                 self.assess()
@@ -226,8 +229,12 @@ class RestrictedServiceAdapterTests(SubmittedAidFixtureMixin, TestCase):
         for options in ({"wrong_id": True}, {"tamper": lambda row:
                 SyntheticSubmittedAssessment.objects.filter(pk=row.pk).update(result_payload={})}):
             with self.subTest(options=tuple(options)), RestrictedGateway(self, **options):
-                with self.assertRaises(RestrictedTransitionUnavailable):
+                database_guard = connection.vendor == "postgresql" and "tamper" in options
+                with self.assertRaises(IntegrityError if database_guard else RestrictedTransitionUnavailable) as raised:
                     self.assess()
+                if database_guard:
+                    self.assertEqual(raised.exception.__cause__.sqlstate, "23514")
+                    self.assertIn("Submitted assessment evidence is immutable", str(raised.exception))
             self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
 
     def test_missing_or_changed_audit_rolls_back_student_decision(self):
@@ -235,8 +242,12 @@ class RestrictedServiceAdapterTests(SubmittedAidFixtureMixin, TestCase):
         for options in ({"omit_audit": True}, {"tamper": lambda row:
                 SyntheticStudentAidDecisionAudit.objects.filter(decision=row).update(metadata={})}):
             with self.subTest(options=tuple(options)), RestrictedGateway(self, **options):
-                with self.assertRaises(RestrictedTransitionUnavailable):
+                database_guard = connection.vendor == "postgresql" and "tamper" in options
+                with self.assertRaises(IntegrityError if database_guard else RestrictedTransitionUnavailable) as raised:
                     self.decide_aid(assessment)
+                if database_guard:
+                    self.assertEqual(raised.exception.__cause__.sqlstate, "23514")
+                    self.assertIn("Student aid decision audit is immutable", str(raised.exception))
             self.assertFalse(SyntheticStudentAidDecision.objects.exists())
             self.assertFalse(SyntheticStudentAidDecisionAudit.objects.exists())
 
@@ -257,8 +268,12 @@ class RestrictedFinalAdapterTests(FinalSubmissionFixture, TestCase):
     def test_missing_snapshot_audit_rolls_back_snapshot_and_application_state(self):
         self.event()
         with RestrictedGateway(self, omit_audit=True):
-            with self.assertRaises(RestrictedTransitionUnavailable):
+            database_guard = connection.vendor == "postgresql"
+            with self.assertRaises(IntegrityError if database_guard else RestrictedTransitionUnavailable) as raised:
                 self.submit()
+            if database_guard:
+                self.assertEqual(raised.exception.__cause__.sqlstate, "23514")
+                self.assertIn("Submitted state requires snapshot and audit", str(raised.exception))
         self.draft.refresh_from_db()
         self.assertEqual(self.draft.status, AidApplication.STATUS_DRAFT)
         self.assertFalse(SyntheticFinalSubmission.objects.exists())
