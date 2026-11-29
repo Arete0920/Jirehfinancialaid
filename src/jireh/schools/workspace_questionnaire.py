@@ -266,21 +266,21 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
     if draft.status == AidApplication.STATUS_SUBMITTED:
         if request.method == "POST":
             return HttpResponse("Submitted applications are read-only.", status=409)
-        from jireh.financial_aid.synthetic_application_review import _financial_sections
-        from jireh.financial_aid.synthetic_final_submission import (
-            read_fictional_final_submission, receipt_metadata, snapshot_evidence,
-        )
+        from jireh.financial_aid.synthetic_amendments import read_effective_family_submission
+        from jireh.financial_aid.synthetic_final_submission import receipt_metadata
+        from .workspace_amendments import _proposal_sections
 
         try:
-            snapshot = read_fictional_final_submission(**scope)
-            evidence = snapshot_evidence(snapshot, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+            evidence = read_effective_family_submission(**scope)
+            snapshot = evidence["original_submission"]
         except (SubmissionContractError, QuestionnaireValidationError):
             return _unavailable()
         return _page(
             request, "questionnaire", household=draft.household, year=draft.academic_year,
             submitted=True, submission_receipt=receipt_metadata(snapshot),
+            effective_version=evidence["version"], submission_withdrawn=evidence["withdrawn"],
             saved_revision=snapshot.questionnaire_revision,
-            submitted_sections=_financial_sections(evidence["answers"]),
+            submitted_sections=_proposal_sections(evidence["answers"], draft),
             submitted_school_questions=evidence["school_questions"],
         )
     draft, _ = selected_student_ids_for_draft(**scope)

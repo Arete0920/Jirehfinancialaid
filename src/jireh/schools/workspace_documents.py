@@ -96,6 +96,8 @@ def workspace_documents(request, school_id, household_id, academic_year_id):
         request, "documents", household=draft.household, year=draft.academic_year,
         documents=rows[:50], documents_truncated=len(rows) > 50,
         submitted=evidence is not None,
+        effective_version=evidence["version"] if evidence is not None else None,
+        submission_withdrawn=evidence["withdrawn"] if evidence is not None else False,
         document_request_key=str(uuid4()), document_max_bytes=_POLICY.maximum_bytes,
     )
 

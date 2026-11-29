@@ -51,21 +51,22 @@ def workspace_review(request, school_id, household_id, academic_year_id):
     if application.status == AidApplication.STATUS_SUBMITTED:
         if request.method == "POST":
             return HttpResponse("Submitted applications are read-only.", status=409)
-        from jireh.financial_aid.synthetic_application_review import _financial_sections, _money
-        from jireh.financial_aid.synthetic_final_submission import (
-            read_fictional_final_submission, receipt_metadata, snapshot_evidence,
-        )
+        from jireh.financial_aid.synthetic_application_review import _money
+        from jireh.financial_aid.synthetic_amendments import read_effective_family_submission
+        from jireh.financial_aid.synthetic_final_submission import receipt_metadata
+        from .workspace_amendments import _proposal_sections
 
         try:
-            snapshot = read_fictional_final_submission(**family_scope)
-            evidence = snapshot_evidence(snapshot, scope["key"])
+            evidence = read_effective_family_submission(**family_scope, key=scope["key"])
+            snapshot = evidence["original_submission"]
         except (SubmissionContractError, QuestionnaireValidationError):
             return HttpResponse("Submitted record unavailable.", status=503)
         return _page(
             request, "review", household=application.household, year=application.academic_year,
             submitted=True, submission_receipt=receipt_metadata(snapshot),
+            effective_version=evidence["version"], submission_withdrawn=evidence["withdrawn"],
             review={"revision": snapshot.questionnaire_revision, "children": evidence["children"],
-                    "sections": _financial_sections(evidence["answers"]), "documents": evidence["documents"],
+                    "sections": _proposal_sections(evidence["answers"], application), "documents": evidence["documents"],
                     "school_questions": evidence["school_questions"], "fee": _money(snapshot.settlement.amount_cents)},
         )
     try:

@@ -134,10 +134,10 @@ def _authorized_document_read(*, user, school_id, household_id, academic_year_id
     application = _require_existing_application(**scope)
     if application.status == AidApplication.STATUS_DRAFT:
         return _authorized_draft(**scope, lock=True), None
-    from .synthetic_final_submission import read_fictional_final_submission, snapshot_evidence
+    from .synthetic_amendments import read_effective_family_submission
 
-    snapshot = read_fictional_final_submission(**scope)
-    return snapshot.application, snapshot_evidence(snapshot, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+    effective = read_effective_family_submission(**scope)
+    return effective["original_submission"].application, effective
 
 
 @transaction.atomic

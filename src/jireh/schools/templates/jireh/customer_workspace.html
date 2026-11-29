@@ -13,7 +13,7 @@ p{margin:0 0 14px}a{color:#145d43}a:focus-visible,button:focus-visible,input:foc
 .panel{background:white;border:1px solid #dce7df;border-radius:12px;padding:22px;margin:16px 0}.notice{background:#fff8e9;color:#624c27;border:1px solid #e8d9b4;padding:13px 16px;border-radius:10px;margin-bottom:24px}
 button,.button{background:#176747;color:white;border:0;border-radius:7px;padding:10px 16px;font:inherit;font-weight:650;cursor:pointer;text-decoration:none;display:inline-block}
 button.secondary{background:#edf3ee;color:#225540}button:disabled{opacity:.6;cursor:not-allowed}header button{background:transparent;color:white;border:1px solid #90b9a7}
-label{display:block;font-weight:650;margin-top:12px}input,select{font:inherit;border:1px solid #a6b9ad;border-radius:6px;padding:10px;width:100%;margin:5px 0 14px}input[type=checkbox]{width:auto;margin:0 8px}.financial-row{padding:12px 0;border-bottom:1px solid #dce7df}.errorlist{color:#8b241b}
+label{display:block;font-weight:650;margin-top:12px}input,select,textarea{font:inherit;border:1px solid #a6b9ad;border-radius:6px;padding:10px;width:100%;margin:5px 0 14px}input[type=checkbox]{width:auto;margin:0 8px}.financial-row{padding:12px 0;border-bottom:1px solid #dce7df}.errorlist{color:#8b241b}
 .login{max-width:440px;margin:24px auto}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
 .metric{min-width:0;overflow-wrap:anywhere;background:#edf4ef;padding:15px;border-radius:8px}.metric strong{display:block;font-size:24px;font-variant-numeric:tabular-nums}.muted{color:#52665d;font-size:14px}.tag{display:inline-block;border-radius:6px;background:#e9f1e9;padding:4px 8px;font-size:13px;font-weight:650}
 .scope{display:block;padding:12px;border-bottom:1px solid #e1e8e2;text-decoration:none}.scope:hover{background:#f1f7f2}
@@ -40,9 +40,16 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <h2 id="submitted-receipt-heading">Fictional submission receipt</h2>
 <p id="submitted-receipt-id">Receipt: {{ submission_receipt.receipt_id }}</p>
 <p>Submitted: {{ submission_receipt.submitted_at }} · Financial revision {{ submission_receipt.questionnaire_revision }}</p>
-<p>Read-only submitted record: {{ submission_receipt.child_count }} children and {{ submission_receipt.document_count }} documents.</p>
+<p>Original submitted record: {{ submission_receipt.child_count }} children and {{ submission_receipt.document_count }} documents.</p>
 {% if submission_receipt.settlement_reversed %}<p id="submission-settlement-reversed" class="notice">The fictional settlement was reversed. The original submitted record is preserved; contact your school about the next step.</p>{% endif %}
 <p class="muted">This fictional receipt records the saved application. It does not approve aid or establish a live payment.</p>
+</section>
+{% endif %}
+{% if effective_version %}
+<section class="panel" aria-labelledby="effective-version-heading">
+<h2 id="effective-version-heading">{% if original_version %}Original submitted version 1{% elif historical_version %}Historical submitted version {{ effective_version }}{% else %}Effective submitted version {{ effective_version }}{% endif %}</h2>
+{% if submission_withdrawn %}<p id="submission-withdrawn" class="tag">Withdrawal approved — historical evidence retained</p><p>This application is withdrawn. New correction and withdrawal requests are unavailable.</p>{% endif %}
+{% if household %}<p><a href="{% url 'jireh_workspace_review' household.school_id household.pk year.pk %}">Read current effective version</a> · <a href="{% url 'jireh_workspace_original_submission' household.school_id household.pk year.pk %}">Read original version 1</a> · <a href="{% url 'jireh_workspace_amendments' household.school_id household.pk year.pk %}">Correction and withdrawal history</a></p>{% endif %}
 </section>
 {% endif %}
 {% if mode == "login" %}
@@ -78,8 +85,8 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <h1>Annual financial aid application</h1><p>{{ household.school.name }} · {{ year.name }} · {{ household.name }}</p>
 <section class="panel"><h2>Application status</h2>
 {% if draft %}
-{% if submitted %}<p class="tag" id="draft-state">SUBMITTED — read-only</p><p class="muted">Reference: {{ draft.id }}</p>
-<p>Your fictional application was submitted. The information shown is the original submitted record.</p>
+{% if submitted %}<p class="tag" id="draft-state">{% if submission_withdrawn %}WITHDRAWN — history retained{% else %}SUBMITTED — read-only{% endif %}</p><p class="muted">Reference: {{ draft.id }}</p>
+<p>Your fictional application was submitted. The information shown reflects effective version {{ effective_version }}; the original receipt remains available.</p>
 {% else %}
 <p class="tag" id="draft-state">DRAFT — saved</p><p class="muted">Reference: {{ draft.id }}</p>
 <p>This is a saved household draft, not a submitted application.</p>
@@ -140,7 +147,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% endif %}
 {% if family_decision %}
 <section class="panel"><h2>Fictional director decision</h2>
-<p id="family-decision-amount">${{ family_decision.dollars }}</p><p>Last recorded decision revision {{ family_decision.revision }}. Later changes to household information do not automatically revise this historical decision. Rehearsal only, not a binding award, tuition credit, or payment.</p></section>
+<p id="family-decision-amount">${{ family_decision.dollars }}</p><p>Last recorded decision revision {{ family_decision.revision }}.{% if family_decision.source_version %} Recorded against original submitted version {{ family_decision.source_version }}.{% endif %} Later changes to household information do not automatically revise this historical decision. Rehearsal only, not a binding award, tuition credit, or payment.</p></section>
 {% endif %}
 {% if draft and review_enabled %}
 <section class="panel"><h2>Application review</h2><a href="{% url 'jireh_workspace_review' household.school_id household.pk year.pk %}">Review fictional application</a></section>
@@ -150,7 +157,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <h1>Review fictional application</h1><p>{{ household.school.name }} · {{ household.name }} · {{ year.name }}</p>
 <section class="panel"><h2>{% if submitted %}Submitted information{% else %}Saved information{% endif %}</h2><p>Financial revision: {{ review.revision }}</p>
 <h3>Children included</h3>{% for child in review.children %}<p>{{ child.first_name }} {{ child.last_name }}</p>{% empty %}<p>None selected.</p>{% endfor %}
-{% for section in review.sections %}<h3>{{ section.name }}</h3>{% for row in section.rows %}<p>{{ row.category }} · ${{ row.amount }} · {{ row.period }}</p>{% empty %}<p>No saved rows.</p>{% endfor %}{% endfor %}
+{% for section in review.sections %}<h3>{{ section.name }}</h3>{% for row in section.rows %}<p>{{ row.category }} · ${{ row.amount }} · {{ row.period }}{% if row.member %} · {{ row.member }}{% endif %}</p>{% empty %}<p>No saved rows.</p>{% endfor %}{% endfor %}
 {% if review.school_questions %}
 <h3>Fictional school questions</h3>
 {% for question in review.school_questions %}<p>{{ question.label }} · {{ question.value }} · {{ question.version }}</p>{% endfor %}
@@ -299,16 +306,17 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </section>
 {% elif mode == "questionnaire" %}
 <p><a href="{% url 'jireh_workspace_family' household.school_id household.pk year.pk %}">Return to annual application</a></p>
-<h1>Financial questionnaire</h1><p>{{ household.school.name }} · {{ household.name }} · {{ year.name }}</p>
-{% if submitted %}
+<h1>{% if amendment_editor %}Propose corrected financial answers{% else %}Financial questionnaire{% endif %}</h1><p>{{ household.school.name }} · {{ household.name }} · {{ year.name }}</p>
+{% if submitted and not amendment_editor %}
 <p id="questionnaire-revision" class="tag">Submitted revision: {{ saved_revision }} — read-only</p>
-{% for section in submitted_sections %}<section class="panel"><h2>{{ section.name }}</h2>{% for row in section.rows %}<p>{{ row.category }} · ${{ row.amount }} · {{ row.period }}</p>{% endfor %}</section>{% endfor %}
+{% for section in submitted_sections %}<section class="panel"><h2>{{ section.name }}</h2>{% for row in section.rows %}<p>{{ row.category }} · ${{ row.amount }} · {{ row.period }}{% if row.member %} · {{ row.member }}{% endif %}</p>{% endfor %}</section>{% endfor %}
 {% if submitted_school_questions %}<section class="panel"><h2>Fictional school questions</h2>{% for question in submitted_school_questions %}<p>{{ question.label }} · {{ question.value }} · {{ question.version }}</p>{% endfor %}</section>{% endif %}
 {% else %}
+{% if amendment_editor %}<p>Save a separate correction proposal based on effective version {{ effective_version }}. It changes no submitted information until your school approves a later request. Children and supporting document versions stay fixed.</p>{% endif %}
 <p class="muted">Fictional reporting year {{ reporting_year }}. This is a partial rehearsal, not approved financial policy or verified financial information.</p>
-<p id="questionnaire-revision" class="tag">Saved revision: {{ saved_revision }}</p>
+{% if not amendment_editor %}<p id="questionnaire-revision" class="tag">Saved revision: {{ saved_revision }}</p>{% endif %}
 {% if questionnaire_error %}<p class="notice" role="alert">{{ questionnaire_error }}</p>{% endif %}
-<form method="post" id="questionnaire-form">{% csrf_token %}{{ revision_form.revision }}
+<form method="post" id="questionnaire-form">{% csrf_token %}{% if amendment_editor %}{{ correction_form.as_p }}{% else %}{{ revision_form.revision }}{% endif %}
 {% for group in questionnaire_groups %}
 <section class="panel" data-financial-section="{{ group.section }}">
 <h2>{{ group.title }}</h2><p class="muted">Saved rows: {{ group.count }}</p>
@@ -328,10 +336,63 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {{ school_question_form.as_p }}
 </section>
 {% endif %}
-<button type="submit">Save fictional answers</button>
+<button type="submit">{% if amendment_editor %}Save correction proposal{% else %}Save fictional answers{% endif %}</button>
 </form>
-<p class="muted">Saved answers are not a completed application, legal attestation or payment. Select Delete on a row and save to remove it.</p>
+{% if amendment_editor %}<p class="muted">The saved proposal is immutable. Review its exact contents and provide fresh affirmations before sending a correction request.</p>{% else %}<p class="muted">Saved answers are not a completed application, legal attestation or payment. Select Delete on a row and save to remove it.</p>{% endif %}
 {% endif %}
+{% elif mode == "amendments" %}
+<p><a href="{% url 'jireh_workspace_family' household.school_id household.pk year.pk %}">Return to annual application</a></p>
+<h1>Submitted corrections and withdrawal</h1><p>{{ household.school.name }} · {{ year.name }}</p>
+<section class="panel"><h2>Request history</h2>
+<p>A request does not change the effective application. Approval creates a new version; rejection preserves the current version.</p>
+<div class="table-wrap"><table><thead><tr><th>Request</th><th>Outcome</th><th>Effective version</th><th>Recorded</th></tr></thead><tbody>
+{% for entry in amendment_history %}<tr><td>{% if entry.purpose == "ORIGINAL" %}Original submission{% elif entry.purpose == "CORRECTION_REQUEST" %}Correction request{% else %}Withdrawal request{% endif %}</td><td>{{ entry.outcome }}</td><td>{% if entry.version %}<a href="{% url 'jireh_workspace_submission_version' household.school_id household.pk year.pk entry.version %}">Version {{ entry.version }}</a>{% else %}No version applied{% endif %}</td><td>{{ entry.created_at|date:"Y-m-d H:i" }}</td></tr>{% endfor %}
+</tbody></table></div></section>
+<section class="panel"><h2>Saved correction proposals</h2>
+{% for entry in correction_proposals %}<p><a href="{% url 'jireh_workspace_amendment_proposal' household.school_id household.pk year.pk entry.proposal.pk %}">Review proposal saved {{ entry.proposal.created_at|date:"Y-m-d H:i" }}</a> · Based on version {{ entry.proposal.base_version }} · {% if entry.decision %}{{ entry.decision.outcome }}{% elif entry.request.withdrawn_at %}Request withdrawn{% elif entry.proposal.collection.withdrawn_at %}Collection consent withdrawn{% elif entry.request %}Awaiting school review{% else %}Not requested{% endif %}</p>{% empty %}<p>No correction proposals saved.</p>{% endfor %}
+</section>
+{% if amendment_collection %}<section class="panel"><h2>Correction collection consent</h2><p class="tag">Collection affirmation for new correction answers recorded</p>
+{% if amendment_collection_withdrawal_available %}<p>Withdrawing this consent stops future corrections under it. Pending correction requests using it can no longer be approved. Earlier approved versions remain available.</p><form method="post" action="{% url 'jireh_workspace_amendment_collection_withdrawal' household.school_id household.pk year.pk %}">{% csrf_token %}{{ collection_withdrawal_form.as_p }}<button class="secondary" type="submit">Withdraw correction collection consent</button></form>{% endif %}</section>{% endif %}
+{% if amendment_actions_available %}
+<section class="panel"><h2>New financial correction</h2><p>Only the financial answers can be proposed for correction here. Submitted children and documents stay fixed.</p>
+{% if amendment_collection %}<a class="button" href="{% url 'jireh_workspace_amendment_editor' household.school_id household.pk year.pk %}">Prepare correction proposal</a>
+{% else %}<p>{{ use_clause }}</p><form method="post" action="{% url 'jireh_workspace_amendment_collection' household.school_id household.pk year.pk %}">{% csrf_token %}{{ collection_form.as_p }}<button type="submit">Affirm collection for corrections</button></form>{% endif %}
+</section>
+<section class="panel"><h2>Request withdrawal of version {{ effective_version }}</h2><p>Withdrawal takes effect only if your school approves this exact request. The original receipt and all evidence remain available.</p>
+<form method="post" action="{% url 'jireh_workspace_amendment_withdrawal' household.school_id household.pk year.pk %}">{% csrf_token %}{{ withdrawal_form.as_p }}<button class="secondary" type="submit">Request withdrawal</button></form></section>
+{% else %}<p>New requests are unavailable. Existing submitted history remains available.</p>{% endif %}
+{% elif mode == "amendment_proposal" %}
+<p><a href="{% url 'jireh_workspace_amendments' household.school_id household.pk year.pk %}">Return to correction and withdrawal history</a></p>
+<h1>Review saved correction proposal</h1><p>Based on submitted version {{ proposal_base_version }} · Saved {{ proposal.created_at|date:"Y-m-d H:i" }}</p>
+<section class="panel"><h2>Exact proposed financial answers</h2>{% for section in proposal_sections %}<h3>{{ section.name }}</h3>{% for row in section.rows %}<p>{{ row.category }} · ${{ row.amount }} · {{ row.period }}{% if row.member %} · {{ row.member }}{% endif %}</p>{% empty %}<p>No rows.</p>{% endfor %}{% endfor %}
+{% if proposal_school_questions %}<h3>School questions</h3>{% for question in proposal_school_questions %}<p>{{ question.label }} · {{ question.value }} · {{ question.version }}</p>{% endfor %}{% endif %}
+<h3>Children retained</h3>{% for child in proposal_children %}<p>{{ child.first_name }} {{ child.last_name }}</p>{% endfor %}
+<h3>Documents retained</h3>{% for document in proposal_documents %}<p>Submitted fictional PDF version {{ document.version }}</p>{% endfor %}
+</section>
+{% if proposal_sent %}<p id="amendment-request-status" class="tag">{{ proposal_sent.outcome }}</p>{% endif %}
+{% if amendment_actions_available %}<section class="panel"><h2>Send this correction request</h2><p>{{ use_clause }}</p><p>{{ accuracy_clause }}</p>
+<form method="post">{% csrf_token %}{{ request_form.as_p }}<button type="submit">Send correction request</button></form></section>
+{% else %}<p>This proposal is read-only. It may already be requested, belong to another household member, or be based on an earlier effective version.</p>{% endif %}
+{% elif mode == "amendment_requests" %}
+<p><a href="{% url 'jireh_workspace_case' school.pk year.pk application_id %}">Return to application case</a></p>
+<h1>Submitted application requests</h1><p>{{ school.name }} · {{ year.name }}</p>
+<section class="panel"><h2>Requests requiring separate review authority</h2>
+{% for entry in amendment_requests %}<p><a href="{% url 'jireh_workspace_amendment_request' school.pk year.pk application_id entry.request.pk %}">{% if entry.request.purpose == "CORRECTION_REQUEST" %}Correction{% else %}Withdrawal{% endif %} request for version {{ entry.request.base_version }}</a> · {% if entry.decision %}{{ entry.decision.outcome }}{% elif entry.request.withdrawn_at %}Request withdrawn{% elif entry.request.collection.withdrawn_at %}Collection consent withdrawn{% else %}Awaiting review{% endif %}</p>{% empty %}<p>No amendment requests.</p>{% endfor %}
+</section>
+{% elif mode == "amendment_request" %}
+<p><a href="{% url 'jireh_workspace_amendment_requests' school.pk year.pk application_id %}">Return to submitted application requests</a></p>
+<h1>{% if amendment_detail.request.purpose == "CORRECTION_REQUEST" %}Review correction request{% else %}Review withdrawal request{% endif %}</h1><p>Request basis: version {{ amendment_detail.base_version }} · Current effective version {{ amendment_detail.current_version }}</p>
+{% if not amendment_detail.decision %}{% if amendment_detail.request.withdrawn_at %}<p class="tag">Request withdrawn — approval unavailable</p>{% elif amendment_consent_withdrawn %}<p class="tag">Collection consent withdrawn — approval unavailable</p>{% endif %}{% endif %}
+<section class="panel"><h2>Family request reason</h2><p id="amendment-request-reason">{{ amendment_detail.reason|linebreaksbr }}</p></section>
+<section class="panel"><h2>{% if amendment_detail.proposal %}Exact proposed financial answers{% else %}Financial answers in the requested version{% endif %}</h2>
+{% for section in request_sections %}<h3>{{ section.name }}</h3>{% for row in section.rows %}<p>{{ row.category }} · ${{ row.amount }} · {{ row.period }}{% if row.member %} · {{ row.member }}{% endif %}</p>{% empty %}<p>No rows.</p>{% endfor %}{% endfor %}
+{% if request_school_questions %}<h3>School questions</h3>{% for question in request_school_questions %}<p>{{ question.label }} · {{ question.value }} · {{ question.version }}</p>{% endfor %}{% endif %}
+<h3>Children retained</h3>{% for child in amendment_detail.evidence.children %}<p>{{ child.first_name }} {{ child.last_name }}</p>{% endfor %}
+<h3>Documents retained</h3>{% for document in amendment_detail.evidence.documents %}<p>Submitted fictional PDF version {{ document.version }}</p>{% endfor %}
+</section>
+{% if amendment_detail.decision %}<section class="panel"><h2>Recorded review decision</h2><p class="tag">{{ amendment_detail.decision.outcome }}</p><p>{{ amendment_detail.decision_reason|linebreaksbr }}</p>{% if amendment_detail.decision.applied_version %}<p>Applied version {{ amendment_detail.decision.applied_version }}</p>{% endif %}</section>{% endif %}
+{% if amendment_actions_available %}<section class="panel"><h2>Record review decision</h2><p>Approval changes the effective version only when the request still matches it. A stale pending request can be rejected. No fee or aid decision is changed here.</p><form method="post">{% csrf_token %}{{ decision_form.as_p }}<button type="submit">Record amendment review</button></form></section>
+{% elif not amendment_detail.decision %}<p>Review action unavailable. A requester cannot review their own request.</p>{% endif %}
 {% elif mode == "director" %}
 <p><a href="{% url 'jireh_workspace' %}">Your workspace</a></p>
 <h1>Director workload</h1><p>{{ school.name }} · {{ year.name }}</p>
@@ -388,6 +449,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <section class="panel"><h2>Saved case</h2><p class="tag">{{ case.status }}</p><p class="muted">Reference: {{ case.application_id }}</p>
 <div class="metric"><strong id="case-child-count">{{ case.selected_student_count }}</strong>Selected children</div>
 <p>Private financial answers are not displayed in the director workspace.</p></section>
+{% if amendment_review_allowed %}<section class="panel"><h2>Submitted corrections and withdrawal</h2><a href="{% url 'jireh_workspace_amendment_requests' school.pk year.pk case.application_id %}">Review submitted application requests</a><p class="muted">Pending answers and reasons require separate amendment review authority.</p></section>{% endif %}
 {% with evidence=case.financial_evidence %}
 {% if evidence %}
 <section class="panel" aria-labelledby="authenticated-assessment-heading">
@@ -397,6 +459,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% else %}<p id="director-prepayment-handoff">No current fictional handoff</p>{% endif %}
 {% if evidence.need.status == "available" %}
 <p>Questionnaire revision {{ evidence.need.questionnaire_revision }} · School plan revision {{ evidence.need.plan_revision }}</p>
+{% if evidence.need.effective_version %}<p>Calculated from effective submitted version {{ evidence.need.effective_version }}.</p>{% endif %}
 <div class="grid">
 {% for label, amount in need_amounts.items %}
 <div class="metric"><strong>{{ amount }}</strong>{{ label }}</div>
@@ -405,6 +468,8 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p class="muted">Fictional estimate. Financial evidence is unverified and a decision requires school authorization.</p>
 {% elif evidence.need.status == "held" %}
 <p>Need estimate held pending contributor review.</p>
+{% elif evidence.need.status == "withdrawn" %}
+<p>Current need assessment unavailable because withdrawal was approved. Submitted history is retained.</p>
 {% else %}
 <p>Saved evidence is insufficient for a need estimate.</p>
 {% endif %}
@@ -417,6 +482,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p>Latest decision: <strong id="signed-director-decision-amount">{{ signed_decision.dollars }}</strong> · Revision {{ signed_decision.revision }}</p>
 {% endif %}
 <p>This is a nonbinding fictional decision.</p>
+{% if signed_decision.source_version %}<p>Historical decision against original submitted version {{ signed_decision.source_version }}. It is not a decision against later approved corrections.</p>{% endif %}
 {% if signed_decision.budget %}
 <h3>Fictional school-year aid budget</h3>
 <dl>

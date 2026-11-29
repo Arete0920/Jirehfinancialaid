@@ -184,10 +184,10 @@ def read_fictional_questionnaire(
     scope = dict(user=user, school_id=school_id, household_id=household_id, academic_year_id=academic_year_id)
     application = _require_existing_application(**scope)
     if application.status == AidApplication.STATUS_SUBMITTED:
-        from .synthetic_final_submission import read_fictional_final_submission, snapshot_evidence
+        from .synthetic_amendments import read_effective_family_submission
 
-        snapshot = read_fictional_final_submission(**scope)
-        return snapshot.questionnaire_revision, snapshot_evidence(snapshot, key)["answers"]
+        effective = read_effective_family_submission(**scope, key=key)
+        return effective["original_submission"].questionnaire_revision, effective["answers"]
     draft = _locked_draft(user, school_id, household_id, academic_year_id)
     row = SyntheticQuestionnaireDraft.objects.filter(application=draft).first()
     if row is None:

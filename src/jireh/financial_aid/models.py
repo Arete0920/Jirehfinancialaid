@@ -1059,3 +1059,223 @@ class SyntheticFinalSubmissionAudit(UUIDStampedModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Submission audit is immutable.")
+
+
+class _SyntheticAmendmentRecord(UUIDStampedModel):
+    submission = models.ForeignKey(SyntheticFinalSubmission, on_delete=models.PROTECT,
+                                   related_name="%(class)s_records")
+    action_id = models.UUIDField(unique=True)
+
+    class Meta:
+        abstract = True
+
+    def clean(self):
+        super().clean()
+        from jireh.runtime.customer_financial_policy import financial_scope_allowed
+
+        if not self.submission_id:
+            return
+        app = self.submission.application
+        if (getattr(settings, "JIREH_SYNTHETIC_AMENDMENT_ACCEPTANCE", False) is not True
+                or not financial_scope_allowed(app.school_id, app.household_id, app.academic_year_id)
+                or app.status != AidApplication.STATUS_SUBMITTED
+                or not app.school.is_active or not app.household.is_active
+                or self.action_id is None or self.action_id.int == 0):
+            raise ValidationError("Fictional amendment scope unavailable.")
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Amendment evidence is immutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Amendment evidence is immutable.")
+
+
+class SyntheticAmendmentReceipt(_SyntheticAmendmentRecord):
+    """Affirmative collection evidence or a version-bound family request."""
+
+    COLLECTION = "COLLECTION"
+    CORRECTION_REQUEST = "CORRECTION_REQUEST"
+    WITHDRAWAL_REQUEST = "WITHDRAWAL_REQUEST"
+    purpose = models.CharField(max_length=24, choices=[
+        (COLLECTION, "Collection consent"), (CORRECTION_REQUEST, "Correction request"),
+        (WITHDRAWAL_REQUEST, "Withdrawal request"),
+    ])
+    actor_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    grant = models.ForeignKey("schools.HouseholdAccess", on_delete=models.PROTECT)
+    grant_epoch = models.DateTimeField()
+    base_version = models.PositiveIntegerField(null=True, blank=True)
+    collection = models.ForeignKey("self", on_delete=models.PROTECT, null=True, blank=True)
+    proposal = models.ForeignKey("SyntheticAmendmentProposal", on_delete=models.PROTECT, null=True, blank=True)
+    review_digest = models.CharField(max_length=64, blank=True)
+    use_version = models.CharField(max_length=64, blank=True)
+    use_digest = models.CharField(max_length=64, blank=True)
+    accuracy_version = models.CharField(max_length=64, blank=True)
+    accuracy_digest = models.CharField(max_length=64, blank=True)
+    reason_ciphertext = models.BinaryField(max_length=16412, default=bytes, blank=True, editable=False)
+    withdrawn_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=(
+                Q(purpose="COLLECTION", base_version__isnull=True, collection__isnull=True,
+                  proposal__isnull=True, review_digest="", accuracy_version="", accuracy_digest="")
+                | Q(purpose="CORRECTION_REQUEST", base_version__gt=0, base_version__isnull=False, collection__isnull=False,
+                    proposal__isnull=False)
+                | Q(purpose="WITHDRAWAL_REQUEST", base_version__gt=0, base_version__isnull=False, collection__isnull=True,
+                    proposal__isnull=True, accuracy_version="", accuracy_digest="")
+            ), name="jireh_amend_receipt_shape"),
+            models.UniqueConstraint(fields=["proposal"], condition=Q(purpose="CORRECTION_REQUEST"),
+                                    name="jireh_amend_one_request_proposal"),
+            models.UniqueConstraint(fields=["submission", "grant", "grant_epoch"],
+                condition=Q(purpose="COLLECTION", withdrawn_at__isnull=True),
+                name="jireh_amend_current_collection"),
+        ]
+
+    def clean(self):
+        super().clean()
+        from .submission_contract import (
+            ACCURACY_SHA256, ACCURACY_VERSION, USE_CONSENT_SHA256, USE_CONSENT_VERSION,
+        )
+        if not self.submission_id or not self.grant_id:
+            return
+        app, grant = self.submission.application, self.grant
+        if (grant.household_id != app.household_id or grant.user_id != self.actor_user_id
+                or not grant.is_active or not grant.user.is_active or self.grant_epoch != grant.updated_at
+                or self.withdrawn_at is not None):
+            raise ValidationError("Amendment requester scope mismatch.")
+        if self.purpose in (self.COLLECTION, self.CORRECTION_REQUEST) and (
+                self.use_version != USE_CONSENT_VERSION or self.use_digest != USE_CONSENT_SHA256):
+            raise ValidationError("Amendment use consent required.")
+        if self.purpose == self.COLLECTION:
+            if self.reason_ciphertext:
+                raise ValidationError("Collection receipt cannot contain a request reason.")
+            return
+        if not 28 < len(self.reason_ciphertext) <= 16412:
+            raise ValidationError("Encrypted amendment reason required.")
+        if self.purpose == self.CORRECTION_REQUEST:
+            if (self.accuracy_version != ACCURACY_VERSION or self.accuracy_digest != ACCURACY_SHA256
+                    or not self.proposal_id or not self.collection_id
+                    or self.proposal.submission_id != self.submission_id
+                    or self.proposal.collection_id != self.collection_id
+                    or self.proposal.base_version != self.base_version
+                    or self.proposal.review_digest != self.review_digest
+                    or self.collection.actor_user_id != self.actor_user_id
+                    or self.collection.grant_epoch != self.grant_epoch
+                    or self.collection.purpose != self.COLLECTION or self.collection.withdrawn_at is not None):
+                raise ValidationError("Amendment review and consent binding mismatch.")
+
+
+class SyntheticAmendmentProposal(_SyntheticAmendmentRecord):
+    """Immutable encrypted proposed financial answers; never effective on save."""
+
+    collection = models.ForeignKey(SyntheticAmendmentReceipt, on_delete=models.PROTECT)
+    base_version = models.PositiveIntegerField()
+    base_decision = models.ForeignKey("SyntheticAmendmentDecision", on_delete=models.PROTECT, null=True, blank=True)
+    review_digest = models.CharField(max_length=64)
+    answers_ciphertext = models.BinaryField(max_length=32796, editable=False)
+    evidence_ciphertext = models.BinaryField(max_length=65564, editable=False)
+    selection_ids = models.JSONField()
+    document_ids = models.JSONField()
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=(Q(base_version=1, base_decision__isnull=True)
+                | Q(base_version__gt=1, base_decision__isnull=False)), name="jireh_amend_base_binding"),
+        ]
+
+    def clean(self):
+        super().clean()
+        from re import fullmatch
+
+        if not self.submission_id or not self.collection_id:
+            return
+        collection = self.collection
+        if (collection.submission_id != self.submission_id
+                or collection.purpose != SyntheticAmendmentReceipt.COLLECTION
+                or collection.withdrawn_at is not None
+                or not fullmatch(r"[0-9a-f]{64}", self.review_digest or "")
+                or not 28 < len(self.answers_ciphertext) <= 32796
+                or not 28 < len(self.evidence_ciphertext) <= 65564
+                or self.selection_ids != self.submission.selection_ids
+                or self.document_ids != self.submission.document_ids):
+            raise ValidationError("Invalid proposed amendment evidence.")
+        if self.base_decision_id and (
+                self.base_decision.submission_id != self.submission_id
+                or self.base_decision.outcome != SyntheticAmendmentDecision.APPROVED
+                or self.base_decision.applied_version != self.base_version):
+            raise ValidationError("Amendment base version mismatch.")
+
+
+class SyntheticAmendmentDecision(_SyntheticAmendmentRecord):
+    """Separate authorized review outcome and immutable effective-version audit."""
+
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+    request = models.OneToOneField(SyntheticAmendmentReceipt, on_delete=models.PROTECT,
+                                  related_name="decision")
+    reviewer_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    reviewer_grant = models.ForeignKey("schools.SchoolStaffAccess", on_delete=models.PROTECT)
+    outcome = models.CharField(max_length=16, choices=[(APPROVED, "Approved"), (REJECTED, "Rejected")])
+    applied_version = models.PositiveIntegerField(null=True, blank=True)
+    reason_ciphertext = models.BinaryField(max_length=16412, editable=False)
+
+    class Meta:
+        permissions = [("review_synthetic_submission_amendment", "Review fictional submitted amendments")]
+        constraints = [
+            models.CheckConstraint(condition=(Q(outcome="APPROVED", applied_version__gt=1, applied_version__isnull=False)
+                | Q(outcome="REJECTED", applied_version__isnull=True)), name="jireh_amend_decision_shape"),
+            models.UniqueConstraint(fields=["submission", "applied_version"],
+                condition=Q(applied_version__isnull=False), name="jireh_amend_version_unique"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if not self.submission_id or not self.request_id or not self.reviewer_grant_id:
+            return
+        from jireh.schools.models import SchoolStaffAccess
+        request = self.request
+        grant = SchoolStaffAccess.objects.select_related("user").filter(
+            pk=self.reviewer_grant_id, school_id=self.submission.application.school_id,
+            user_id=self.reviewer_user_id, is_active=True, role="AID_DIRECTOR",
+        ).first()
+        if (request.submission_id != self.submission_id
+                or request.purpose == SyntheticAmendmentReceipt.COLLECTION
+                or request.actor_user_id == self.reviewer_user_id
+                or grant is None or grant.school_id != self.submission.application.school_id
+                or grant.user_id != self.reviewer_user_id or not grant.is_active
+                or grant.role != "AID_DIRECTOR" or not grant.user.is_active or grant.user.is_superuser
+                or not 28 < len(self.reason_ciphertext) <= 16412):
+            raise ValidationError("Amendment reviewer scope mismatch.")
+        from django.contrib.auth import get_user_model
+        permission = dict(codename="review_synthetic_submission_amendment",
+                          content_type__app_label="financial_aid", content_type__model="syntheticamendmentdecision")
+        actor = get_user_model().objects.get(pk=self.reviewer_user_id)
+        if (not actor.is_active or actor.is_superuser or (not actor.user_permissions.filter(**permission).exists()
+                and not actor.groups.filter(permissions__codename=permission["codename"],
+                    permissions__content_type__app_label=permission["content_type__app_label"],
+                    permissions__content_type__model=permission["content_type__model"]).exists())):
+            raise ValidationError("Separate amendment review permission required.")
+        from jireh.schools.models import HouseholdAccess
+        from .synthetic_amendments import (
+            _collection, _current_base, _key, _read_reason, _receipt_current, _request_evidence,
+        )
+        if self.outcome == self.APPROVED:
+            request = SyntheticAmendmentReceipt.objects.select_related("proposal", "collection").get(pk=self.request_id)
+            requester = HouseholdAccess.objects.select_related("user").filter(pk=request.grant_id).first()
+            if requester is None or not _receipt_current(request, requester):
+                raise ValidationError("Current amendment request required.")
+            if request.purpose == SyntheticAmendmentReceipt.CORRECTION_REQUEST and (
+                    _collection(self.submission, requester, request.collection_id) is None):
+                raise ValidationError("Current amendment collection consent required.")
+        try:
+            key = _key(None)
+            _read_reason(self, key)
+            _request_evidence(request, key)
+            if self.outcome == self.APPROVED:
+                current = _current_base(self.submission, request.base_version, key)
+                if self.applied_version != current["version"] + 1:
+                    raise ValidationError("Next amendment version required.")
+        except ValueError:
+            raise ValidationError("Current valid amendment evidence required.") from None
