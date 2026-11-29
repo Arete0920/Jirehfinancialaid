@@ -119,3 +119,22 @@ class FictionalRegionalNeedTests(TestCase):
         ):
             with self.assertRaisesRegex(CandidateAssessmentError, "^regional_need_policy_invalid$"):
                 self.calculate(policy=rules)
+
+    def test_explicit_zero_tuition_requires_full_valid_evidence_and_marks_the_new_contract(self):
+        inputs = replace(self.inputs, tuition_cents=0)
+        with self.assertRaisesRegex(CandidateAssessmentError, "regional_need_tuition_invalid$"):
+            self.calculate(inputs=inputs)
+        result = self.calculate(inputs=inputs, allow_zero_tuition=True)
+        self.assertEqual((result.unmet_tuition_cents, result.expected_contribution_cents), (0, 49000))
+        self.assertEqual(result.calculation_version, "fictional-regional-need-v2")
+        self.assertEqual(self.calculate().calculation_version, "fictional-regional-need-v1")
+        for changed, code in (
+            (replace(inputs, children=3), "regional_need_allowance_unavailable"),
+            (replace(inputs, address_verified=False), "regional_need_location_unverified"),
+            (replace(inputs, eligible_income_cents=-1), "regional_need_income_invalid"),
+        ):
+            with self.subTest(code=code), self.assertRaisesRegex(CandidateAssessmentError, "^" + code + "$"):
+                self.calculate(inputs=changed, allow_zero_tuition=True)
+        for flag in (1, None, "yes"):
+            with self.subTest(flag=flag), self.assertRaisesRegex(CandidateAssessmentError, "regional_need_policy_invalid$"):
+                self.calculate(inputs=inputs, allow_zero_tuition=flag)

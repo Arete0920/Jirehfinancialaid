@@ -3,6 +3,7 @@ import ast
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+import re
 import unittest
 
 import test_restricted_transitions as catalog_fixtures
@@ -30,6 +31,21 @@ class PackagedSqlSourceTests(unittest.TestCase):
                 self.assertEqual((pin.volatility, pin.set_returning, pin.result_type),
                     (routine.volatility, routine.set_returning, routine.result_type))
         self.assertFalse(restricted_sql.manifest()["database_executed"])
+
+    def test_explicit_cost_installer_uses_current_migration_validators(self):
+        manifest = restricted_sql.manifest()
+        for name in ("jireh_sub_aid_policy_valid", "jireh_sub_assessment_result_valid"):
+            routine = next(row for row in restricted_sql.routines() if row.name == name)
+            provenance = manifest["guard_source_provenance"][routine.signature]
+            source = (Path(__file__).resolve().parents[1] / provenance["source_file"]).read_bytes()
+            self.assertEqual(sha256(source).hexdigest(), manifest["source_files"][provenance["source_file"]])
+            assignment = next(node for node in ast.parse(source).body if isinstance(node, ast.Assign)
+                and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "FORWARD_GUARD")
+            sql = ast.literal_eval(assignment.value)
+            original = re.search(r"CREATE OR REPLACE FUNCTION " + name
+                + r"\([^)]*\)\s*RETURNS\b.*?\$body\$(.*?)\$body\$ LANGUAGE plpgsql;", sql, re.S).group(1)
+            self.assertEqual(sha256(original.encode()).hexdigest(), provenance["original_source_sha256"])
+            self.assertEqual(routine.body.replace("public.", ""), original)
 
     def test_installer_uses_explicit_owner_and_no_role_creation_or_transaction_control(self):
         for invalid in (None, "", 'owner"; DROP SCHEMA public;--', "OWNER", "x" * 64):

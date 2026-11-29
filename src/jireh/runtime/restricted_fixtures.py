@@ -146,7 +146,7 @@ def _validate_fixture(fixture):
         uuid_string(member)
     if instant(fixture.context_observed_at) > instant(fixture.context_verified_at):
         _invalid()
-    if (not 1 <= len(fixture.students) <= 2 or len(fixture.students) > fixture.children
+    if (not 1 <= len(fixture.students) <= fixture.children
             or len({row.selection_id for row in fixture.students}) != len(fixture.students)):
         _invalid()
     for student in fixture.students:

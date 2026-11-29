@@ -1,5 +1,43 @@
 # Standalone Jireh production readiness — NO-GO
 
+## November 29 continuation — explicit costs for larger households
+
+The preceding retained candidate is protected main
+`82e1301cd486b668b8eacbd9afbff313c34188f5` from PR #193. Its exact-main checks,
+offline package, encrypted recovery and remaining conditions are recorded in
+[issue #45](https://github.com/Arete0920/Jirehfinancialaid/issues/45#issuecomment-7255667257).
+The subsequent [withdrawal/release rehearsal](https://github.com/Arete0920/Jirehfinancialaid/issues/45#issuecomment-7256528361)
+used an isolated restored database and preserved the original candidate records.
+These remain evidence for that source; they do not certify this change.
+
+The remaining two-student assessment limit is addressed through an explicit V2
+school policy. Every selected student needs verified discount and need amounts;
+the application does not extend the old sibling percentage to larger households.
+V1 history retains its saved arithmetic. Unsupported current policies now show a
+specific requirement in family/director readback and suppress the unusable
+assessment action. The original submitted evidence, payment obligation, scoped
+authority and budget transaction remain intact.
+
+Migration 0024 updates the policy/result guards; the restricted installer pins
+those exact bodies. Reverse migration locks both history tables and refuses V2
+records before replacing validation. An independent reviewer identified and
+verified fixes for valid zero tuition and concurrent insertion during downgrade.
+The three-student acceptance journey reuses the existing HTTPS/Chromium harness;
+the established presentation is retained.
+
+At preparation, 26 service, reader and integrity cases passed on PostgreSQL 16,
+including raw-write denials and competing-writer downgrade protection; 15 SQL
+source/installer checks passed, and model/migration agreement passed. The focused
+pure calculations and HTTP/configuration checks also passed. Required integrated
+CI, the changed Chromium journey, protected merge, retained-runtime migration
+verification and a replacement exact-main package remain pending. Issue #45 must
+record their observed outcomes before this continuation is called delivered.
+
+**Commercial status remains NO-GO.** Full official scanner-catalogue availability
+remains blocked by the publisher cooldown. Live methodology, policy/retention,
+institutional authority, responders/recovery objectives, target acceptance and
+human release authorization remain separate. Azure and CompuWerx remain held.
+
 ## November 29 sprint — persistent restricted runtime integration
 
 **Commercial status remains NO-GO.** Priorities 1–3 are integrated through

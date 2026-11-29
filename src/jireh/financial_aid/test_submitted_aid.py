@@ -24,9 +24,9 @@ from .buckets import AidBucket
 from .hud_area_lookup import FictionalHudAddressGeography, FictionalHudAreaCrosswalk, FictionalHudAreaRow
 from .models import (
     AidApplicationStudent, FictionalSchoolPlanRevision, SyntheticAidPolicyRevision, SyntheticStudentAidDecision,
-    SyntheticStudentAidDecisionAudit, SyntheticSubmittedAssessment,
+    SyntheticStudentAidDecisionAudit, SyntheticSubmittedAssessment, SyntheticPaymentEvent,
 )
-from jireh.schools.models import HouseholdAccess, SchoolStaffAccess
+from jireh.schools.models import HouseholdAccess, HouseholdStudent, SchoolStaffAccess, Student
 from .services import select_student_for_draft
 from .regional_need import FictionalLivingAllowance, FictionalLivingAllowanceTable
 from .submitted_aid import (
@@ -36,6 +36,7 @@ from .submitted_aid import (
 )
 from .submitted_aid_policy import (
     SubmittedAidBucketEvidence, SubmittedAidError, SubmittedAidFixture, SubmittedAidStudent, fixture_digest,
+    household_cost_supported, validate_policy,
 )
 from .synthetic_amendments import (
     record_amendment_collection_consent, request_correction, request_withdrawal, review_amendment_request,
@@ -65,8 +66,7 @@ class SubmittedAidFixtureMixin(submission_fixture.FinalSubmissionFixture):
 
     def setUp(self):
         super().setUp()
-        plan = FictionalAnnualSchoolPlan("15145", (FictionalGradeBand("elementary", "K–5", 20, 10, 1000000),),
-            required_fee_cents=50000, sibling_discount_bps=1000, annual_aid_budget_cents=100000)
+        plan = self.assessment_plan()
         self.plan = FictionalSchoolPlanRevision.objects.create(school_id=self.scope["school_id"],
             academic_year_id=self.scope["academic_year_id"], created_by=self.fixture["director_a"],
             revision=1, plan_payload=asdict(plan) | {"grade_bands": [asdict(band) for band in plan.grade_bands]})
@@ -135,6 +135,10 @@ class SubmittedAidFixtureMixin(submission_fixture.FinalSubmissionFixture):
                 900000 if self.two_students and index == 0 else 1000000, buckets)
                 for index, selection in enumerate(self.selections)))
         self.enterContext(self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES={self.aid_fixture.fixture_id: self.aid_fixture}))
+
+    def assessment_plan(self):
+        return FictionalAnnualSchoolPlan("15145", (FictionalGradeBand("elementary", "K–5", 20, 10, 1000000),),
+            required_fee_cents=50000, sibling_discount_bps=1000, annual_aid_budget_cents=100000)
 
     def use_fixture(self, fixture):
         self.aid_fixture = fixture
@@ -646,6 +650,162 @@ class TwoStudentSubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         self.assertEqual(sum(row["cost_ceiling_cents"] for row in result["students"]), 1900000)
         self.assertEqual([str(selection.pk) for selection in self.selections],
                          [row["selection_id"] for row in result["students"]])
+
+    def test_v1_assessment_and_captured_bytes_replay_after_a_v2_policy_is_saved(self):
+        assessment = self.assess()
+        original = read_submitted_assessment(**self.director_scope, assessment_id=assessment.pk)
+        payload = deepcopy(assessment.result_payload)
+        ciphertext = bytes(assessment.evidence_ciphertext)
+        policy = deepcopy(self.payload)
+        policy.update(schema="synthetic-submitted-aid-policy-v2", calculation_version="synthetic-arithmetic-v2",
+                      household_costs={"discount_mode": "VERIFIED_PER_STUDENT_AMOUNTS"})
+        self.next_policy(policy)
+        historical = read_submitted_assessment(**self.director_scope, assessment_id=assessment.pk)
+        assessment.refresh_from_db()
+        self.assertFalse(historical["current"])
+        self.assertEqual(historical["students"], original["students"])
+        self.assertEqual(historical["totals"], original["totals"])
+        self.assertEqual(assessment.result_payload, payload)
+        self.assertEqual(bytes(assessment.evidence_ciphertext), ciphertext)
+        self.assertEqual(payload["schema"], "synthetic-submitted-assessment-v1")
+
+
+class ThreeStudentFixtureMixin(SubmittedAidFixtureMixin):
+    """Explicit three-student cost evidence shared by service and reader tests."""
+    two_students = True
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        third = Student.objects.create(school=cls.fixture["school_a"], first_name="Casey", last_name="Sample")
+        HouseholdStudent.objects.create(household=cls.fixture["household_a"], student=third)
+        cls.fixture["student_a3"] = third
+        select_student_for_draft(**cls.scope, student_id=third.pk)
+
+    def assessment_plan(self):
+        bands = (FictionalGradeBand("elementary", "K–5", 20, 10, 1000000),
+                 FictionalGradeBand("middle", "6–8", 20, 10, 1200000),
+                 FictionalGradeBand("high", "9–12", 20, 10, 1400000))
+        return FictionalAnnualSchoolPlan("15145", bands, required_fee_cents=50000,
+                                        sibling_discount_bps=1000, annual_aid_budget_cents=100000)
+
+    def setUp(self):
+        super().setUp()
+        self.payload.update(schema="synthetic-submitted-aid-policy-v2", calculation_version="synthetic-arithmetic-v2",
+                            household_costs={"discount_mode": "VERIFIED_PER_STUDENT_AMOUNTS"})
+        self.next_policy(self.payload)
+        students = tuple(replace(student, grade_band_code=grade, allocated_sibling_discount_cents=discount,
+                                 allocated_need_cents=need)
+                         for student, grade, discount, need in zip(self.aid_fixture.students,
+                             ("elementary", "middle", "high"), (0, 120000, 280000),
+                             (1000000, 1080000, 1120000), strict=True))
+        self.use_fixture(replace(self.aid_fixture, students=students))
+
+
+@override_settings(**_SETTINGS)
+class ThreeStudentSubmittedAidTests(ThreeStudentFixtureMixin, TestCase):
+    def test_explicit_three_student_assessment_and_decisions_reload_with_one_annual_fee(self):
+        assessment = self.assess()
+        view = read_submitted_assessment(**self.director_scope, assessment_id=assessment.pk)
+        self.assertEqual(assessment.result_payload["schema"], "synthetic-submitted-assessment-v2")
+        self.assertEqual([row["tuition_cents"] for row in view["students"]], [1000000, 1200000, 1400000])
+        self.assertEqual([row["sibling_discount_cents"] for row in view["students"]], [0, 120000, 280000])
+        self.assertEqual(sum(row["cost_ceiling_cents"] for row in view["students"]), 3200000)
+        self.assertEqual(view["totals"]["recommendation_cents"], 435000)
+        for selection, amount in zip(self.selections, (30000, 40000, 30000), strict=True):
+            self.decide_aid(assessment, selection_id=selection.pk, amount_cents=amount)
+        family = read_family_aid_decisions(**self.scope)
+        director = read_director_aid_decisions(**self.director_scope)
+        school = read_school_aid_totals(user=self.fixture["director_a"], school_id=self.scope["school_id"],
+                                       academic_year_id=self.scope["academic_year_id"])
+        self.assertEqual(len(family["students"]), 3)
+        self.assertEqual(family["approved_total_cents"], 100000)
+        self.assertEqual(director["approved_total_cents"], family["approved_total_cents"])
+        self.assertEqual((school["allocated_cents"], school["remaining_cents"]), (100000, 0))
+        self.assertEqual(SyntheticStudentAidDecision.objects.count(), 3)
+        self.assertEqual(SyntheticStudentAidDecisionAudit.objects.count(), 3)
+        self.assertEqual(len(self.original.selection_ids), 3)
+        self.assertEqual(SyntheticPaymentEvent.objects.count(), 1)
+        self.assertEqual(self.original.settlement.amount_cents, 5500)
+
+    def test_third_student_cannot_exceed_remaining_household_budget(self):
+        assessment = self.assess()
+        self.decide_aid(assessment, selection_id=self.selections[0].pk, amount_cents=30000)
+        self.decide_aid(assessment, selection_id=self.selections[1].pk, amount_cents=40000)
+        with self.assertRaisesRegex(SubmittedAidError, "budget_exceeded$"):
+            self.decide_aid(assessment, selection_id=self.selections[2].pk, amount_cents=30001)
+        self.assertEqual(SyntheticStudentAidDecision.objects.count(), 2)
+        self.assertEqual(SyntheticStudentAidDecisionAudit.objects.count(), 2)
+        self.assertEqual(read_family_aid_decisions(**self.scope)["approved_total_cents"], 70000)
+
+    def test_missing_over_tuition_or_mismatched_cost_and_need_inputs_leave_no_assessment(self):
+        initial = self.aid_fixture
+        for changes, code in (
+            ({"allocated_sibling_discount_cents": None}, "integer_invalid"),
+            ({"allocated_sibling_discount_cents": 1000001}, "integer_invalid"),
+            ({"allocated_need_cents": 999999}, "need_allocation_invalid"),
+            ({"selection_id": self.selections[1].pk}, "selection_mismatch"),
+        ):
+            with self.subTest(code=code):
+                self.use_fixture(replace(initial, students=(replace(initial.students[0], **changes), *initial.students[1:])))
+                with self.assertRaisesRegex(SubmittedAidError, "^submitted_aid_" + code + "$"):
+                    self.assess()
+        self.use_fixture(replace(initial, students=initial.students[:2]))
+        with self.assertRaisesRegex(SubmittedAidError, "selection_mismatch$"):
+            self.assess()
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+
+    def test_missing_three_child_allowance_is_not_replaced_with_zero(self):
+        row = replace(self.table.allowances[0], children=2)
+        table = replace(self.table, allowances=(row,))
+        payload = deepcopy(self.payload)
+        payload["need"]["dataset_sha256"] = digest([table.dataset_version, table.dataset_year,
+                                                    [[row.region_code, row.adults, row.children, row.annual_cents]]])
+        self.next_policy(payload)
+        self.use_fixture(replace(self.aid_fixture, allowance_table=table))
+        with self.assertRaisesRegex(SubmittedAidError, "calculation_unavailable$"):
+            self.assess()
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+
+    def test_explicit_full_tuition_discounts_produce_valid_zero_need_and_block_positive_awards(self):
+        students = tuple(replace(student, allocated_sibling_discount_cents=tuition, allocated_need_cents=0)
+                         for student, tuition in zip(self.aid_fixture.students, (1000000, 1200000, 1400000), strict=True))
+        self.use_fixture(replace(self.aid_fixture, students=students))
+        assessment = self.assess()
+        view = read_submitted_assessment(**self.director_scope, assessment_id=assessment.pk)
+        self.assertTrue(view["ready"])
+        self.assertEqual([row["cost_ceiling_cents"] for row in view["students"]], [0, 0, 0])
+        self.assertEqual([row["buckets"][0]["recommendation_cents"] for row in view["students"]], [0, 0, 0])
+        with self.assertRaisesRegex(SubmittedAidError, "student_cap_exceeded$"):
+            self.decide_aid(assessment, amount_cents=1)
+        self.decide_aid(assessment, amount_cents=0)
+        self.assertEqual(read_family_aid_decisions(**self.scope)["approved_total_cents"], 0)
+        self.assertEqual(SyntheticStudentAidDecision.objects.count(), 1)
+
+    def test_v2_policy_is_explicit_and_v1_three_child_failure_is_stable(self):
+        self.assertTrue(household_cost_supported(self.payload, 3))
+        for change in (
+            lambda p: p.pop("household_costs"),
+            lambda p: p.update(calculation_version="synthetic-arithmetic-v1"),
+            lambda p: p["household_costs"].update(discount_mode="INFER_FROM_SIBLING_RATE"),
+            lambda p: p["household_costs"].update(assumed_discount_cents=0),
+        ):
+            payload = deepcopy(self.payload)
+            change(payload)
+            with self.subTest(change=change), self.assertRaises(SubmittedAidError):
+                validate_policy(payload)
+        for count in (0, -1, True, None, "3"):
+            with self.subTest(count=count), self.assertRaisesRegex(SubmittedAidError, "integer_invalid$"):
+                household_cost_supported(self.payload, count)
+        payload = deepcopy(self.payload)
+        payload.pop("household_costs")
+        payload.update(schema="synthetic-submitted-aid-policy-v1", calculation_version="synthetic-arithmetic-v1")
+        self.assertTrue(household_cost_supported(payload, 2))
+        self.assertFalse(household_cost_supported(payload, 3))
+        self.next_policy(payload)
+        with self.assertRaisesRegex(SubmittedAidError, "^submitted_aid_household_cost_policy_required$"):
+            self.assess()
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
 
 
 @override_settings(**_SETTINGS)

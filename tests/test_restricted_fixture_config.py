@@ -202,6 +202,28 @@ assert settings.JIREH_RESTRICTED_LEGACY_INCOME_REVIEW is True
                 self.assertIn("RuntimeConfigurationError", result.stderr)
                 self.assertNotIn("Invalid fixture reached startup", result.stderr)
 
+    def test_three_students_are_admitted_only_within_the_declared_household(self):
+        row = sample_fixture(self.fixture.scope)
+        row["children"] = 3
+        row["allowance_table"]["allowances"][0]["children"] = 3
+        row["students"] = [deepcopy(row["students"][0]) for _ in range(3)]
+        for index, student in enumerate(row["students"]):
+            student["selection_id"] = f"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb{index}"
+        self.write(self.manifest(fixture=row))
+        self.assert_startup('''
+fixture, = settings.JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES.values()
+assert fixture.children == 3
+assert len(fixture.students) == 3
+assert len({student.selection_id for student in fixture.students}) == 3
+assert all(bucket.state == "missing" for student in fixture.students for bucket in student.buckets)
+''')
+        for invalid in (row | {"children": 2}, row | {"students": []}):
+            self.write(self.manifest(fixture=invalid))
+            result = self.startup("raise AssertionError('Invalid count reached startup')")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("RuntimeConfigurationError", result.stderr)
+            self.assertNotIn("Invalid count reached startup", result.stderr)
+
     def test_manifest_is_frozen_until_restart_and_live_registry_tampering_is_detected(self):
         self.write(self.manifest(fixture=sample_fixture(self.fixture.scope)))
         config = self.fixture.read()

@@ -55,6 +55,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if submitted_aid.visible %}
 <section class="panel" aria-labelledby="submitted-aid-heading">
 <h2 id="submitted-aid-heading">Submitted aid assessment and school decisions</h2>
+{% if submitted_aid.assessment_unavailable_message %}<p id="submitted-aid-policy-unavailable" class="notice">{{ submitted_aid.assessment_unavailable_message }}</p>{% endif %}
 {% if submitted_aid.assessment %}<p>Latest saved assessment: source version {{ submitted_aid.assessment.source_version }} · policy {{ submitted_aid.assessment.policy.version }} · {{ submitted_aid.assessment.assessed_at }}</p>
 {% if not submitted_aid.assessment.current %}<p class="notice">This assessment is historical or no longer current. Its recommendation is retained for reference. Recorded decisions remain in totals until an authorized adjustment or release.</p>{% elif not submitted_aid.assessment.ready %}<p>Evidence is unresolved. The assessment has no recommendation.</p>{% endif %}
 {% else %}<p>No submitted aid assessment has been recorded.</p>{% endif %}

@@ -130,6 +130,7 @@ def calculate_fictional_regional_need(
     inputs: FictionalRegionalNeedInput,
     table: FictionalLivingAllowanceTable,
     policy: FictionalRegionalNeedPolicy,
+    allow_zero_tuition: bool = False,
 ) -> FictionalRegionalNeedCalculation:
     """Derive an unmet-tuition basis for the existing need bucket.
 
@@ -138,7 +139,8 @@ def calculate_fictional_regional_need(
     This function grants no authority to access data or issue an award.
     """
     if (
-        type(policy) is not FictionalRegionalNeedPolicy
+        type(allow_zero_tuition) is not bool
+        or type(policy) is not FictionalRegionalNeedPolicy
         or not _valid_identifier(policy.dataset_version)
         or type(policy.dataset_year) is not int
         or not 1 <= policy.dataset_year <= 9999
@@ -158,7 +160,7 @@ def calculate_fictional_regional_need(
         _reject("regional_need_household_invalid")
 
     tuition = _cents(inputs.tuition_cents, error_code="regional_need_tuition_invalid")
-    if tuition == 0:
+    if tuition == 0 and not allow_zero_tuition:
         _reject("regional_need_tuition_invalid")
     income = _cents(inputs.eligible_income_cents, error_code="regional_need_income_invalid")
     assets = _cents(inputs.assets_cents, error_code="regional_need_assets_invalid")
@@ -171,7 +173,7 @@ def calculate_fictional_regional_need(
     )
     expected_contribution = _rounded_nonnegative(weighted_contribution, _BASIS_POINTS, policy.rounding)
     return FictionalRegionalNeedCalculation(
-        calculation_version=_CALCULATION_VERSION,
+        calculation_version="fictional-regional-need-v2" if allow_zero_tuition else _CALCULATION_VERSION,
         dataset_version=table.dataset_version,
         dataset_year=table.dataset_year,
         dataset_sha256=policy.dataset_sha256,
