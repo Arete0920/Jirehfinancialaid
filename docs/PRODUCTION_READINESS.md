@@ -1,5 +1,75 @@
 # Standalone Jireh production readiness — NO-GO
 
+## November 29 release reconciliation — integrated questionnaire and approved operations
+
+The latest protected application change is
+[PR #197](https://github.com/Arete0920/Jirehfinancialaid/pull/197), merged as
+`3a6a79640b4778a64b1f0e1d521ac4495be7df0d`, tree
+`ca14d594535b6e720586713df81ee41263a72ce9`.
+[PR #196](https://github.com/Arete0920/Jirehfinancialaid/pull/196) previously
+pinned customer questionnaire saves and financial-answer corrections to the
+published school policy. PR #197 adds encrypted, versioned declarations for
+the existing server-issued household members and preserves their policy,
+financial attribution and historical student-link identities. Declaration
+flags confer no access rights. Existing raw/v1/v2 snapshots remain readable;
+declaration-bearing snapshots use the authenticated v3 envelope. Neither
+change adds a migration, dependency or activation setting.
+
+All six checks on application commit `3a6a796` passed. The
+[foundation run](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46318602915)
+completed 924 PostgreSQL tests with no skips, 924 SQLite tests with 113
+PostgreSQL-only skips, and 399 contract tests. All 15 new declaration
+regressions passed on both databases. The
+[extracted-source Chromium run](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46318602985)
+passed both financial and both operator journeys, including the 320-pixel
+questionnaire layout assertion. The
+[presentation run](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46318602917)
+and SonarCloud quality gate also passed. These are exact-commit CI results;
+they do not certify the retained acceptance environment.
+
+The existing
+[43-obligation P1–P6 ledger](https://github.com/Arete0920/Jirehfinancialaid/issues/45#issuecomment-7255667257)
+remains the sprint checklist. P1–P3 are integrated within their recorded
+fictional scope. Financial-answer corrections preserve the submitted child
+and document references; broader amendment types and dynamic household-member
+creation/removal are separate product scope. Earlier retained runtime,
+recovery and package observations retain their original source identities.
+The path-filtered bundle and dependency workflows did not run for `3a6a796`.
+P6 closure therefore requires package, dependency and extracted-installation
+evidence for the final protected-main SHA, plus explicit disposition of the
+current-source retained readback. A successful source archive or disposable
+browser journey cannot substitute for that retained readback.
+
+The
+[November 29 owner decision](https://github.com/Arete0920/Jirehfinancialaid/issues/48#issuecomment-7259034010)
+approves RPO at most 24 hours, RTO at most four hours, daily encrypted database
+backups with 30-day backup retention, and recovery testing monthly and before
+significant releases. It also approves immediate critical security
+notifications, database availability monitoring every five minutes, Arete
+Advisory Group incident authority, and least-privilege/default-deny production
+access. **P5.4 objective approval is resolved; measurement against those
+objectives on the target remains NOT TESTED.** Preserve historical recovery
+receipts, including their original `rpo_rto_approved=false` values. They
+record the policy state and measurements at the time of those rehearsals.
+
+Use the existing
+[November 30 execution addendum](https://github.com/Arete0920/Jirehfinancialaid/issues/48#issuecomment-7259184446)
+to verify target backup settings, recoverable-point age, incident-to-restored
+service time, alert dispatch and actual receipt. Named primary/backup
+responders, notification destinations, target/offsite backup and key custody,
+and financial-document retention/privacy approval remain unresolved. Backup
+retention approval does not approve financial-document deletion. No numeric
+critical-notification delivery SLA is inferred from "immediate."
+
+**Independent-candidate acceptance remains BLOCKED; commercial release remains
+NO-GO.** Full official scanner-signature availability and the result of the
+existing scanner continuation remain unreconciled. All eleven target gates
+remain NOT TESTED. Azure and CompuWerx retain their separate authorization
+sequence; scheduling does not complete acceptance. The annual $55 obligation,
+authoritative settlement before final submission, fictional-only intake and
+inactive-school boundaries remain unchanged. This section reconciles source
+and owner decisions; the dated sections below retain their historical context.
+
 ## November 29 continuation — private first-household redemption
 
 The previous exact-main candidate is `5fab908aca7e33b7b3aaffde6a4210d3a11a4314`
@@ -507,16 +577,16 @@ them when future customers voluntarily submit applications.
 | Priority | Complete customer-journey requirement | Current evidence on verified main | Remaining acceptance / dependency |
 | --- | --- | --- | --- |
 | P0 | Standalone school/household/year identity | Unique annual draft; explicit grants; child selection; authenticated customer core and browser readback | Target-environment identity and tenant acceptance |
-| P0 | Saved financial questionnaire | 31 approved development field paths, editable four financial sections, encrypted revision-bound fictional persistence, contributors and versioned school questions (#119, #122, #123, #127, #156) | Complete approved field/roster, consent, verification, retention and privacy policies; Q01–Q10 not fully resolved [#43](https://github.com/Arete0920/Jirehfinancialaid/issues/43) |
-| P0 | Family-to-director journey | Guided browser demonstration; authenticated fictional family questionnaire/documents/review/handoff, signed director assessment and nonbinding need decision, family readback (#155–#157, #160, #162, #165, #167) | Workstation and presentation accepted in the [owner cutline](https://github.com/Arete0920/Jirehfinancialaid/issues/48#issuecomment-7241604472); approve real-world workflow, consent, role matrix, award lifecycle and target-environment acceptance [#47](https://github.com/Arete0920/Jirehfinancialaid/issues/47) |
-| P0 | Application review and final submission | Revision-bound review confirmation, current fictional prepayment handoff (#165), fictional receipt; offline fee and submission validation; owner-approved synthetic pending-payment record keeps AidApplication in DRAFT | Approve live consent and amendment policies; final SUBMITTED requires authoritative payment reconciliation and a separate authorized transition [#45](https://github.com/Arete0920/Jirehfinancialaid/issues/45) |
+| P0 | Saved financial questionnaire | 31 approved development field paths, encrypted revision-bound answers, published school-policy binding and declarations for existing server-issued household members (#196–#197) | Implement remaining intake scope under [approved Q01–Q10 direction](https://github.com/Arete0920/Jirehfinancialaid/issues/43#issuecomment-7259542749); live consent, verification, privacy and retention acceptance remain separate [#43](https://github.com/Arete0920/Jirehfinancialaid/issues/43) |
+| P0 | Family-to-director journey | Authenticated fictional questionnaire/documents/review, settled final submission, reviewed correction, submitted assessment, separately authorized decisions and matching family/director totals (#189–#194, #196–#197) | Preserve workstation and presentation acceptance in the [owner cutline](https://github.com/Arete0920/Jirehfinancialaid/issues/48#issuecomment-7241604472); commercial workflow/authority and target-environment acceptance remain open [#47](https://github.com/Arete0920/Jirehfinancialaid/issues/47) |
+| P0 | Application review and final submission | Immutable encrypted submitted snapshot, intake/payment gates, atomic state/audit, versioned financial-answer correction and reviewed terminal withdrawal (#189–#190) | Live consent and commercial acceptance; authoritative provider settlement remains required for commercial SUBMITTED, with submitted children/document references fixed during current corrections [#45](https://github.com/Arete0920/Jirehfinancialaid/issues/45) |
 | P1 | Financial documents | Scoped encrypted fictional upload/version/read/removal, audit, local ClamAV adapter (#97, #120, #156) | Approved production storage, scanning, key operations, retention, access and restore; real document collection remains disabled [#44](https://github.com/Arete0920/Jirehfinancialaid/issues/44) |
-| P1 | Need and five buckets | Versioned five-bucket arithmetic, school-year plan, pinned fictional HUD allowance, saved-data need, dated changed income (#74, #132, #138–#147); #149/#151 merged and #161 fictional enrollment preview displayed | Approve methodology and school-specific category rules; distinguish preview from binding award and do not infer combined recommendations [#46](https://github.com/Arete0920/Jirehfinancialaid/issues/46) |
-| P1 | Director decisions and reporting | Scoped workload and case readback; append-only fictional need decisions, budget reconciliation, contributor decision and changed-income evidence; signed director decisions using current handoff and family readback (#167) | Approve commercial award lifecycle, role matrix, database writer trust boundary and target-environment acceptance [#47](https://github.com/Arete0920/Jirehfinancialaid/issues/47) |
-| P1 | Onboarding and recovery | Grants, invitation dual proof, loopback SMTP, verified recovery foundations, director WebAuthn and authenticated sessions (#153–#155) | Institutional identity, real delivery, authorized onboarding, helpdesk and recovery acceptance [#49](https://github.com/Arete0920/Jirehfinancialaid/issues/49) |
-| P1 | Independent operations | Setup validation, durable receipts, preparation/retry, inactive-school fictional provisioning, scoped registry and authenticated operator registry, preparation readback and opt-in fictional preparation commands (#131, #135, #158, #164, #166) | Authorized inactive provisioning browser integration, activation policy, institutional onboarding and operational acceptance [#109](https://github.com/Arete0920/Jirehfinancialaid/issues/109) |
-| P0 | Runtime and release packaging | Closed production URLConf; distinct guarded acceptance profiles; exact-source offline bundle builder and extracted-source browser verification | Complete reviewed prepayment acceptance profile, exact-release packaging evidence, hosting selection and deployment certification |
-| P0 | Security and release | Six exact-main source checks passed; #168 dependency audit with unchanged pins; sanitized telemetry, readiness and direct-journal ACL audit | Verify the eleven target-environment D/T/S/M/I/A gates below [#48](https://github.com/Arete0920/Jirehfinancialaid/issues/48) |
+| P1 | Need and five buckets | Assessments bind immutable submitted evidence to explicit fictional school/year policy, all-five-bucket evidence and verified per-student V2 costs for larger households (#191, #194) | Commercial methodology and school-specific eligibility, provenance, freshness and caps; absent policy remains unavailable [#46](https://github.com/Arete0920/Jirehfinancialaid/issues/46) |
+| P1 | Director decisions and reporting | Separate authorized student/bucket decisions, atomic audit/allocation, serialized budget controls and consistent family/case/school totals (#191); reviewed restricted writer boundary (#193) | Commercial award authority and target-environment acceptance; fictional decisions do not establish binding awards [#47](https://github.com/Arete0920/Jirehfinancialaid/issues/47) |
+| P1 | Onboarding and recovery | Scoped invitation/mailbox dual proof, WebAuthn, separate session stores and private PostgreSQL first-grant operation; retained invitation/revocation rehearsal (#193, #195) | Institutional identity, real mailbox delivery, authorized onboarding, helpdesk and recovery acceptance [#49](https://github.com/Arete0920/Jirehfinancialaid/issues/49) |
+| P1 | Independent operations | Signed fictional preparation and two-person inactive provisioning, durable receipt/registry readback and actual-role rollback/retry evidence (#193) | Activation policy, institutional onboarding and target operational acceptance [#109](https://github.com/Arete0920/Jirehfinancialaid/issues/109) |
+| P0 | Runtime and release packaging | Persistent restricted customer/operator profiles with separate DB logins/session stores, external keys/objects and real scanner wiring (#193); exact-source bundle builder and extracted-source Chromium | Reconcile full scanner and current-source retained readback; finish same-SHA package/dependency evidence, authorized target isolation and deployment acceptance |
+| P0 | Security and release | Six source checks passed on application commit 3a6a796; prior local recovery/role/telemetry observations remain attached to their recorded SHAs; operational objectives approved November 29 | Complete same-candidate release evidence and the eleven target-environment D/T/S/M/I/A gates below [#48](https://github.com/Arete0920/Jirehfinancialaid/issues/48) |
 | Deferred | Paid final submission / CompuWerx | $55 per school’s annual household application and mandatory reconciliation contract | No provider-specific activity before separate owner authorization; paid commercial release remains blocked [#50](https://github.com/Arete0920/Jirehfinancialaid/issues/50) |
 | Deferred | Partnerships, branding and exceptional multi-school use | Independent architecture and school-scoped identity; historical CROWN code is test-only reference | Optional SIS, approved configurable identity/branding and multi-school policy; do not make a CROWN dependency [#51](https://github.com/Arete0920/Jirehfinancialaid/issues/51) |
 
@@ -527,23 +597,22 @@ checks, target-environment acceptance, and actual business activation separately
 
 ### Execution order
 
-1. Preserve the integrated #166–#169 implementation. At the November 26
-   checkpoint there are zero open PRs; do not reopen merged PRs or create
-   competing financial/operations engines. Refetch current main, open issues,
-   PRs, exact heads, changed-file overlap, rules and checks before further work.
-2. Obtain final exact-candidate offline wheelhouse/package, dependency and
-   extracted-source Chromium evidence using the existing workflows. Rehearse
-   the existing salesperson-guided fictional demo on the intended equipment;
-   review the exact screenshots, script, claims and metadata, and record the
-   owner decision separately. No public login, real data or live activation.
-3. Reconcile unresolved product/privacy decisions in their existing issues
-   (#43–#47, #49, #109); no inferred formula, consent policy, live storage,
-   school activation or real account creation. Establish the database writer
-   trust boundary and deployment design under #48.
-4. Build the same prepayment application as a reproducible release candidate,
-   verify the exact source/dependency package and complete synthetic target
-   acceptance after approved hosting and operational configuration. Do not
-   expose real financial data or enable final paid submission.
+1. Preserve the integrated sprint work and original P1–P6 checklist. Refetch
+   main, open PRs, ownership, exact heads, changed-file overlap, rules and checks
+   before further work. Historical branch refs do not assign active work.
+2. Reconcile the existing scanner continuation with its retained environment,
+   result and native publisher cooldown. Avoid a competing updater. Independently
+   finish the final exact-candidate package, dependency, extracted-installation
+   and changed-journey evidence using the existing workflows and passing unchanged
+   results. Preserve the owner's November 28 presentation acceptance.
+3. Record unresolved product/privacy and institutional decisions in their
+   existing issues (#43–#47, #49, #109); distinguish approved direction from
+   commercial policy values and observed acceptance. Preserve the implemented
+   writer boundary while verifying its actual target installation under #48.
+4. Complete current-source retained readback and synthetic target acceptance
+   after the applicable hosting and operational authorization. Measure recovery
+   and alert delivery against the approved objectives with named responders.
+   Preserve fictional-only intake, inactive-school and live-payment holds.
 5. Obtain separate prepayment candidate acceptance. Begin CompuWerx work
    only after the owner separately authorizes that stage; verify the actual
    provider contract, server-side reconciliation and state transition before
@@ -570,7 +639,7 @@ NOT TESTED and blocks release.
 | I1: incident exercise | Tabletop and technical drill for lost/compromised key, unauthorized cross-tenant access, credential or secret exposure and database outage; record timestamps, decisions, notifications and immutable evidence | NOT TESTED |
 | A1: final approval | All gates PASS for the same release candidate and environment; documented product-owner/integration-manager authorization and security/operations review before activation | NOT TESTED |
 
-## Monitoring and escalation contract (not implemented)
+## Monitoring and escalation contract (target acceptance pending)
 
 Events must include **timestamp, environment, release SHA, event type,
 result, correlation ID, and non-sensitive actor/school pseudonyms** where
@@ -627,10 +696,19 @@ notification deadlines.
    root cause, time to detect/contain/recover, corrective tests, and owner
    acceptance. Restore normal monitoring only after acceptance is recorded.
 
-**Named responders, notification channels, alert thresholds, backup retention,
-RPO/RTO, and cloud-provider procedures are intentionally unassigned** pending
-approved production architecture. Do not assert these procedures are already
-operational.
+The [November 29 owner decision](https://github.com/Arete0920/Jirehfinancialaid/issues/48#issuecomment-7259034010)
+sets Arete Advisory Group as incident authority, RPO at most 24 hours, RTO at
+most four hours, daily encrypted database backups with 30-day backup retention,
+monthly and pre-significant-release recovery tests, immediate critical security
+notifications, and five-minute database availability monitoring. Production
+access must remain least privilege and default deny.
+
+Named primary/backup responders, approved notification destinations, detailed
+alert thresholds, actual target settings/cost, offsite backup/key custody and
+financial-document retention remain open. Follow the
+[existing execution addendum](https://github.com/Arete0920/Jirehfinancialaid/issues/48#issuecomment-7259184446)
+for measured recovery and delivered-alert evidence. Policy approval alone does
+not establish operational implementation or a passed target gate.
 
 ## Release decision
 
