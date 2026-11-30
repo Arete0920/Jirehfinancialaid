@@ -130,12 +130,20 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
             page.set_viewport_size({"width": 320, "height": 900})
             expect(page.locator("#id_household-0-role")).to_be_visible()
             expect(page.locator("#id_household-1-role")).to_be_visible()
+            expect(page.locator("#id_income-0-category")).not_to_be_visible()
+            expect(page.locator("#questionnaire-progress")).to_contain_text("Section 1 of")
+            page.get_by_role("button", name="Next section", exact=True).click()
+            expect(page.locator("#id_income-0-category")).to_be_visible()
+            page.get_by_role("button", name="Previous section", exact=True).click()
+            expect(page.locator("#id_household-0-role")).to_be_visible()
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
                             "Household declaration form overflow at 320px")
         finally:
             page.set_viewport_size(viewport)
         for section, category in (("income", "EMPLOYMENT"), ("assets", "CASH"),
                                   ("liabilities", "MORTGAGE"), ("expenses", "HOUSING")):
+            page.locator(f'[data-questionnaire-go="{section}"]').click()
+            expect(page.locator(f"#id_{section}-0-category")).to_be_visible()
             page.locator(f"#id_{section}-0-category").select_option(category)
             page.locator(f"#id_{section}-0-value").fill("40000.00" if section == "income" else "0.00")
             if section in ("income", "expenses"):
@@ -145,8 +153,13 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
                 )
             else:
                 page.locator(f"#id_{section}-0-as_of_date").fill("2026-06-30")
+        expect(page.locator("#questionnaire-save-state")).to_contain_text("Unsaved changes")
+        page.get_by_role("button", name="Review all sections", exact=True).click()
+        expect(page.locator("#id_income-0-category")).to_be_visible()
+        expect(page.locator("#id_expenses-0-category")).to_be_visible()
         page.get_by_role("button", name="Save fictional answers").click()
         expect(page.locator("#questionnaire-revision")).to_have_text("Saved revision: 1")
+        expect(page.locator("#questionnaire-save-state")).not_to_contain_text("Unsaved changes")
         page.reload()
         self.assertEqual(Decimal(page.locator("#id_income-0-value").input_value()), Decimal("40000.00"))
 
@@ -408,6 +421,7 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
         page.get_by_role("link", name="Correction and withdrawal history", exact=True).click()
         page.get_by_role("checkbox", name="Affirm this collection clause for new fictional correction answers.").check()
         page.get_by_role("button", name="Affirm collection for corrections").click()
+        page.locator('[data-questionnaire-go="income"]').click()
         page.locator("#id_income-0-value").fill("39000.00")
         page.get_by_role("button", name="Save correction proposal").click()
         expect(page.get_by_role("heading", name="Review saved correction proposal")).to_be_visible()

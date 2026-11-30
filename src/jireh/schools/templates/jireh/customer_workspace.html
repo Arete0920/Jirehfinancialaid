@@ -15,6 +15,16 @@ button,.button{background:var(--jireh-evergreen);color:white;border:0;border-rad
 button.secondary{background:var(--jireh-sage);color:var(--jireh-evergreen)}button:disabled{opacity:.6;cursor:not-allowed}header button{background:transparent;color:white;border:1px solid var(--jireh-border)}
 label{display:block;font-weight:650;margin-top:12px}input,select,textarea{font:inherit;border:1px solid var(--jireh-control-border);border-radius:6px;padding:10px;width:100%;margin:5px 0 14px}input[type=checkbox]{width:auto;margin:0 8px}.financial-row{padding:12px 0;border-bottom:1px solid var(--jireh-border)}.errorlist{color:var(--jireh-error)}
 .household-member{min-width:0}.member-reference{overflow-wrap:anywhere}
+#questionnaire-navigation[hidden],#questionnaire-actions[hidden],[data-questionnaire-step][hidden]{display:none}
+#questionnaire-navigation{background:white;border:1px solid var(--jireh-border);border-radius:12px;padding:16px;margin:16px 0}
+.questionnaire-steps,.questionnaire-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.questionnaire-steps button{background:var(--jireh-sage);color:var(--jireh-evergreen);text-align:left;font-size:14px}
+.questionnaire-steps button[aria-current="step"]{background:var(--jireh-evergreen);color:white}
+#questionnaire-progress{font-weight:650;margin-bottom:12px}
+.questionnaire-controls{margin:16px 0}
+#questionnaire-save-state{margin:12px 0;color:var(--jireh-muted)}
+#questionnaire-form h2:focus{outline:3px solid var(--jireh-focus);outline-offset:4px}
+@media(max-width:600px){.questionnaire-steps button{flex:1 1 130px}.questionnaire-controls button{flex:1 1 130px}}
 .student-picker{min-width:0;border:1px solid var(--jireh-border);border-radius:8px;margin:12px 0;padding:12px 16px}
 .student-picker label{overflow-wrap:anywhere}.student-picker button{margin-top:16px}
 .login{max-width:440px;margin:24px auto}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
@@ -354,19 +364,33 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if submitted_school_questions %}<section class="panel"><h2>Fictional school questions</h2>{% for question in submitted_school_questions %}<p>{{ question.label }} · {{ question.value }} · {{ question.version }}</p>{% endfor %}</section>{% endif %}
 {% else %}
 {% if amendment_editor %}<p>Save a separate correction proposal based on effective version {{ effective_version }}. It changes no submitted information until your school approves a later request. Children and supporting document versions stay fixed.</p>{% endif %}
-<p class="muted">Fictional reporting year {{ reporting_year }}. This is a partial rehearsal, not approved financial policy or verified financial information.</p>
+<p>Work through the financial questions one section at a time. Have your income information, account balances and household expenses nearby.</p>
+<p class="muted">Fictional reporting year {{ reporting_year }}. Use fictional information only. This is a partial rehearsal, not approved financial policy or verified financial information.</p>
 {% if not amendment_editor %}<p id="questionnaire-revision" class="tag">Saved revision: {{ saved_revision }}</p>{% endif %}
 {% if questionnaire_error %}<p class="notice" role="alert">{{ questionnaire_error }}</p>{% endif %}
 <form method="post" id="questionnaire-form">{% csrf_token %}{% if amendment_editor %}{{ correction_form.as_p }}{% else %}{{ revision_form.revision }}{{ revision_form.policy_sha256 }}{% endif %}
-<section class="panel"><h2>Household members and financial contributors</h2>
-<p class="muted">Student selection for aid is separate from household member declarations. Choose the children applying for aid on the <a href="{% url 'jireh_workspace_family' household.school_id household.pk year.pk %}">annual application</a>; the Linked student field identifies only this individual member, not all children of a parent.</p>
-<p class="muted">Optional for this fictional rehearsal. If you add household details, complete every member and choose Yes or No explicitly. Previously saved declarations must stay complete.</p>
+<nav id="questionnaire-navigation" aria-label="Financial questionnaire sections" hidden>
+<p id="questionnaire-progress" role="status" aria-live="polite"></p>
+<div class="questionnaire-steps" id="questionnaire-steps"></div>
+<p class="muted">Moving between sections keeps your edits on this page. Select Save to keep them for your next visit.</p>
+<button type="button" class="secondary" id="questionnaire-review-all" aria-pressed="false">Review all sections</button>
+</nav>
+<section class="panel" data-questionnaire-step="household" data-step-label="Household"><h2 tabindex="-1">Who is in your household?</h2>
+<p>Tell us about the people in your household and who helps support it.</p>
+<p class="muted">Choose the children applying for aid on the <a href="{% url 'jireh_workspace_family' household.school_id household.pk year.pk %}">annual application</a>. Linked student is only for identifying the individual member shown here.</p>
+<p class="muted">Household details are optional in this fictional rehearsal. If you enter details, complete both member entries and answer Yes or No where asked. Previously saved declarations must stay complete.</p>
 {{ household_formset.management_form }}{{ household_formset.non_form_errors }}
 {% for form in household_formset %}<fieldset class="household-member"><legend>Household member {{ forloop.counter }}</legend>{{ form.as_p }}</fieldset>{% endfor %}
 </section>
 {% for group in questionnaire_groups %}
-<section class="panel" data-financial-section="{{ group.section }}">
-<h2>{{ group.title }}</h2><p class="muted">Saved rows: {{ group.count }}</p>
+<section class="panel" data-financial-section="{{ group.section }}" data-questionnaire-step="{{ group.section }}" data-step-label="{% if group.section == 'assets' %}Savings and property{% elif group.section == 'liabilities' %}Debts{% elif group.section == 'expenses' %}Living expenses{% else %}Income{% endif %}">
+<h2 tabindex="-1">{% if group.section == 'income' %}What money comes into your household?{% elif group.section == 'assets' %}What savings or property do you have?{% elif group.section == 'liabilities' %}What money do you owe?{% else %}What does your household spend?{% endif %}</h2>
+{% if group.section == 'income' %}<p>Include wages, support and other listed sources. Enter the total received during the dates you select.</p>
+{% elif group.section == 'assets' %}<p>Enter the value of applicable savings, accounts or property on the date you report.</p>
+{% elif group.section == 'liabilities' %}<p>Enter outstanding balances, such as a mortgage or other listed debt, on the date you report.</p>
+{% else %}<p>Enter applicable living costs for the dates you select. Do not enter the same expense twice.</p>{% endif %}
+<p class="muted">Choose a category for each applicable entry. Leave an unused row blank; enter zero only when zero is the actual amount. Use Add for another entry. To remove a saved entry, select Delete and save.</p>
+<p class="muted">Saved entries: {{ group.count }}</p>
 {{ group.formset.management_form }}{{ group.formset.non_form_errors }}
 <div data-financial-rows>
 {% for form in group.formset %}
@@ -378,11 +402,16 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </section>
 {% endfor %}
 {% if school_question_form.fields %}
-<section class="panel"><h2>Fictional school questions</h2>
-<p class="muted">Optional examples for this school and year.</p>
+<section class="panel" data-questionnaire-step="school" data-step-label="School questions"><h2 tabindex="-1">Additional school questions</h2>
+<p class="muted">Answer any optional questions your school provides for this fictional application.</p>
 {{ school_question_form.as_p }}
 </section>
 {% endif %}
+<div id="questionnaire-actions" class="questionnaire-controls" hidden>
+<button type="button" class="secondary" id="questionnaire-back">Previous section</button>
+<button type="button" id="questionnaire-next">Next section</button>
+</div>
+<p id="questionnaire-save-state" role="status" aria-live="polite">Select Save to keep your answers. Moving between sections does not save them.</p>
 <button type="submit">{% if amendment_editor %}Save correction proposal{% else %}Save fictional answers{% endif %}</button>
 </form>
 {% if amendment_editor %}<p class="muted">The saved proposal is immutable. Review its exact contents and provide fresh affirmations before sending a correction request.</p>{% else %}<p class="muted">Saved answers are not a completed application, legal attestation or payment. Select Delete on a row and save to remove it.</p>{% endif %}
@@ -735,6 +764,87 @@ for (const section of document.querySelectorAll("[data-financial-section]")) {
     total.value = String(index + 1);
     add.disabled = index + 1 >= limit;
   });
+}
+const questionnaire = document.getElementById("questionnaire-form");
+if (questionnaire) {
+  const sections = Array.from(questionnaire.querySelectorAll("[data-questionnaire-step]"));
+  const navigation = document.getElementById("questionnaire-navigation");
+  const actions = document.getElementById("questionnaire-actions");
+  const progress = document.getElementById("questionnaire-progress");
+  const stepList = document.getElementById("questionnaire-steps");
+  const reviewAll = document.getElementById("questionnaire-review-all");
+  const previous = document.getElementById("questionnaire-back");
+  const next = document.getElementById("questionnaire-next");
+  const saveState = document.getElementById("questionnaire-save-state");
+  let active = 0;
+  let all = false;
+  let dirty = false;
+  let firstInvalid = false;
+  const warning = event => { event.preventDefault(); event.returnValue = ""; };
+  const setDirty = value => {
+    dirty = value;
+    saveState.textContent = dirty
+      ? "Unsaved changes. Select Save before leaving this page."
+      : "Select Save to keep your answers. Moving between sections does not save them.";
+    if (dirty) window.addEventListener("beforeunload", warning);
+    else window.removeEventListener("beforeunload", warning);
+  };
+  const buttons = sections.map((section, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.questionnaireGo = section.dataset.questionnaireStep;
+    button.textContent = (index + 1) + ". " + section.dataset.stepLabel;
+    button.addEventListener("click", () => show(index, false, true));
+    stepList.append(button);
+    return button;
+  });
+  function show(index, expanded, focus) {
+    active = index;
+    all = expanded;
+    sections.forEach((section, i) => { section.hidden = !all && i !== active; });
+    buttons.forEach((button, i) => {
+      if (!all && i === active) button.setAttribute("aria-current", "step");
+      else button.removeAttribute("aria-current");
+    });
+    progress.textContent = all ? "Review all " + sections.length + " sections"
+      : "Section " + (active + 1) + " of " + sections.length + ": " + sections[active].dataset.stepLabel;
+    previous.disabled = all || active === 0;
+    next.disabled = all || active === sections.length - 1;
+    reviewAll.setAttribute("aria-pressed", String(all));
+    reviewAll.textContent = all ? "Return to guided questions" : "Review all sections";
+    if (focus) sections[active].querySelector("h2").focus();
+  }
+  previous.addEventListener("click", () => show(active - 1, false, true));
+  next.addEventListener("click", () => show(active + 1, false, true));
+  reviewAll.addEventListener("click", () => show(active, !all, false));
+  questionnaire.addEventListener("input", () => setDirty(true));
+  questionnaire.addEventListener("change", () => setDirty(true));
+  questionnaire.addEventListener("click", event => {
+    if (event.target.closest("[data-add-row]")) setDirty(true);
+  });
+  questionnaire.addEventListener("invalid", event => {
+    if (firstInvalid) return;
+    const index = sections.indexOf(event.target.closest("[data-questionnaire-step]"));
+    if (index !== -1) show(index, false, false);
+    firstInvalid = true;
+    window.setTimeout(() => { firstInvalid = false; }, 0);
+  }, true);
+  questionnaire.addEventListener("submit", () => setDirty(false));
+  const logout = document.querySelector('form[data-command="logout"]');
+  if (logout) logout.addEventListener("submit", event => {
+    if (!dirty) return;
+    if (!window.confirm("Leave without saving your financial answers?")) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    } else setDirty(false);
+  }, true);
+  const error = questionnaire.previousElementSibling;
+  const hasError = Boolean(error && error.getAttribute("role") === "alert");
+  const errorIndex = sections.findIndex(section => section.querySelector(".errorlist"));
+  navigation.hidden = false;
+  actions.hidden = false;
+  show(errorIndex >= 0 ? errorIndex : 0, hasError && errorIndex < 0, false);
+  if (hasError) setDirty(true);
 }
 const studentBatch = document.getElementById("student-batch");
 if (studentBatch) {
