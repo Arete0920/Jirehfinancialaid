@@ -146,7 +146,12 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
             expect(page.locator(f"#id_{section}-0-category")).to_be_visible()
             page.locator(f"#id_{section}-0-category").select_option(category)
             page.locator(f"#id_{section}-0-value").fill("40000.00" if section == "income" else "0.00")
-            if section in ("income", "expenses"):
+            if section == "income":
+                page.locator('[data-financial-section="income"] .financial-row').first.get_by_role(
+                    "button", name="Use full reporting year", exact=True).click()
+                expect(page.locator("#id_income-0-period_start")).to_have_value("2026-01-01")
+                expect(page.locator("#id_income-0-period_end")).to_have_value("2026-12-31")
+            elif section == "expenses":
                 page.locator(f"#id_{section}-0-period_start").fill("2026-01-01")
                 page.locator(f"#id_{section}-0-period_end").fill(
                     "2026-12-31" if section == "income" else "2026-01-31",

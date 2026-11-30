@@ -392,6 +392,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p class="muted">Choose a category for each applicable entry. Leave an unused row blank; enter zero only when zero is the actual amount. Use Add for another entry. To remove a saved entry, select Delete and save.</p>
 <p class="muted">Saved entries: {{ group.count }}</p>
 {{ group.formset.management_form }}{{ group.formset.non_form_errors }}
+{% if group.section == "income" or group.section == "expenses" %}<p class="muted">If an entry covers the full reporting year, use the shortcut beside that entry. Otherwise enter its actual dates.</p>{% endif %}
 <div data-financial-rows>
 {% for form in group.formset %}
 <div class="financial-row">{{ form.as_p }}</div>
@@ -755,12 +756,29 @@ for (const section of document.querySelectorAll("[data-financial-section]")) {
   const total = section.querySelector('input[name="' + prefix + '-TOTAL_FORMS"]');
   const add = section.querySelector("[data-add-row]");
   const limit = {{ max_questionnaire_rows|default:32 }};
+  const addDateShortcut = row => {
+    const start = row.querySelector('input[name$="-period_start"]');
+    const end = row.querySelector('input[name$="-period_end"]');
+    if (!start || !end || !start.min || !end.max) return;
+    const shortcut = document.createElement("button");
+    shortcut.type = "button";
+    shortcut.className = "secondary";
+    shortcut.textContent = "Use full reporting year";
+    shortcut.addEventListener("click", () => {
+      start.value = start.min;
+      end.value = end.max;
+      start.dispatchEvent(new Event("input", {bubbles:true}));
+    });
+    row.append(shortcut);
+  };
+  section.querySelectorAll(".financial-row").forEach(addDateShortcut);
   add.disabled = Number(total.value) >= limit;
   add.addEventListener("click", () => {
     const index = Number(total.value);
     if (!Number.isSafeInteger(index) || index < 0 || index >= limit) return;
     const row = section.querySelector("[data-empty-row]").innerHTML.replaceAll("__prefix__", String(index));
     section.querySelector("[data-financial-rows]").insertAdjacentHTML("beforeend", row);
+    addDateShortcut(section.querySelector("[data-financial-rows]").lastElementChild);
     total.value = String(index + 1);
     add.disabled = index + 1 >= limit;
   });

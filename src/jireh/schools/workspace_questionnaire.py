@@ -110,13 +110,15 @@ class FictionalAmountForm(forms.Form):
             *((value, value.replace("_", " ").title()) for value in categories),
         ]
         self.fields["value"] = forms.DecimalField(
-            label="Amount (USD)", max_digits=max(3, len(str(policy.max_cents))), decimal_places=2,
+            label="Total received (USD)" if section == "income" else (
+                "Total spent (USD)" if section == "expenses" else "Balance (USD)"
+            ), max_digits=max(3, len(str(policy.max_cents))), decimal_places=2,
             min_value=Decimal(policy.min_cents) / 100, max_value=Decimal(policy.max_cents) / 100,
         )
         earliest, latest = date(policy.reporting_year, 1, 1), date(policy.reporting_year, 12, 31)
         if section in _FLOW:
-            self.fields["period_start"] = _date_field("Period start", earliest, latest)
-            self.fields["period_end"] = _date_field("Period end", earliest, latest)
+            self.fields["period_start"] = _date_field("From date", earliest, latest)
+            self.fields["period_end"] = _date_field("Through date", earliest, latest)
         else:
             earliest = latest = None
             if policy.balance_date is not None:
