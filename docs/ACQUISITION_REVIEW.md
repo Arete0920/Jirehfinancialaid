@@ -90,6 +90,48 @@ and metadata, and obtain owner acceptance before distribution. Do not
 publish simulated screenshots as application evidence or invent competitive
 claims, customer counts or financial projections.
 
+### Visual evidence — proposed buyer review selection
+
+The [November 30 browser acceptance run](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46378518203) passed on protected-main commit
+`853543c39bcc3a4d6cc7f236cde98c3c1f144637`. Its
+[original browser artifact](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46378518203/artifacts/15358105841)
+contains 26 screenshots, one video and the source-evidence manifest. The
+downloaded archive digest matched GitHub's recorded SHA-256:
+
+`2bd1ea219f61a5971dc6b7126242add7a407854b02af050310662ec8349affd0`
+
+The manifest identifies that same commit and tree
+`cbb488e6f8d98569b3048d6c9c1d37584753a43f`. The following original
+screenshots were individually inspected for the proposed executive review
+sequence. Each retains the fictional-use notices and contains no PNG metadata
+fields reported by the inspection library. They are historical fictional
+acceptance evidence, not screenshots of a live installation.
+
+| Review sequence | Original screenshot | What it demonstrates |
+| --- | --- | --- |
+| 1. Family application | `customer-workspace-family.png` | Saved annual draft, two selected children, financial and document navigation |
+| 2. Document handling | `customer-workspace-documents.png` | Fictional file intake, saved version and correction controls |
+| 3. Director workload | `customer-workspace-director.png` | School-scoped draft counts, simulated budget and case navigation |
+| 4. Need-aid planning | `director-saved-need-projection.png` | Hypothetical projection tied to financial and school-plan revisions; no binding award |
+
+Exact image digests, in the same order:
+
+```text
+e53c7f69985feb1255173cf802da9e886487c891230b0bfcf9c6e98b3fba1037  customer-workspace-family.png
+bb2dbfd1c527f41f0a683867e0de1942b9e9a4fb04b5e20ce013ba96f3b4fd9c  customer-workspace-documents.png
+3047c7c1b63d9f0f097461df65cdbe50c997e965213589a79da7440f8d8eb564  customer-workspace-director.png
+41c7c2287efec7cd8d00bd04e1961d937686870061b3604246813cce13b9ea89  director-saved-need-projection.png
+```
+
+The original artifact was observed to expire on December 14, 2026.
+Authorized reviewers may need repository access to download it; retain the
+approved evidence in an authorized location before expiry. Neither a digest
+match nor visual inspection is owner approval for external publication.
+Do not commit the images, publish marketing materials or remove their notices
+without exact-asset and audience approval. Refresh the evidence for the actual
+final candidate and distinguish a guided presentation from independent
+acceptance.
+
 ## 5. Operational transition
 
 A successor team should be able to reproduce the installation, verify the
@@ -110,6 +152,28 @@ measurements, complete scanner readiness and eleven environment gates remain
 unverified at the source baseline. Named responders, actual infrastructure
 costs, secret custody and contract details must be verified privately. No
 buyer access or permissions change is granted by this guide.
+
+### Successor-team acceptance sequence
+
+Use the existing installation and operating procedures rather than a second
+runbook or competing release ledger. The prospective successor records its
+own observed results in the authorized transition record.
+
+| Step | Successor responsibility | Required evidence before sign-off |
+| --- | --- | --- |
+| 1. Establish custody | Verify authorized repository access, the delivered commit and tree, administrative responsibility and branch protection. | Exact source identity; verified access and authority register; no shared credentials. |
+| 2. Reproduce the installation | Follow [offline acceptance packaging](RELEASE_PACKAGING.md) in an isolated supported Python environment. Verify the archive, manifest and wheel hashes before installation. | Checksum verification, dependency installation without an index, dependency check and exact-source startup logs. |
+| 3. Verify engineering controls | Run the documented foundation checks and fictional browser journeys or review fresh trusted evidence for the delivered source. | Exact-commit results; recorded exceptions; no substitution of stale evidence. |
+| 4. Demonstrate application behavior | Exercise the approved fictional family and director journeys and scope-denial controls using the documented demonstration. | Observed application, evidence, assessment and decision readback; no live payment or customer data. |
+| 5. Verify operations | Follow the restricted-runtime and release acceptance procedures for authorized environment admission, recovery, monitoring and rollback. | Target-specific evidence, including observed recovery objectives, scanner readiness and actual role boundaries. |
+| 6. Resolve commercial and legal dependencies | Reconcile source rights, notices, contracts, infrastructure costs, integration holds and authorized support ownership privately. | Approved disposition of obligations and costs; separate provider and deployment authorizations. |
+| 7. Record acceptance | Reconcile remaining findings against the canonical readiness ledger and obtain the designated owner's decision. | Exact-version acceptance record with responsible reviewers, dates and outstanding conditions. |
+
+Use only fictional records until the applicable release gates are satisfied.
+Do not transfer private keys or credentials through the repository, browser
+artifacts or transaction documentation. Arrange secure authorized custody and
+rotation separately. A successful offline installation is one transition
+milestone, not authorization to deploy or process real applications.
 
 ### Acceptance rule
 
