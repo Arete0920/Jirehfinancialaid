@@ -37,6 +37,8 @@ The [November 29 application checkpoint](https://github.com/Arete0920/Jirehfinan
 
 | Resource | Purpose |
 | --- | --- |
+| [Acquisition review guide](https://github.com/Arete0920/Jirehfinancialaid/blob/main/docs/ACQUISITION_REVIEW.md) | Technical due diligence, component evidence, product showcase and ownership transition |
+| [Architecture and partner guardrails](https://github.com/Arete0920/Jirehfinancialaid/blob/main/docs/STANDALONE_PARTNER_ARCHITECTURE.md) | System, domain and lifecycle diagrams; independent operation boundaries |
 | [Production readiness ledger](docs/PRODUCTION_READINESS.md) | Current scope, dated verification, gates and release authority |
 | [Guided demonstration](docs/LOCAL_BROWSER_DEMO.md) | Local, presenter-led fictional walkthrough |
 | [Offline acceptance package](docs/RELEASE_PACKAGING.md) | Exact-commit source and dependency verification |
