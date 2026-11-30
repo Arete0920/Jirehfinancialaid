@@ -6,23 +6,25 @@
 <meta name="robots" content="noindex,nofollow">
 <title>Jireh | Fictional annual planning</title>
 <style nonce="{{ csp_nonce }}">
-:root{font-family:system-ui,sans-serif;background:#f5f7f6;color:#1b3430}
-body{margin:0}
+:root{font-family:var(--jireh-body);background:var(--jireh-ivory);color:var(--jireh-ink)}
+body{margin:0}header{padding:20px max(20px,calc((100% - 920px)/2))}
 main{max-width:960px;margin:auto;padding:28px 20px 64px}
-a{color:#17634f}
-section{background:#fff;border:1px solid #d8e4df;border-radius:10px;margin:22px 0;padding:20px}
+a{color:var(--jireh-evergreen)}
+section{background:var(--jireh-white);border:1px solid var(--jireh-border);border-radius:10px;margin:22px 0;padding:20px}
 .table-scroll{overflow-x:auto}
 table{border-collapse:collapse;width:100%;text-align:right;font-variant-numeric:tabular-nums}
-th,td{padding:8px 10px;border-bottom:1px solid #d8e4df}
+th,td{padding:8px 10px;border-bottom:1px solid var(--jireh-border)}
 th:first-child{text-align:left}
 label{display:block;font-weight:600}
 input,select,button{font:inherit;margin:4px 0 14px;padding:7px 10px}
-button{cursor:pointer;color:#fff;background:#17634f;border:1px solid #17634f;border-radius:5px}
+button{cursor:pointer;color:var(--jireh-white);background:var(--jireh-evergreen);border:1px solid var(--jireh-evergreen);border-radius:5px}
 dl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 24px}
 dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+{% include "jireh/brand_tokens.html" %}
 </style>
 </head>
 <body>
+<header>{% include "jireh/brand_logo.html" %}<span class="brand-context">LOCAL SYNTHETIC DEMO · NOT LIVE</span></header>
 <main>
 <nav><a href="{% url 'jireh_demo_director_summary' %}">Back to director workload</a></nav>
 <h1>Fictional planning scenario</h1>
