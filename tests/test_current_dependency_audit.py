@@ -20,6 +20,29 @@ class CurrentDependencyAuditTests(unittest.TestCase):
         self.assertTrue(all(pin["hashes"] for name, pin in pins.items()
                             if name != "playwright"))
 
+    def test_declared_sbom_is_deterministic_and_scope_limited(self):
+        pins = audit.collect_pins(audit.ROOT)
+        sha = "a" * 40
+        report = audit.declared_sbom(pins, sha)
+        self.assertEqual(report, audit.declared_sbom(dict(reversed(list(pins.items()))), sha))
+        self.assertEqual(report["bomFormat"], "CycloneDX")
+        self.assertEqual(report["specVersion"], "1.5")
+        self.assertEqual(report["metadata"]["component"]["version"], sha)
+        components = {item["name"]: item for item in report["components"]}
+        self.assertEqual(set(components), set(pins))
+        for name, item in components.items():
+            self.assertEqual(item["version"], pins[name]["version"])
+            self.assertEqual(item["purl"], f"pkg:pypi/{name}@{pins[name]['version']}")
+            self.assertNotIn("hashes", item)
+            self.assertNotIn("licenses", item)
+        self.assertNotIn("dependencies", report)
+        self.assertIn({"name": "jireh:declaration:platform", "value": "Windows only"},
+                      components["tzdata"]["properties"])
+        self.assertIn({"name": "jireh:declaration:hash-lock", "value": "version only"},
+                      components["playwright"]["properties"])
+        with self.assertRaises(ValueError):
+            audit.declared_sbom(pins, "main")
+
     def test_parse_extras_markers_and_continuations(self):
         h1, h2 = "a" * 64, "b" * 64
         content = (

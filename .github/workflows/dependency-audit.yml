@@ -38,6 +38,8 @@ jobs:
         if: always()
         with:
           name: current-python-dependency-evidence
-          path: artifacts/current-dependency-evidence.json
+          path: |
+            artifacts/current-dependency-evidence.json
+            artifacts/declared-python-sbom.cdx.json
           retention-days: 14
           if-no-files-found: warn

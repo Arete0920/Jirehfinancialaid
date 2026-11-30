@@ -1,0 +1,46 @@
+name: Jireh engineering assurance
+on:
+  workflow_run:
+    workflows:
+      - "Jireh foundation checks"
+      - "Jireh repository presentation"
+      - "Jireh offline release bundle"
+      - "Jireh synthetic browser acceptance"
+      - "Jireh current dependency evidence"
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  checks: read
+jobs:
+  evidence:
+    name: Exact-commit engineering assurance snapshot
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s tests -p 'test_engineering_assurance.py' -v
+      - name: Collect read-only check evidence
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          python scripts/engineering_assurance.py --repo "$GITHUB_REPOSITORY" --sha "$SOURCE_SHA"
+          cat artifacts/assurance/engineering-assurance.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: engineering-assurance-${{ github.event.workflow_run.head_sha || github.sha }}
+          path: artifacts/assurance/
+          retention-days: 14
+          if-no-files-found: error
