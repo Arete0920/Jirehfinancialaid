@@ -66,6 +66,41 @@ def collect_pins(root):
     return result
 
 
+def declared_sbom(pins, sha):
+    """CycloneDX inventory of declared Python pins, not an installed-system BOM."""
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("Invalid checkout SHA")
+    components = []
+    for name, pin in sorted(pins.items()):
+        version = pin["version"]
+        purl = f"pkg:pypi/{name}@{version}"
+        properties = [
+            {"name": "jireh:declaration:source", "value": pin["source"]},
+            {"name": "jireh:declaration:hash-lock",
+             "value": "wheel allowlist" if pin["hashes"] else "version only"},
+        ]
+        # Alternative platform wheel hashes are not the hash of one installed component.
+        if name == "tzdata":
+            properties.append({"name": "jireh:declaration:platform", "value": "Windows only"})
+        components.append({
+            "type": "library", "name": name, "version": version,
+            "bom-ref": purl, "purl": purl, "properties": properties,
+        })
+    return {
+        "bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+        "metadata": {
+            "component": {"type": "application", "name": "Jireh Financial Aid",
+                          "version": sha, "bom-ref": f"jireh:{sha}"},
+            "properties": [
+                {"name": "jireh:inventory:scope", "value": "Declared Python pins only"},
+                {"name": "jireh:inventory:limitations",
+                 "value": "Installed versions, dependency graph, licenses, native libraries, browser binaries and workflow actions are not established."},
+            ],
+        },
+        "components": components,
+    }
+
+
 def request_json(url, body=None):
     data = None if body is None else json.dumps(body).encode("utf-8")
     request = Request(
@@ -133,13 +168,25 @@ def release_evidence(name, version, hashes, release, current):
 
 
 def main():
-    pins = collect_pins(ROOT)
-    keys = sorted((name, pin["version"]) for name, pin in pins.items())
     sha = subprocess.check_output(
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True,
     ).strip()
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("Invalid checkout SHA")
+    # Do not attribute modified declaration files to the immutable checkout.
+    for path in (*MANIFESTS, BROWSER):
+        tracked = subprocess.check_output(
+            ["git", "-C", str(ROOT), "show", f"{sha}:{path}"],
+        )
+        if tracked != (ROOT / path).read_bytes():
+            raise ValueError("Dependency declarations differ from checkout")
+    pins = collect_pins(ROOT)
+    keys = sorted((name, pin["version"]) for name, pin in pins.items())
+    out = ROOT / "artifacts/current-dependency-evidence.json"
+    out.parent.mkdir(exist_ok=True)
+    sbom = out.with_name("declared-python-sbom.cdx.json")
+    sbom.write_text(json.dumps(declared_sbom(pins, sha), indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8")
     findings = advisories(keys, request_json("https://api.osv.dev/v1/querybatch", {
         "queries": [{"package": {"ecosystem": "PyPI", "name": name}, "version": version}
                     for name, version in keys],
@@ -164,8 +211,6 @@ def main():
             "Operating-system, native library, container and workflow-action evidence is separate.",
         ],
     }
-    out = ROOT / "artifacts/current-dependency-evidence.json"
-    out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print("Checkout:", sha)
     print("Package pins:", len(packages))
@@ -185,5 +230,6 @@ def main():
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (HTTPError, URLError, ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+    except (HTTPError, URLError, ValueError, OSError, KeyError, TypeError, AttributeError,
+            subprocess.CalledProcessError) as exc:
         raise SystemExit("Current dependency evidence incomplete: " + type(exc).__name__) from None
