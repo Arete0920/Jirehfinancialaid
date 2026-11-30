@@ -26,6 +26,7 @@ CONTEXTS = (
 SHA = re.compile(r"[0-9a-f]{40}")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 MAX_BYTES = 4_000_000
+OUTPUT_DIR = Path(__file__).resolve().parents[1] / "artifacts" / "assurance"
 
 
 def validate_identity(repo, sha):
@@ -128,15 +129,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
     parser.add_argument("--sha", required=True)
-    parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     report = build_report(args.repo, args.sha, fetch_checks(args.repo, args.sha, os.environ.get("GITHUB_TOKEN")),
                           datetime.now(timezone.utc).isoformat())
-    args.output.mkdir(parents=True, exist_ok=True)
-    (args.output / "engineering-assurance.json").write_text(
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    (OUTPUT_DIR / "engineering-assurance.json").write_text(
         json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     markdown = render_markdown(report)
-    (args.output / "engineering-assurance.md").write_text(markdown, encoding="utf-8")
+    (OUTPUT_DIR / "engineering-assurance.md").write_text(markdown, encoding="utf-8")
     print(markdown)
     # Success means the evidence snapshot was collected, not that all checks passed.
     return 0

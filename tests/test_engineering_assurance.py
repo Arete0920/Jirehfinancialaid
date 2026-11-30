@@ -60,6 +60,9 @@ class EngineeringAssuranceTests(unittest.TestCase):
             with self.subTest(runs=runs, count=count), self.assertRaises(ValueError):
                 self.report(*runs, count=count)
 
+    def test_output_directory_is_fixed(self):
+        self.assertEqual(assurance.OUTPUT_DIR, _PATH.parents[1] / "artifacts" / "assurance")
+
     def test_identity_validation(self):
         for repo, sha in (("example/../x", self.sha), (self.repo, "main"), ("a/..", self.sha)):
             with self.subTest(repo=repo, sha=sha), self.assertRaises(ValueError):
