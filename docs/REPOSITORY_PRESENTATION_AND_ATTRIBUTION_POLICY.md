@@ -9,7 +9,7 @@
 
 Present Jireh as an independently engineered financial-aid product, evaluated on its actual capabilities, source quality, security, test evidence, documentation, and human accountability. Software-development assistants, AI systems, and other automation may be used under owner direction. Tool use neither defines the product's identity nor transfers product ownership or release authority.
 
-Avoid unnecessary AI, model, assistant, vendor, or tool branding in public and maintained first-party repository language. **This is a presentation rule, not permission to conceal facts or falsify provenance.** Do not claim the code is entirely human-written, that assistance was never used, or that an automated review is independent human approval when those claims are not established.
+Require zero unnecessary AI, model, assistant, vendor, or tool branding in maintained first-party repository language and all customer-facing and buyer-facing deliverables. Keep necessary discussion in the smallest appropriate governance or disclosure surface; describe product behavior and verified evidence, not the drafting method. **This is a presentation rule, not permission to conceal facts or falsify provenance.** Do not claim the code is entirely human-written, that assistance was never used, or that an automated review is independent human approval when those claims are not established.
 
 ## 2. Covered surfaces
 
@@ -28,7 +28,7 @@ Describe what the software **does**, what is **implemented**, how it was **verif
 - Do not attribute product ownership, architecture authority, acceptance, security sign-off, or release decisions to a development assistant or workflow.
 - Do not present a bot, code-generation tool, static analyzer, or passing CI job as a human reviewer or as certification of production readiness.
 - Do not add unearned human co-author credits, fabricated review identities, unsupported provenance, or claims of independent human approval.
-- Do not add model/provider names to ordinary first-party documentation or PR narratives solely to explain how text or code was drafted.
+- Do not add model/provider names, coding-assistant labels, or development-method branding to ordinary first-party documentation or PR narratives solely to explain how text or code was drafted. Do not suppress genuine, material facts to satisfy this rule.
 
 These restrictions do **not** prohibit using development tools, citing genuine third-party dependencies, or discussing real technical functionality when necessary.
 
@@ -69,6 +69,8 @@ The solo-owner review path must say when independent human review is **unavailab
 - Record necessary factual references by exact location, line, matched term and full-line digest in the gate's reviewed-reference registry. Record assets by path and exact Git object, or uploaded release assets by release ID, asset ID and exact SHA-256 digest. Each record must cite a factual reason and actual owner decision. A changed reference or object needs renewed review. Never manufacture an approval to pass CI.
 - The required foundation job continues to enforce tracked content and applicable pull-request narratives. The separate presentation workflow checks repository name, description, topics and homepage, and applicable first-party issue or published release narratives. Its issue/release results are alerts, not branch-protection or prepublication approvals. Owner-adopted external issue guidance must also be reviewed.
 - Before publishing or materially editing a release, screenshot, external description, presentation, document or buyer-facing material, inventory the actual artifact and its version; review wording, visual content, metadata, embedded third-party attribution and any material technical or contractual disclosure. Record the reviewed version, reviewer, date, findings, disposition and owner decision in the maintained project record. Re-run the repository presentation workflow on metadata changes that do not otherwise trigger it. Do not treat a post-publication check as approval to publish.
+- Source packaging must enforce the same filename, content and exact-object review rules on the archived revision before emitting the source archive or manifest. The technical acceptance bundle retains the governance policy and required provenance; it is not a customer distribution. Any future customer distribution must separately inventory its actual contents, preserve required notices and material disclosures, and omit unrelated internal governance where appropriate.
+- Keep the landing page focused on current product scope, evidence and release status. Historical development detail remains available at its original revision; the canonical readiness ledger remains authoritative. Buyer materials must distinguish implemented functionality, verified fictional acceptance and untested target-environment gates.
 - Do not claim comprehensive compliance if an external artifact inventory, a relevant contextual claim, an owner decision or exact-version review is missing. The owner validates approval references; a machine cannot establish an independent human approval from text.
 
 ### Baseline review — November 26, 2026
@@ -83,7 +85,7 @@ This standard is fully operational for Jireh only when:
 
 - The policy is accepted onto the governed default branch.
 - Current maintained public and first-party materials have been reviewed and prohibited promotional references corrected or individually dispositioned without corrupting factual records.
-- Enforced checks cover tracked first-party content and prospective PR title/body language; repository metadata and nontext assets have a documented review path.
+- Enforced checks cover tracked first-party content, the exact packaged source and prospective PR title/body language; repository metadata and nontext assets have a documented review path.
 - Exceptions retain factual provenance, legal attribution, and material AI/model disclosures where applicable.
 - The owner can identify the current exact-commit evidence and the remaining limitations without claiming more than has been verified.
 

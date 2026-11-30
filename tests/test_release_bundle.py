@@ -4,11 +4,13 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 _SPEC = importlib.util.spec_from_file_location(
     "build_release_bundle", Path(__file__).resolve().parents[1] / "scripts/build_release_bundle.py",
 )

@@ -8,6 +8,8 @@ import subprocess
 import tarfile
 import tempfile
 
+from ci import repository_presentation_gate as presentation
+
 
 PATHS = (
     "README.md", "manage.py", "requirements.txt", "requirements-webauthn-ci.txt",
@@ -42,17 +44,17 @@ def build_bundle(repo, revision, output):
         raise ValueError("Revision must identify a commit")
     tree = _git(repo, "rev-parse", revision + "^{tree}").decode().strip()
     entries = _git(repo, "ls-tree", "-r", "-z", revision, "--", *PATHS)
-    expected = set()
+    expected = {}
     for entry in entries.split(b"\0"):
         if not entry:
             continue
         info, name = entry.split(b"\t", 1)
-        mode, kind, _ = info.split()
+        mode, kind, oid = info.split()
         path = PurePosixPath(name.decode("utf-8"))
         if (kind != b"blob" or mode not in (b"100644", b"100755")
                 or path.is_absolute() or ".." in path.parts):
             raise ValueError("Unsafe tracked source entry")
-        expected.add(str(path))
+        expected[str(path)] = (mode.decode('ascii'), oid.decode('ascii'))
     if not all(path in expected or any(p.startswith(path + "/") for p in expected) for path in PATHS):
         raise ValueError("Required source paths missing")
     output.mkdir(parents=True, exist_ok=True)
@@ -81,8 +83,12 @@ def build_bundle(repo, revision, output):
                 blob = _git(repo, "cat-file", "blob", revision + ":" + relative)
                 if digest != hashlib.sha256(blob).hexdigest():
                     raise ValueError("Archived content differs from tracked blob")
+                mode, oid = expected[relative]
+                findings, _ = presentation.object_violations(relative, oid, mode, blob)
+                if findings:
+                    raise ValueError("Packaged source presentation policy: " + "; ".join(findings))
                 records[relative] = digest
-        if set(records) != expected:
+        if set(records) != set(expected):
             raise ValueError("Archive does not contain the complete selected source")
         evidence = {"schema": 1, "purpose": "offline-source-acceptance", "commit": revision,
                     "tree": tree, "archive_sha256": _digest(staged), "files": records,

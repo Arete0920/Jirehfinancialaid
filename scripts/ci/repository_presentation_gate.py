@@ -44,6 +44,11 @@ BRANDING = re.compile(
     r'open[\s_-]?ai|chat[\s_-]?gpt|codex|copilot|anthropic|claude|gemini|'
     r'deepseek|perplexity|gpt(?:[-_ ]?\d[\w.-]*)?|llms?|'
     r'ai|artificial[\s_-]+intelligence|generative[\s_-]+ai|'
+    r'tabnine|code[\s_-]?whisperer|windsurf|aider|'
+    r'amazon[\s_-]+q[\s_-]+developer|cursor[\s_-]+(?:editor|assistant)|'
+    r'large[\s_-]+language[\s_-]+models?|'
+    r'(?:coding|development)[\s_-]+assistants?|agentic[\s_-]+(?:coding|development)|'
+    r'vibe[\s_-]+coding|machine[\s_-]+generated[\s_-]+code|'
     r'autonomous[\s_-]+engineer|'
     r'(?:entirely|wholly|fully|100\s*%)\s+human[-\s]+(?:written|authored|developed|built)'
     r')(?![A-Za-z0-9])',
@@ -96,6 +101,22 @@ def _decode_text(raw: bytes) -> str | None:
     return text
 
 
+def object_violations(rel: str, oid: str, mode: str,
+                      raw: bytes | None) -> tuple[list[str], bool]:
+    """Apply the same exact-object controls to a tracked or packaged blob."""
+    violations = _reference_violations(rel, rel, filename=True)
+    text = _decode_text(raw) if raw is not None else None
+    requires_review = (
+        text is None or mode not in {'100644', '100755'} or
+        Path(rel).suffix.lower() in ASSET_SUFFIXES
+    )
+    if requires_review and not _reviewed(REVIEWED_ASSETS.get((rel, oid))):
+        violations.append(f'{rel}: media, nontext or link object requires recorded review ({oid})')
+    if text is not None and rel not in CONTROL_EXCEPTIONS:
+        violations.extend(_reference_violations(rel, text))
+    return violations, requires_review
+
+
 def tracked_violations(root: Path) -> tuple[list[str], int]:
     # Read the actual tracked Git objects, not mutable working-tree paths or symlink targets.
     listing = subprocess.check_output(['git', '-C', str(root), 'ls-files', '--stage', '-z'])
@@ -111,21 +132,12 @@ def tracked_violations(root: Path) -> tuple[list[str], int]:
         if stage != '0':
             violations.append(f'{rel}: unresolved Git index entry')
             continue
-        violations.extend(_reference_violations(rel, rel, filename=True))
-        text = None
+        raw = None
         if mode != '160000':  # A gitlink names a commit, not a blob.
             raw = subprocess.check_output(['git', '-C', str(root), 'cat-file', 'blob', oid])
-            text = _decode_text(raw)
-        requires_review = (
-            text is None or mode not in {'100644', '100755'} or
-            Path(rel).suffix.lower() in ASSET_SUFFIXES
-        )
-        if requires_review:
-            asset_count += 1
-            if not _reviewed(REVIEWED_ASSETS.get((rel, oid))):
-                violations.append(f'{rel}: media, nontext or link object requires recorded review ({oid})')
-        if text is not None and rel not in CONTROL_EXCEPTIONS:
-            violations.extend(_reference_violations(rel, text))
+        findings, requires_review = object_violations(rel, oid, mode, raw)
+        violations.extend(findings)
+        asset_count += int(requires_review)
     return violations, asset_count
 
 
