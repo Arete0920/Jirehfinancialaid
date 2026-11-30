@@ -2,7 +2,7 @@
 
 Advances [#48](https://github.com/Arete0920/Jirehfinancialaid/issues/48), especially source provenance and repeatable dependency installation. This is **offline acceptance evidence**, not a deployed customer application, a production image, a hosting selection or authorization to release.
 
-The source builder reads only the requested immutable Git commit. It checks every selected archived file against its tracked blob, refuses symlinks and missing required paths, and records the commit, tree, source archive SHA-256 and per-file digests. It does not include untracked files or working-tree edits. The selected source includes test/demo modules for acceptance and must not be treated as a hardened production distribution.
+The source builder reads only the requested immutable Git commit. It checks every selected archived file against its tracked blob, refuses symlinks and missing required paths, and records the commit, tree, source archive SHA-256 and per-file digests. It does not include untracked files or working-tree edits. Before emitting the archive and manifest, the builder applies the repository presentation guard to every verified selected blob and its path using the same exact-object review rules as the foundation check. The governance policy remains part of this technical acceptance bundle for transparent due diligence; a customer distribution requires its own reviewed inventory and applicable notices. The selected source includes test/demo modules for acceptance and must not be treated as a hardened production distribution.
 
 Run the builder in a Git checkout using Python 3.12:
 
