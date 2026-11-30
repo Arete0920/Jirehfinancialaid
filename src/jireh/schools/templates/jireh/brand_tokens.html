@@ -1,0 +1,40 @@
+/* Approved Jireh Brand Canon v1.0; November 30, 2026. Local font fallbacks; no network assets. */
+:root {
+  --jireh-evergreen: #123B32;
+  --jireh-gold: #C49B52;
+  --jireh-ivory: #F7F4ED;
+  --jireh-ink: #192B29;
+  --jireh-sage: #DDE9E2;
+  --jireh-white: #FFFFFF;
+  --jireh-muted: #53665F;
+  --jireh-border: #C9D5CE;
+  --jireh-success: #176449;
+  --jireh-warning: #8C5200;
+  --jireh-error: #A52C36;
+  --jireh-info: #215E87;
+  --jireh-control-border: #53665F;
+  --jireh-display: "EB Garamond", Georgia, serif;
+  --jireh-body: Lato, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --jireh-space-1: 8px;
+  --jireh-space-2: 16px;
+  --jireh-space-3: 24px;
+  --jireh-space-4: 32px;
+  --jireh-control-radius: 8px;
+  --jireh-card-radius: 12px;
+  --jireh-focus: #215E87;
+}
+:root { font-family: var(--jireh-body); color: var(--jireh-ink); background: var(--jireh-ivory); }
+header { background: var(--jireh-evergreen); color: var(--jireh-white); border-bottom: 3px solid var(--jireh-gold); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+header > div, header > a { min-width: 0; max-width: 100%; }
+header svg[role="img"] { display: block; width: 280px; max-width: 100%; height: auto; }
+header .brand-tagline { color: var(--jireh-white); font-size: 14px; line-height: 20px; margin: 4px 0 0; font-weight: 400; }
+header .brand-context { color: var(--jireh-white); font-size: 14px; line-height: 20px; font-weight: 700; }
+header .brand-inner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; width: 100%; }
+header .pill { background: var(--jireh-sage); color: var(--jireh-evergreen); white-space: normal; }
+h1 { font: 400 clamp(28px, 4vw, 36px)/1.22 var(--jireh-display); letter-spacing: 0; }
+h2 { font-family: var(--jireh-body); }
+h3 { font-family: var(--jireh-body); }
+:focus-visible { outline: 2px solid var(--jireh-focus); outline-offset: 2px; }
+header :focus-visible { outline-color: var(--jireh-gold); }
+input:not([type="checkbox"]):not([type="radio"]), select, textarea { border-color: var(--jireh-control-border); }
+@media (max-width: 600px) { header { padding: 20px; } header .brand-inner { gap: 12px; } }

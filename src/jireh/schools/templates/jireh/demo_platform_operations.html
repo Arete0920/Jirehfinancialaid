@@ -4,18 +4,19 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Jireh | Fictional platform operations</title>
 <style nonce="{{ csp_nonce }}">
-:root{color-scheme:light;font-family:system-ui,-apple-system,sans-serif;color:#173f35;background:#f5f8f6}
-*{box-sizing:border-box}body{margin:0}header{background:#123b32;color:white;padding:22px max(24px,6vw);display:flex;justify-content:space-between;gap:15px;flex-wrap:wrap}
+:root{color-scheme:light;font-family:var(--jireh-body);color:var(--jireh-ink);background:var(--jireh-ivory)}
+*{box-sizing:border-box}body{margin:0}header{background:var(--jireh-evergreen);color:white;padding:22px max(24px,6vw);display:flex;justify-content:space-between;gap:15px;flex-wrap:wrap}
 main{max-width:1120px;margin:auto;padding:34px 24px}h1{font-size:clamp(26px,4vw,39px);margin:8px 0}p{line-height:1.6}
-.small{font-size:13px;color:#536d64}.notice{padding:15px;border:1px solid #d9ad6b;background:#fffaf0;border-radius:8px;margin:20px 0}
+.small{font-size:13px;color:var(--jireh-muted)}.notice{padding:15px;border:1px solid var(--jireh-gold);background:#fffaf0;border-radius:8px;margin:20px 0}
 table{width:100%;border-collapse:collapse;background:white;box-shadow:0 2px 20px #123b3210}
-th,td{text-align:left;padding:15px;border-bottom:1px solid #e2ebe5}th{background:#eaf4ed;font-size:13px}
-.panel{padding:20px;border:1px solid #d6e6dc;border-radius:10px;background:white;margin-top:20px}
-a{color:#216247}strong{font-weight:700}@media(max-width:760px){table{display:block;overflow-x:auto}}
+th,td{text-align:left;padding:15px;border-bottom:1px solid var(--jireh-border)}th{background:var(--jireh-sage);font-size:13px}
+.panel{padding:20px;border:1px solid var(--jireh-border);border-radius:10px;background:white;margin-top:20px}
+a{color:var(--jireh-evergreen)}strong{font-weight:700}@media(max-width:760px){table{display:block;overflow-x:auto}}
+{% include "jireh/brand_tokens.html" %}
 </style>
 </head>
 <body>
-<header><strong>JIREH. · PLATFORM OPERATIONS</strong><span>LOCAL SYNTHETIC DEMO · NOT LIVE</span></header>
+<header>{% include "jireh/brand_logo.html" %}<strong class="brand-context">PLATFORM OPERATIONS</strong><span>LOCAL SYNTHETIC DEMO · NOT LIVE</span></header>
 <main>
 <p class="small">Arete-only fictional operator preview</p>
 <h1>School readiness overview</h1>
