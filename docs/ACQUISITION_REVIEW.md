@@ -82,14 +82,15 @@ license or ownership conclusion is asserted by this guide.
   versions matched the accompanying audit; that report contained zero
   public OSV advisory matches. Full external schema validation was not
   established. These findings are limited to that revision and scope.
-- The [synchronized installed-component package](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46428602124/artifacts/15384625771)
-  for PR #202 head `4527e9cc94c501da9dde54320d30924c01b24c5e`
-  records 11 installed Python components matched to downloaded wheels,
-  plus the environment bootstrap tool separately. Independent archive
-  inspection matched all 14 checksum entries, all wheel digests and all
-  listed wheel notice digests. Five focused inventory tests passed. This
-  is a PR evidence record, not a claim of protected-main or final release
-  acceptance. The Linux wheelhouse is not the full installed environment.
+- The [protected-main installed-component package](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46433922139/artifacts/15387270636)
+  for `4f08801bb4ee48f076cc31f9ee12a1481cf7e03d` records 11 installed
+  Python components matched to downloaded wheels, plus the environment
+  bootstrap tool separately. Independent download and archive inspection
+  matched the recorded ZIP digest, all 14 checksum entries, all 11 wheel
+  digests and all 18 recorded notice-file digests. Five focused inventory
+  tests passed. This evidence applies to that protected-main revision,
+  not a later candidate or a commercial release. The Linux wheelhouse
+  is not the full installed environment.
 - Some components declare licenses only through legacy metadata or
   classifiers; several include additional notices. In particular, the
   inspected packages `psycopg` and `psycopg-binary` declare
