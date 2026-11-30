@@ -34,8 +34,17 @@ and the actual release ledger; match commit, event, job result and artifacts.
 Record only observed coverage and quality metrics; a test count is not a
 coverage percentage. Missing, stale, skipped or failed evidence is not green.
 Retain source and evidence securely beyond ordinary artifact expiration.
-An automated cross-workflow scorecard and signed attestations remain future
-work; this index intentionally does not manufacture either.
+The [engineering assurance workflow](https://github.com/Arete0920/Jirehfinancialaid/actions/workflows/engineering-assurance.yml)
+now generates exact-commit JSON and Markdown snapshots after existing main
+workflows complete. The [first observed report](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46428612830/artifacts/15384140991)
+was generated for protected commit `6d9c4bba892f6c1e77c81a32406780b57d04225c`
+on November 30. Its seven regression tests passed. The report correctly
+showed passing, pending and not-observed checks at its collection time.
+A successful reporting job does not mean all engineering checks passed.
+Use a fresh snapshot after the final candidate's required workflows and
+quality analysis complete; review the underlying check runs and the
+canonical release ledger. Signed build attestations, coverage percentages
+and target acceptance are separate evidence, not inferred from this report.
 
 ## 2. Architecture and security
 
@@ -54,7 +63,7 @@ remain separate acceptance obligations.
 | Declared Python component inventory | CycloneDX JSON emitted by the existing dependency evidence workflow; not an installed-system inventory |
 | Public advisory and wheel evidence | `current-dependency-evidence.json` from that workflow; verify the exact source SHA |
 | Reused CROWN components | [Original reuse register](CROWN_REUSE_EVIDENCE.md) and [additional reuse audit](CROWN_ADDITIONAL_REUSE_AUDIT.md) |
-| Third-party license and notice completeness | Obtain installed artifact metadata and applicable notices; reconcile licenses and obligations privately |
+| Installed Python components and notices | Review the exact-candidate offline bundle's installed-component report, where available; reconcile licenses and obligations privately |
 | Ownership and transfer rights | Owner and counsel confirm actual rights, assignments, retained rights and transfer restrictions; not established by repository authorship alone |
 | Release integrity | Verify source archive, dependency checksums and exact commit; a checksum is not a signed attestation |
 
@@ -64,6 +73,39 @@ dependency graph or license clearance. The buyer must receive the relevant
 complete inventory and notices for the actual distribution. Preserve accurate
 authorship, historical provenance and legally required disclosures. No
 license or ownership conclusion is asserted by this guide.
+
+### Dated supply-chain evidence and remaining obligations
+
+- The [protected-main dependency artifact](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46383047799/artifacts/15359751358)
+  for `dfce0731068709968761588bcfb039970a80482a` was downloaded and its
+  ZIP digest matched the GitHub record. All 13 declared component names and
+  versions matched the accompanying audit; that report contained zero
+  public OSV advisory matches. Full external schema validation was not
+  established. These findings are limited to that revision and scope.
+- The [synchronized installed-component package](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/46428602124/artifacts/15384625771)
+  for PR #202 head `4527e9cc94c501da9dde54320d30924c01b24c5e`
+  records 11 installed Python components matched to downloaded wheels,
+  plus the environment bootstrap tool separately. Independent archive
+  inspection matched all 14 checksum entries, all wheel digests and all
+  listed wheel notice digests. Five focused inventory tests passed. This
+  is a PR evidence record, not a claim of protected-main or final release
+  acceptance. The Linux wheelhouse is not the full installed environment.
+- Some components declare licenses only through legacy metadata or
+  classifiers; several include additional notices. In particular, the
+  inspected packages `psycopg` and `psycopg-binary` declare
+  LGPL-3.0-only. Review distribution and native-library obligations with
+  qualified counsel; do not treat metadata or zero advisory matches as
+  license clearance.
+- The November 30 repository inspection observed public visibility and
+  no detected repository license or root license file. No ownership,
+  grant of rights or transfer conclusion follows. Confirm the intended
+  repository access model, actual ownership and appropriate notices with
+  the owner and counsel before transaction delivery. Do not independently
+  change repository visibility or adopt a license.
+- The inspected tree contains CODEOWNERS but no dedicated security
+  reporting policy. Establish an authorized private vulnerability-reporting
+  channel and documented response ownership before customer operation;
+  do not publish confidential contacts or findings without approval.
 
 ## 4. Product showcase
 
@@ -132,6 +174,23 @@ without exact-asset and audience approval. Refresh the evidence for the actual
 final candidate and distinguish a guided presentation from independent
 acceptance.
 
+### Product strengths for buyer review
+
+The following are observable product design characteristics, not claims of
+market exclusivity or comparative superiority.
+
+| Strength | Reviewable evidence |
+| --- | --- |
+| Independent operation | Standalone runtime and architecture guide; no required SIS dependency |
+| School-specific financial aid | Published school policies, annual household scope, and [five-category assessment contract](FIVE_BUCKET_ASSESSMENT_CONTRACT.md) |
+| Multi-child annual application | Family journey and one school/household/year obligation |
+| Evidence integrity | Encrypted financial records, original submission preservation and controlled corrections |
+| Explainable school decisions | Versioned evidence, director review, planning and decision history within the recorded fictional scope |
+
+The commercial fee policy is distinct from pricing rights for software
+licensing, support or an acquisition. Do not imply a commercial licensing
+model or revenue forecast not separately authorized and substantiated.
+
 ## 5. Operational transition
 
 A successor team should be able to reproduce the installation, verify the
@@ -174,6 +233,21 @@ Do not transfer private keys or credentials through the repository, browser
 artifacts or transaction documentation. Arrange secure authorized custody and
 rotation separately. A successful offline installation is one transition
 milestone, not authorization to deploy or process real applications.
+
+### Acquisition review closeout
+
+| Workstream | Current evidence | Still required for a final buyer delivery |
+| --- | --- | --- |
+| Assurance | Automated snapshot and existing protected checks | Final exact-main evidence and a refreshed complete report; independent security and target acceptance remain separate |
+| Architecture | System, domain and lifecycle maps with source links | Successor review of actual schema, target topology and applicable threat model |
+| Supply chain and rights | Declared inventory and installed-wheel evidence | Final exact-main package, full distribution inventory, external format validation, legal notices and confirmed transfer rights |
+| Product showcase | Inspected historical fictional screen selection | Review of actual final candidate; exact-asset and audience approval before external distribution |
+| Transition | Seven-stage successor sequence and existing procedures | Independent successor installation and authorized operational exercises; privately confirmed costs, access, rights and obligations |
+
+The five workstreams organize existing implementation and evidence. They
+do not expand the release cutline or close product, security or provider
+issues. Check the [current open issues](https://github.com/Arete0920/Jirehfinancialaid/issues)
+and the canonical readiness ledger before every delivery.
 
 ### Acceptance rule
 
