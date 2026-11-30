@@ -5,6 +5,8 @@ on:
     paths:
       - "scripts/build_release_bundle.py"
       - "tests/test_release_bundle.py"
+      - "scripts/inspect_installed_components.py"
+      - "tests/test_installed_component_evidence.py"
       - "docs/RELEASE_PACKAGING.md"
       - ".github/workflows/release-bundle.yml"
       - "requirements*.txt"
@@ -13,6 +15,8 @@ on:
     paths:
       - "scripts/build_release_bundle.py"
       - "tests/test_release_bundle.py"
+      - "scripts/inspect_installed_components.py"
+      - "tests/test_installed_component_evidence.py"
       - "docs/RELEASE_PACKAGING.md"
       - ".github/workflows/release-bundle.yml"
       - "requirements*.txt"
@@ -40,6 +44,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
           python -m unittest discover -s tests -p test_release_bundle.py -v
+          python -m unittest discover -s tests -p test_installed_component_evidence.py -v
           python scripts/build_release_bundle.py --revision "$RELEASE_SHA" --output artifacts/offline-bundle
           mkdir -p "$RUNNER_TEMP/jireh-acceptance"
           tar -xf artifacts/offline-bundle/jireh-source.tar -C "$RUNNER_TEMP/jireh-acceptance"
@@ -55,7 +60,8 @@ jobs:
           "$py" -m pip install --no-index --find-links "$bundle/wheels" --only-binary=:all: --require-hashes \
             -r "$source/requirements.txt" -r "$source/requirements-webauthn-ci.txt"
           "$py" -m pip check
-          (cd "$bundle" && sha256sum jireh-source.tar source-evidence.json wheels/*.whl > SHA256SUMS && sha256sum -c SHA256SUMS)
+          "$py" -I "$GITHUB_WORKSPACE/scripts/inspect_installed_components.py"
+          (cd "$bundle" && sha256sum jireh-source.tar source-evidence.json installed-python-components.json wheels/*.whl > SHA256SUMS && sha256sum -c SHA256SUMS)
       - name: Verify packaged closed runtime (no deployment or database connection)
         run: |
           set -euo pipefail
