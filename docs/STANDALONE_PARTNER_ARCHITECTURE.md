@@ -10,7 +10,93 @@ implementation authorization or production approval.
 `src/jireh/financial_aid/fees.py`, and the standalone runtime settings.
 If any of those change, reconcile this document to the accepted `main` SHA.
 
-## Product boundaries already established
+## Current implementation map — November 30, 2026
+
+Source review baseline: [06b7cbb](https://github.com/Arete0920/Jirehfinancialaid/commit/06b7cbbb93b2ad3caf2d5bd1241df54412018322).
+The [production readiness ledger](PRODUCTION_READINESS.md) controls exact-version
+status and acceptance. The earlier architecture constraints below are historical
+design context, not current implementation status. The [acquisition review guide](ACQUISITION_REVIEW.md)
+indexes assurance, transfer and product demonstration evidence.
+
+```mermaid
+flowchart LR
+    F[Family browser] --> C[Restricted customer surface]
+    D[School director browser] --> C
+    O[Authorized operator] --> A[Restricted operator surface]
+    C --> R[Customer database role]
+    A --> S[Operator database role]
+    R --> P[(PostgreSQL)]
+    S --> P
+    C --> E[Encrypted document storage]
+    C --> M[Document scanner]
+    W[Offline fictional worker] --> P
+```
+
+This diagram depicts the documented restricted fictional profile, not an
+approved hosted topology. The ordinary closed runtime exposes only health
+and readiness; the disposable workstation demonstration is separate.
+Customer and operator processes use distinct configuration and database
+roles. Admission, role grants, storage and scanner behavior are specified in
+[restricted runtime documentation](RESTRICTED_ACCEPTANCE_RUNTIME.md).
+
+### Principal domain relationships
+
+```mermaid
+flowchart TD
+    School --> Year[Academic year]
+    School --> Household
+    School --> Student
+    Household --> Link[Scoped student relationship]
+    Student --> Link
+    Household --> Application[Annual aid application]
+    Year --> Application
+    Application --> Selection[Selected children]
+    Application --> Evidence[Versioned financial and document evidence]
+    Application --> Consent[Consent and review evidence]
+    Application --> Payment[Annual fee obligation]
+    Application --> Decision[Assessment and director decision]
+```
+
+This is a conceptual domain view, not a physical schema or a statement that
+every relationship is directly represented by a single foreign key. The
+model and migration source establishes actual cardinality and constraints.
+Application uniqueness is school, household and year scoped. Access depends
+on explicit authorization, not merely on a student relationship.
+
+### Application lifecycle and trust boundaries
+
+```mermaid
+flowchart LR
+    Draft --> Review
+    Review --> Pending[Pending payment]
+    Pending --> Gate{Authoritative settlement}
+    Gate -->|Not confirmed| Pending
+    Gate -->|Confirmed in permitted scope| Submitted
+    Submitted --> Assessment
+    Assessment --> Decision
+    Submitted --> Correction[Versioned correction request]
+```
+
+The settlement, submitted snapshot, correction and decision paths are exercised
+within the recorded fictional scope. Real payment collection and live final
+submission remain unauthorized. No external system or browser response can
+substitute for authoritative settlement. Preserve original submitted evidence
+and scoped decision history when corrections are made. Refer to the
+[release procedures](RELEASE_ACCEPTANCE_PROCEDURES.md) and readiness ledger.
+
+### Architecture review priorities
+
+| Boundary | Primary source | Remaining review |
+| --- | --- | --- |
+| Tenant and household identity | `src/jireh/schools/models.py`, migrations and restricted SQL | Target role admission and institutional identity |
+| Financial evidence and decisions | `src/jireh/financial_aid/` | Final candidate readback, privacy and live policy acceptance |
+| Restricted process and storage | `src/jireh/runtime/` | Target TLS, scanner readiness, backup and recovery measurements |
+| External connections | Partner guardrails below | Separate provider authorization, integration design and testing |
+
+Do not infer a production topology, external interface, approved retention
+period or live decision authority from this map.
+
+## Historical design constraints — November 22 baseline
 
 1. **Jireh is an independent product.** It must function without CROWN or
    another SIS. Any future SIS or tuition connection is optional and must not
