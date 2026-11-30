@@ -156,11 +156,13 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
         self.assertEqual(family_response.status, 200)
         self.assertEqual(family_response.header_value("referrer-policy"), "same-origin")
         for grade in ("Elementary", "Middle"):
-            page.get_by_role("button", name=f"Include {grade}").click()
-            expect(page.get_by_text(f"{1 if grade == 'Elementary' else 2} selected", exact=True)).to_be_visible()
+            page.get_by_role("checkbox", name=f"Include {grade} Fictional", exact=True).check()
+        page.get_by_role("button", name="Save selected students", exact=True).click()
+        expect(page.locator("#selected-count")).to_have_text("2 selected")
         page.get_by_role("button", name="Remove Elementary", exact=True).click()
         expect(page.locator("#selected-count")).to_have_text("1 selected")
-        page.get_by_role("button", name="Include Elementary again", exact=True).click()
+        page.get_by_role("checkbox", name="Include Elementary Fictional again", exact=True).check()
+        page.get_by_role("button", name="Save selected students", exact=True).click()
         expect(page.locator("#selected-count")).to_have_text("2 selected")
         for width in (320, 390, 768, 1280):
             page.set_viewport_size({"width": width, "height": 900})

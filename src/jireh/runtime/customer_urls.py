@@ -29,7 +29,7 @@ from .customer_onboarding import (
 )
 
 from jireh.financial_aid.family_views import family_annual_draft
-from jireh.financial_aid.student_views import remove_student, selected_students, select_student
+from jireh.financial_aid.student_views import remove_student, selected_students, select_student, select_students
 from jireh.financial_aid.views import staff_application_detail, staff_application_index
 from jireh.schools.views import household_detail, household_students
 
@@ -170,6 +170,7 @@ urlpatterns = [
     path(_HOUSEHOLD + "students/", customer_core_only(household_students), name="jireh_customer_students"),
     path(_DRAFT, customer_core_only(family_annual_draft), name="jireh_customer_draft"),
     path(_DRAFT + "students/", customer_core_only(selected_students), name="jireh_customer_selected"),
+    path(_DRAFT + "students/include/", customer_core_only(select_students), name="jireh_customer_select_batch"),
     path(_DRAFT + "students/<uuid:student_id>/", customer_core_only(select_student), name="jireh_customer_select"),
     path(_DRAFT + "students/<uuid:student_id>/reselect/<uuid:after_selection_id>/",
          customer_core_only(select_student), name="jireh_customer_reselect"),

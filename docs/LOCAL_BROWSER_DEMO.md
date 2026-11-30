@@ -72,7 +72,7 @@ exact-candidate evidence and separate owner approval.
 
 | Chapter | Presenter action | Required saved observation |
 | --- | --- | --- |
-| 1. Family workspace | Choose **Family applicant**, then **Open family financial workspace** and Sample Family. Create the annual draft and include Jordan and Taylor. | One DRAFT, two included children; no second login. |
+| 1. Family workspace | Choose **Family applicant**, then **Open family financial workspace** and Sample Family. Create the annual draft, check **Select all available students**, and choose **Save selected students**. Verify Jordan and Taylor are both included. | One DRAFT, two included children; no second login. |
 | 2. Fictional financial information | Open the financial questionnaire. Use the fictional inputs below; save, reopen and verify the persisted values. | A saved revision and the same four financial sections. |
 | 3. Documents and review | Download the generated sample PDF from Manage supporting documents, select that same sample and save it. Download the saved PDF to verify it, then review the application. Confirm the saved fictional review and record the fictional rehearsal receipt. | Current review confirmed; fictional receipt recorded; final submission unavailable; $55 annual fee is disclosure only. |
 | 4. School director | Sign out, choose Return to presenter guide, select **School A director**, then **Open director financial workspace** and Synthetic Christian Academy. Open the saved case. | One household draft, two selected links, current assessment evidence and a calculated fictional need when all prerequisites are met. No combined binding recommendation. |

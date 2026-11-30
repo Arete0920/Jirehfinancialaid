@@ -72,8 +72,13 @@ class CustomerPortalTests(TransactionTestCase):
         args = (self.school.pk, self.household.pk, self.year.pk, child.pk)
         mutation = reverse("jireh_workspace_select", args=args)
         self.assertEqual(mutation, reverse("jireh_customer_select", args=args))
-        self.assertContains(self.get(client, self.family()), mutation)
+        batch = reverse("jireh_workspace_select_batch", args=args[:3])
+        self.assertEqual(batch, reverse("jireh_customer_select_batch", args=args[:3]))
+        self.assertContains(self.get(client, self.family()), batch)
         token = self.get(client, reverse("jireh_customer_csrf")).json()["csrf_token"]
+        self.assertEqual(client.post(batch, {"student": [str(child.pk)]}, secure=True,
+                                     HTTP_HOST=fixtures.RP, HTTP_ORIGIN=fixtures.ORIGIN,
+                                     HTTP_X_CSRFTOKEN=token).status_code, 200)
         self.assertEqual(self.post(client, mutation, {}, token).status_code, 200)
         self.assertContains(self.get(client, self.family()), "1 selected")
         HouseholdAccess.objects.filter(user=self.parent).update(is_active=False)

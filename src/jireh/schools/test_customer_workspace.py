@@ -9,7 +9,7 @@ from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from jireh.financial_aid.models import (
-    AidApplication, AidApplicationStudent, SyntheticQuestionnaireDraft,
+    AidApplication, AidApplicationStudent, AidAuditEvent, SyntheticQuestionnaireDraft,
     SyntheticQuestionnaireEvent, SyntheticAidOffer, SyntheticAidSubmission,
 )
 from jireh.financial_aid.synthetic_submission import record_synthetic_demo_submission
@@ -112,6 +112,74 @@ class CustomerWorkspaceTests(TestCase):
         case = self._get(director, "jireh_workspace_case",
                          self.scope[0], self.scope[2], draft.json()["id"])
         self.assertContains(case, 'id="case-child-count">2</strong>')
+
+    def _batch_setup(self):
+        family = self._client("parent")
+        self._get(family, "jireh_workspace_family", *self.scope)
+        self.assertEqual(self._post(family, "jireh_workspace_draft", *self.scope).status_code, 200)
+        url = reverse("jireh_workspace_family", args=self.scope) + "students/include/"
+        return family, url
+
+    def _batch_post(self, family, url, students, *, csrf=True):
+        headers = {"HTTP_X_CSRFTOKEN": family.cookies["csrftoken"].value} if csrf else {}
+        return family.post(url, {"student": students}, secure=True,
+                           HTTP_REFERER="https://testserver/workspace/", **headers)
+
+    def test_batch_include_three_children_and_idempotent_retry(self):
+        family, url = self._batch_setup()
+        third = Student.objects.create(school_id=self.scope[0], first_name="Morgan", last_name="Sample")
+        link_student_to_household(school_id=self.scope[0], household_id=self.scope[1], student_id=third.pk)
+        ids = [str(student.pk) for student in (self.fixture["student_a1"], self.fixture["student_a2"], third)]
+        self.assertContains(self._get(family, "jireh_workspace_family", *self.scope), url)
+        for _ in range(2):
+            self.assertEqual(self._batch_post(family, url, ids).status_code, 200)
+        self.assertEqual(AidApplication.objects.count(), 1)
+        self.assertEqual(set(str(pk) for pk in AidApplicationStudent.objects.active().values_list(
+            "household_student__student_id", flat=True)), set(ids))
+        self.assertEqual(AidAuditEvent.objects.filter(action=AidAuditEvent.ACTION_STUDENT_SELECTED).count(), 3)
+        self.assertContains(self._get(family, "jireh_workspace_family", *self.scope), "3 selected")
+        questionnaire = self._get(family, "jireh_workspace_questionnaire", *self.scope)
+        self.assertContains(questionnaire, "Student selection for aid is separate from household member declarations.")
+
+    def test_batch_rejects_invalid_cross_school_and_revoked_requests_without_partial_writes(self):
+        family, url = self._batch_setup()
+        child = str(self.child.pk)
+        other = str(Student.objects.get(school=self.fixture["school_b"]).pk)
+        for values, status in (([], 400), ([child, child], 400), ([child, "bad-id"], 400),
+                               ([child, other], 404)):
+            with self.subTest(values=values):
+                self.assertEqual(self._batch_post(family, url, values).status_code, status)
+                self.assertFalse(AidApplicationStudent.objects.exists())
+                self.assertFalse(AidAuditEvent.objects.filter(action=AidAuditEvent.ACTION_STUDENT_SELECTED).exists())
+        self.assertEqual(self._batch_post(family, url, [child], csrf=False).status_code, 403)
+        director = self._client("director_a")
+        self._get(director, "jireh_workspace")
+        self.assertEqual(self._batch_post(director, url, [child]).status_code, 404)
+        revoke_household_access(actor=self.fixture["director_a"], school_id=self.scope[0],
+                                household_id=self.scope[1], subject_user_id=self.fixture["parent"].pk)
+        self.assertEqual(self._batch_post(family, url, [child]).status_code, 404)
+        self.assertFalse(AidApplicationStudent.objects.exists())
+
+    def test_batch_reselect_requires_exact_history_and_respects_receipt_lock(self):
+        family, url = self._batch_setup()
+        child, sibling = str(self.child.pk), str(self.fixture["student_a2"].pk)
+        self.assertEqual(self._batch_post(family, url, [child]).status_code, 200)
+        first = AidApplicationStudent.objects.get()
+        self.assertEqual(self._post(family, "jireh_workspace_remove", *self.scope, first.pk).status_code, 200)
+        self.assertEqual(self._batch_post(family, url, [sibling, child]).status_code, 409)
+        self.assertEqual(AidApplicationStudent.objects.count(), 1)
+        self.assertFalse(AidApplicationStudent.objects.active().exists())
+        command = f"{child}:{first.pk}"
+        for _ in range(2):
+            self.assertEqual(self._batch_post(family, url, [sibling, command]).status_code, 200)
+        self.assertEqual(AidApplicationStudent.objects.active().count(), 2)
+        self.assertEqual(AidApplicationStudent.objects.count(), 3)
+        record_synthetic_demo_submission(user=self.fixture["parent"], school_id=self.scope[0],
+                                         household_id=self.scope[1], academic_year_id=self.scope[2],
+                                         accuracy_attested=True)
+        self.assertEqual(self._batch_post(family, url, [child]).status_code, 409)
+        self.assertNotContains(self._get(family, "jireh_workspace_family", *self.scope), url)
+        self.assertEqual(AidApplicationStudent.objects.count(), 3)
 
     def test_home_lists_explicit_grants_only(self):
         family = self._client("parent")

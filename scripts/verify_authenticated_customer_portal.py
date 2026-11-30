@@ -67,8 +67,9 @@ def main():
         f = SimpleNamespace()
         DirectorSessionTests.setUp(f)
         year = AcademicYear.objects.create(school=f.school,name='2027-28',start_date=date(2027,8,1),end_date=date(2028,6,30))
-        child = Student.objects.create(school=f.school,first_name='Fictional',last_name='Child')
-        link_student_to_household(school_id=f.school.pk,household_id=f.household.pk,student_id=child.pk)
+        for name in ('Fictional', 'Jordan', 'Taylor'):
+            child = Student.objects.create(school=f.school,first_name=name,last_name='Child')
+            link_student_to_household(school_id=f.school.pk,household_id=f.household.pk,student_id=child.pk)
         new = get_user_model().objects.create_user(username='portal-browser-new',password=PASSWORD)
         _, invite = issue_household_invitation(actor=f.actor,school_id=f.school.pk,household_id=f.household.pk,email='browser@example.invalid')
         _, mailbox = issue_mailbox_challenge(user=new,email='browser@example.invalid')
@@ -125,10 +126,19 @@ def main():
                 page.get_by_role('link',name='Fictional family — Fictional A · 2027-28').click()
                 expect(page.get_by_text('No draft exists for this year.')).to_be_visible();page.get_by_role('button',name='Create annual draft').click()
                 expect(page.get_by_text('DRAFT — saved')).to_be_visible(timeout=15000)
-                page.get_by_role('button',name='Include Fictional').click();expect(page.get_by_text('1 selected')).to_be_visible(timeout=15000)
+                page.get_by_role('checkbox',name='Include Fictional Child',exact=True).check()
+                page.get_by_role('button',name='Save selected students',exact=True).click()
+                expect(page.locator('#selected-count')).to_have_text('1 selected')
+                page.get_by_role('checkbox',name='Select all available students').check()
+                expect(page.get_by_role('checkbox',name='Include Jordan Child',exact=True)).to_be_checked()
+                expect(page.get_by_role('checkbox',name='Include Taylor Child',exact=True)).to_be_checked()
+                page.get_by_role('button',name='Save selected students',exact=True).click()
+                expect(page.locator('#selected-count')).to_have_text('3 selected')
+                page.reload()
+                expect(page.locator('#selected-count')).to_have_text('3 selected')
                 assert _database_readback(lambda: AidApplicationStudent.objects.filter(
                     application__academic_year_id=year.pk,
-                ).count()) == 1
+                ).count()) == 3
                 expect(page.get_by_text('Open financial questionnaire')).to_have_count(0)
                 assert page.goto(director_url).status == 403
                 page.goto(origin + '/customer/')
@@ -146,8 +156,8 @@ def main():
                 page.get_by_role('button',name='Verify security key').click()
                 expect(page.get_by_role('heading',name='Your workspace')).to_be_visible(timeout=15000)
                 page.get_by_role('link',name='Fictional A · 2027-28').click();expect(page.get_by_role('heading',name='Director workload')).to_be_visible()
-                expect(page.locator('#draft-total')).to_have_text('1');expect(page.locator('#child-total')).to_have_text('1')
-                page.get_by_role('link',name='Open case').click();expect(page.locator('#case-child-count')).to_have_text('1')
+                expect(page.locator('#draft-total')).to_have_text('1');expect(page.locator('#child-total')).to_have_text('3')
+                page.get_by_role('link',name='Open case').click();expect(page.locator('#case-child-count')).to_have_text('3')
                 expect(page.get_by_text('Record fictional',exact=False)).to_have_count(0)
                 assert not errors,errors
                 assert _database_readback(lambda: DirectorWebAuthnCredential.objects.values_list(

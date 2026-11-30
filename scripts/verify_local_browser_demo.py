@@ -125,9 +125,25 @@ def verify_customer_workspace(sync_playwright, expect, output, runner):
             page.unroute("**/workspace/family/**/draft/", phantom_create)
             page.get_by_role("button", name="Create annual draft").click()
             expect(page.locator("#draft-state")).to_have_text("DRAFT — saved")
-            page.get_by_role("button", name="Include Jordan").click()
-            expect(page.locator("#selected-count")).to_have_text("1 selected")
-            page.get_by_role("button", name="Include Taylor").click()
+            save_students = page.get_by_role("button", name="Save selected students", exact=True)
+            expect(save_students).to_be_disabled()
+            all_students = page.get_by_role("checkbox", name="Select all available students")
+            jordan = page.get_by_role("checkbox", name="Include Jordan Sample", exact=True)
+            taylor = page.get_by_role("checkbox", name="Include Taylor Sample", exact=True)
+            jordan.check()
+            expect(taylor).not_to_be_checked()
+            expect(all_students).not_to_be_checked()
+            all_students.check()
+            expect(jordan).to_be_checked()
+            expect(page.get_by_role("checkbox", name="Include Taylor Sample", exact=True)).to_be_checked()
+            expect(page.locator("#selected-count")).to_have_text("0 selected")
+            for width in (320, 390, 768, 1280):
+                page.set_viewport_size({"width": width, "height": 900})
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), f"Student picker overflow at {width}px"
+            page.screenshot(path=str(output / "customer-workspace-student-picker.png"), full_page=True)
+            with page.expect_response(lambda res: res.url.endswith("/students/include/") and res.request.method == "POST") as included:
+                save_students.click()
+            assert included.value.status == 200
             expect(page.locator("#selected-count")).to_have_text("2 selected")
             page.reload()
             expect(page.locator("#selected-count")).to_have_text("2 selected")

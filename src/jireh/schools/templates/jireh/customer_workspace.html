@@ -15,6 +15,8 @@ button,.button{background:var(--jireh-evergreen);color:white;border:0;border-rad
 button.secondary{background:var(--jireh-sage);color:var(--jireh-evergreen)}button:disabled{opacity:.6;cursor:not-allowed}header button{background:transparent;color:white;border:1px solid var(--jireh-border)}
 label{display:block;font-weight:650;margin-top:12px}input,select,textarea{font:inherit;border:1px solid var(--jireh-control-border);border-radius:6px;padding:10px;width:100%;margin:5px 0 14px}input[type=checkbox]{width:auto;margin:0 8px}.financial-row{padding:12px 0;border-bottom:1px solid var(--jireh-border)}.errorlist{color:var(--jireh-error)}
 .household-member{min-width:0}.member-reference{overflow-wrap:anywhere}
+.student-picker{min-width:0;border:1px solid var(--jireh-border);border-radius:8px;margin:12px 0;padding:12px 16px}
+.student-picker label{overflow-wrap:anywhere}.student-picker button{margin-top:16px}
 .login{max-width:440px;margin:24px auto}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
 .metric{min-width:0;overflow-wrap:anywhere;background:var(--jireh-sage);padding:15px;border-radius:8px}.metric strong{display:block;font-size:24px;font-variant-numeric:tabular-nums}.muted{color:var(--jireh-muted);font-size:14px}.tag{display:inline-block;border-radius:6px;background:var(--jireh-sage);padding:4px 8px;font-size:13px;font-weight:650}
 .scope{display:block;padding:12px;border-bottom:1px solid var(--jireh-border);text-decoration:none}.scope:hover{background:var(--jireh-sage)}
@@ -124,17 +126,28 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <section class="panel" aria-labelledby="children-included"><h2 id="children-included">Children included</h2>
 <p id="selected-count">{{ selected_count }} selected</p>
 {% if submitted %}<p class="muted">These children were included in the submitted application.</p>{% else %}<p class="muted">Include only the children applying for aid. Changing this roster requires a fresh application review.</p>{% endif %}
+{% if draft and not roster_locked and selected_count < children|length %}
+<form data-command="student-batch" method="post" action="{% url 'jireh_workspace_select_batch' household.school_id household.pk year.pk %}" id="student-batch">
+{% csrf_token %}
+<fieldset class="student-picker"><legend>Choose students to include</legend>
+<p class="muted">Select one, several or all available children, then save them together. Already included students stay included.</p>
+<label><input type="checkbox" id="student-select-all"> Select all available students</label>
+{% for child in children %}{% if not child.selected %}
+<label><input type="checkbox" name="student" value="{{ child.id }}{% if child.removed_selection_id %}:{{ child.removed_selection_id }}{% endif %}"> Include {{ child.first_name }} {{ child.last_name }}{% if child.removed_selection_id %} again{% endif %}</label>
+{% endif %}{% endfor %}
+<button type="submit" id="student-batch-save" disabled>Save selected students</button>
+</fieldset>
+</form>
+{% endif %}
 {% for child in children %}
+{% if child.selected or roster_locked or not draft %}
 <div class="row"><div><strong>{{ child.first_name }} {{ child.last_name }}</strong></div>
 {% if child.selected %}<div><span class="tag">Included</span>
 {% if child.selection_id %}<form data-command="mutation" method="post" action="{% url 'jireh_workspace_remove' household.school_id household.pk year.pk child.selection_id %}">{% csrf_token %}<button class="secondary" type="submit">Remove {{ child.first_name }}</button></form>{% endif %}</div>
 {% elif roster_locked %}<span class="muted">Roster locked by recorded receipt</span>
-{% elif child.removed_selection_id %}
-<form data-command="mutation" method="post" action="{% url 'jireh_workspace_reselect' household.school_id household.pk year.pk child.id child.removed_selection_id %}">{% csrf_token %}<button type="submit">Include {{ child.first_name }} again</button></form>
-{% elif draft %}
-<form data-command="mutation" method="post" action="{% url 'jireh_workspace_select' household.school_id household.pk year.pk child.id %}">{% csrf_token %}<button type="submit">Include {{ child.first_name }}</button></form>
 {% else %}<span class="muted">Create a draft first</span>{% endif %}
 </div>
+{% endif %}
 {% empty %}<p>No children are linked to this household.</p>{% endfor %}
 </section>
 {% if consent %}
@@ -346,6 +359,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if questionnaire_error %}<p class="notice" role="alert">{{ questionnaire_error }}</p>{% endif %}
 <form method="post" id="questionnaire-form">{% csrf_token %}{% if amendment_editor %}{{ correction_form.as_p }}{% else %}{{ revision_form.revision }}{{ revision_form.policy_sha256 }}{% endif %}
 <section class="panel"><h2>Household members and financial contributors</h2>
+<p class="muted">Student selection for aid is separate from household member declarations. Choose the children applying for aid on the <a href="{% url 'jireh_workspace_family' household.school_id household.pk year.pk %}">annual application</a>; the Linked student field identifies only this individual member, not all children of a parent.</p>
 <p class="muted">Optional for this fictional rehearsal. If you add household details, complete every member and choose Yes or No explicitly. Previously saved declarations must stay complete.</p>
 {{ household_formset.management_form }}{{ household_formset.non_form_errors }}
 {% for form in household_formset %}<fieldset class="household-member"><legend>Household member {{ forloop.counter }}</legend>{{ form.as_p }}</fieldset>{% endfor %}
@@ -722,6 +736,24 @@ for (const section of document.querySelectorAll("[data-financial-section]")) {
     add.disabled = index + 1 >= limit;
   });
 }
+const studentBatch = document.getElementById("student-batch");
+if (studentBatch) {
+  const choices = Array.from(studentBatch.querySelectorAll('input[name="student"]'));
+  const selectAll = document.getElementById("student-select-all");
+  const saveStudents = document.getElementById("student-batch-save");
+  const updateSelection = () => {
+    const checked = choices.filter(choice => choice.checked).length;
+    selectAll.checked = checked === choices.length;
+    selectAll.indeterminate = checked > 0 && checked < choices.length;
+    saveStudents.disabled = checked === 0 || document.body.dataset.pending === "yes";
+  };
+  selectAll.addEventListener("change", () => {
+    for (const choice of choices) choice.checked = selectAll.checked;
+    updateSelection();
+  });
+  for (const choice of choices) choice.addEventListener("change", updateSelection);
+  updateSelection();
+}
 for (const form of document.querySelectorAll("form[data-command]")) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -737,6 +769,8 @@ for (const form of document.querySelectorAll("form[data-command]")) {
     if (command === "login") {
       headers["Content-Type"] = "application/json";
       options.body = JSON.stringify({username:fields.get("username"), password:fields.get("password")});
+    } else if (command === "student-batch") {
+      options.body = fields;
     } else if (command === "document-upload") {
       const file = fields.get("document_file");
       const limit = {{ document_max_bytes|default:4096 }};
