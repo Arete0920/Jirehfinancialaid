@@ -377,7 +377,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </nav>
 <section class="panel" data-questionnaire-step="household" data-step-label="Household"><h2 tabindex="-1">Who is in your household?</h2>
 <p>Tell us about the people in your household and who helps support it.</p>
-<p class="muted">Choose the children applying for aid on the <a href="{% url 'jireh_workspace_family' household.school_id household.pk year.pk %}">annual application</a>. Linked student is only for identifying the individual member shown here.</p>
+<p class="muted">Student selection for aid is separate from household member declarations. Choose the children applying for aid on the <a href="{% url 'jireh_workspace_family' household.school_id household.pk year.pk %}">annual application</a>. Linked student is only for identifying the individual member shown here.</p>
 <p class="muted">Household details are optional in this fictional rehearsal. If you enter details, complete both member entries and answer Yes or No where asked. Previously saved declarations must stay complete.</p>
 {{ household_formset.management_form }}{{ household_formset.non_form_errors }}
 {% for form in household_formset %}<fieldset class="household-member"><legend>Household member {{ forloop.counter }}</legend>{{ form.as_p }}</fieldset>{% endfor %}
