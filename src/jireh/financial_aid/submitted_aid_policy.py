@@ -193,6 +193,46 @@ def project_questionnaire_policy(payload, *, member_ids):
     return policy, date.fromisoformat(financial["balance_date"])
 
 
+def validate_detailed_policy_attachment(payload, *, parent_policy_payload, parent_policy_id,
+                                        expected_parent_sha256, expected_attachment_sha256,
+                                        school_id, academic_year_id):
+    """Draft-only bridge to the existing school/year policy publication contract.
+
+    The caller must resolve the parent record and its digests from trusted
+    immutable storage after authorization. This validates content/scope only;
+    it does not publish, activate, authorize, assess, or permit submission.
+    """
+    from .detailed_financial_treatment import detailed_treatment_from_payload
+
+    exact(payload, ("schema", "parent_policy_id", "parent_policy_sha256",
+                    "treatment", "treatment_sha256"))
+    if payload["schema"] != "fictional-detailed-treatment-attachment-v1":
+        fail("detailed_policy_attachment_invalid")
+    uuid_value(parent_policy_id)
+    uuid_value(school_id)
+    uuid_value(academic_year_id)
+    for value in (expected_parent_sha256, expected_attachment_sha256,
+                  payload["parent_policy_sha256"], payload["treatment_sha256"]):
+        digest_value(value)
+    if (uuid_string(payload["parent_policy_id"]) != parent_policy_id
+            or payload["parent_policy_sha256"] != expected_parent_sha256
+            or policy_digest(parent_policy_payload) != expected_parent_sha256):
+        fail("detailed_policy_parent_mismatch")
+    try:
+        treatment = detailed_treatment_from_payload(
+            payload["treatment"], expected_sha256=payload["treatment_sha256"],
+            school_id=str(school_id), academic_year_id=str(academic_year_id),
+        )
+    except CandidateAssessmentError:
+        fail("detailed_policy_attachment_invalid")
+    financial = parent_policy_payload["financial"]
+    if (treatment.reporting_year != financial["reporting_year"]
+            or treatment.balance_date.isoformat() != financial["balance_date"]
+            or sha256(canonical(payload)).hexdigest() != expected_attachment_sha256):
+        fail("detailed_policy_attachment_mismatch")
+    return treatment
+
+
 def household_cost_supported(payload, student_count):
     """Expose the saved cost contract's capability without selecting a policy."""
     validate_policy(payload)

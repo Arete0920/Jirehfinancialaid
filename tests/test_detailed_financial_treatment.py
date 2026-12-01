@@ -1,13 +1,15 @@
 """Detailed intake treatment uses explicit scope, policy and complete evidence."""
 from dataclasses import replace
 from datetime import date
+import json
 from unittest import TestCase
 
 from jireh.financial_aid.assessment_contract import CandidateAssessmentError
 from jireh.financial_aid.detailed_financial_profile import PROFILE_VERSION
 from jireh.financial_aid.detailed_financial_treatment import (
     DetailedFieldTreatment, DetailedFinancialTreatmentPolicy, calculate_detailed_need_candidate,
-    detailed_treatment_digest, detailed_treatment_paths, project_detailed_finances,
+    detailed_treatment_digest, detailed_treatment_from_payload, detailed_treatment_paths,
+    detailed_treatment_payload, project_detailed_finances,
 )
 from jireh.financial_aid.regional_need import (
     FictionalLivingAllowance, FictionalLivingAllowanceTable, FictionalRegionalNeedPolicy,
@@ -73,6 +75,32 @@ class DetailedFinancialTreatmentTests(TestCase):
                       expected_policy_sha256=detailed_treatment_digest(rules),
                       school_id=_SCHOOL, academic_year_id=_YEAR, sources_distinct=True)
         return project_detailed_finances(**(params | overrides))
+
+    def test_policy_payload_roundtrip_and_binding(self):
+        policy = treatment()
+        payload = json.loads(json.dumps(detailed_treatment_payload(policy)))
+        binding = dict(expected_sha256=detailed_treatment_digest(policy),
+                       school_id=_SCHOOL, academic_year_id=_YEAR)
+        self.assertEqual(detailed_treatment_from_payload(payload, **binding), policy)
+        for changed in (
+            {**binding, "expected_sha256": "0" * 64},
+            {**binding, "school_id": _YEAR},
+            {**binding, "academic_year_id": _SCHOOL},
+        ):
+            with self.assertRaises(CandidateAssessmentError):
+                detailed_treatment_from_payload(payload, **changed)
+        for altered in (
+            {**payload, "reporting_year": True},
+            {**payload, "balance_date": "20260630"},
+            {**payload, "expense_treatment": "DEDUCT_EVERY_EXPENSE"},
+            {**payload, "fields": list(reversed(payload["fields"]))},
+            {**payload, "fields": payload["fields"][:-1]},
+            {**payload, "fields": [payload["fields"][0]] + payload["fields"][:-1]},
+            {**payload, "unexpected": "value"},
+            {**payload, "secured_debt_mode": "FULL_BALANCE"},
+        ):
+            with self.subTest(altered=tuple(altered.keys())), self.assertRaises(CandidateAssessmentError):
+                detailed_treatment_from_payload(altered, **binding)
 
     def test_explicit_policy_and_paired_debt_cap(self):
         result = self.project()

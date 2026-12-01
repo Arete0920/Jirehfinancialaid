@@ -8,6 +8,7 @@ or permit submission. The existing regional allowance is applied exactly once.
 from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
+from hmac import compare_digest
 import json
 
 from .assessment_contract import CandidateAssessmentError, _uuid, _VERSION
@@ -134,9 +135,10 @@ def _validate_policy(policy):
     return rules
 
 
-def detailed_treatment_digest(policy):
+def detailed_treatment_payload(policy):
+    """Canonical JSON-safe representation; no implied approval or defaults."""
     rules = _validate_policy(policy)
-    payload = {
+    return {
         "version": policy.version,
         "school_id": policy.school_id,
         "academic_year_id": policy.academic_year_id,
@@ -145,11 +147,52 @@ def detailed_treatment_digest(policy):
         "secured_debt_mode": policy.secured_debt_mode,
         "missing_value_mode": policy.missing_value_mode,
         "profile_schema": PROFILE_VERSION,
-        "fields": sorted(rules.items()),
+        "fields": [list(item) for item in sorted(rules.items())],
         "expense_treatment": "REGIONAL_ALLOWANCE_ONLY",
         "business_treatment": "RECONCILE_REPORTED_HOUSEHOLD_SHARE_V1",
     }
-    return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def detailed_treatment_digest(policy):
+    return sha256(json.dumps(detailed_treatment_payload(policy), sort_keys=True,
+                             separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def detailed_treatment_from_payload(payload, *, expected_sha256, school_id, academic_year_id):
+    """Reconstruct exact reviewed bytes with an independently supplied digest.
+
+    A matching digest authenticates content identity, not the caller's authority
+    or evidence. The eventual persistence path must authorize the school/year
+    and read the independently approved digest from its immutable record.
+    """
+    names = {"version", "school_id", "academic_year_id", "reporting_year", "balance_date",
+             "secured_debt_mode", "missing_value_mode", "profile_schema", "fields",
+             "expense_treatment", "business_treatment"}
+    if type(payload) is not dict or set(payload) != names:
+        _fail("detailed_treatment_payload_invalid")
+    if (type(payload["balance_date"]) is not str or type(payload["fields"]) is not list
+            or len(payload["fields"]) != len(_MONEY_PATHS)):
+        _fail("detailed_treatment_payload_invalid")
+    try:
+        valuation = date.fromisoformat(payload["balance_date"])
+    except ValueError:
+        _fail("detailed_treatment_payload_invalid")
+    if any(type(row) is not list or len(row) != 2 or any(type(item) is not str for item in row)
+           for row in payload["fields"]):
+        _fail("detailed_treatment_payload_invalid")
+    policy = DetailedFinancialTreatmentPolicy(
+        payload["school_id"], payload["academic_year_id"], payload["version"],
+        payload["reporting_year"], valuation, payload["secured_debt_mode"], payload["missing_value_mode"],
+        tuple(DetailedFieldTreatment(*row) for row in payload["fields"]),
+    )
+    if detailed_treatment_payload(policy) != payload:
+        _fail("detailed_treatment_payload_invalid")
+    if (type(expected_sha256) is not str or len(expected_sha256) != 64
+            or any(c not in "0123456789abcdef" for c in expected_sha256)
+            or not compare_digest(detailed_treatment_digest(policy), expected_sha256)
+            or school_id != policy.school_id or academic_year_id != policy.academic_year_id):
+        _fail("detailed_treatment_policy_binding_mismatch")
+    return policy
 
 
 def _applicable(group, field, row):

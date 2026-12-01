@@ -93,3 +93,13 @@ rebuild the section buttons on blur. Explicit presence changes update the
 applicable sections. Values already entered in an inapplicable group remain
 visible for explicit correction. A valid detailed resume fragment selects
 the detailed questionnaire even when the saved financial section is empty.
+
+### Policy publication bridge (prepared, not activated)
+
+The detailed treatment can be reconstructed from canonical JSON only when an
+independently supplied expected digest and school/year match. The draft attachment
+validator binds it to an exact existing policy ID and payload digest, including
+reporting year and valuation date. This leaves existing v1/v2 policy bytes and
+historical calculations unchanged. This bridge is not a database publication,
+consent or submission authorization; those require reviewed policy choices and
+separately certified persistence and evidence integration.
