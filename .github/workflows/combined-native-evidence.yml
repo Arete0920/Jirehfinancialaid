@@ -1,0 +1,417 @@
+name: Jireh combined patched native runtime evidence
+
+on:
+  push:
+    branches: ["evidence/jireh-combined-native-20261201"]
+
+permissions:
+  contents: read
+
+jobs:
+  combined-native-evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Acquire and verify immutable upstream inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-native-evidence"
+          mkdir -p "$work" "$work/report" "$work/wheels"
+          cd "$work"
+          curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 180 \
+            https://github.com/openssl/openssl/releases/download/openssl-4.0.4/openssl-4.0.4.tar.gz \
+            -o openssl-4.0.4.tar.gz
+          curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 180 \
+            https://files.pythonhosted.org/packages/9d/af/182eb91b0df3fe75c4d9f26fe70684569566745f6ba7e5c9c73a862c5252/cryptography-50.0.2.tar.gz \
+            -o cryptography-50.0.2.tar.gz
+          curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 180 \
+            https://raw.githubusercontent.com/pyca/cryptography/4dda5c7fe4ae71b8925f2551910a0ef959df9c7a/.github/requirements/build-requirements.txt \
+            -o build-requirements.txt
+          printf '%s  %s\n' \
+            88224ea8adb1e1802465e2c9095decc7ab8b44b55b9bcf734745bfc2acfa4cd2 openssl-4.0.4.tar.gz \
+            7b46165bb56eb4704e2eaaf86f3c940d19154535d9b0ca7d6d590b04060e00d5 cryptography-50.0.2.tar.gz \
+            > report/source-checksums.txt
+          sha256sum -c report/source-checksums.txt
+          test "$(git hash-object build-requirements.txt)" = 5d3d08703eadd110dfece070ef03d6fefc414429
+          cp build-requirements.txt report/upstream-build-requirements.txt
+          { cat /etc/os-release; uname -m; python --version; rustc --version; cargo --version; gcc --version; perl -v; } > report/build-environment.txt
+          pkg-config --exists libffi
+      - name: Build patched OpenSSL in a private temporary prefix
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-native-evidence"
+          cd "$work"
+          tar -xzf openssl-4.0.4.tar.gz --no-same-owner --no-same-permissions
+          cd openssl-4.0.4
+          ./config no-shared -fPIC --prefix="$work/openssl" --libdir=lib
+          make -j "$(nproc)"
+          make install_sw
+          test -f "$work/openssl/lib/libcrypto.a"
+          test -f "$work/openssl/lib/libssl.a"
+          "$work/openssl/bin/openssl" version -a > "$work/report/openssl-build-version.txt"
+          grep -q '^OpenSSL 4\.0\.4 ' "$work/report/openssl-build-version.txt"
+      - name: Build an experimental source wheel using upstream locked tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-native-evidence"
+          cd "$work"
+          python -m venv build-venv
+          py="$work/build-venv/bin/python"
+          "$py" -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r build-requirements.txt
+          "$py" -m pip list --format=json > report/installed-build-components.json
+          export PATH="$work/build-venv/bin:$PATH"
+          test "$(command -v maturin)" = "$work/build-venv/bin/maturin"
+          maturin --version > report/maturin-version.txt
+          OPENSSL_DIR="$work/openssl" OPENSSL_STATIC=1 \
+            "$py" -m pip wheel --disable-pip-version-check --no-cache-dir --no-build-isolation --no-deps --no-index \
+              --wheel-dir "$work/wheels" cryptography-50.0.2.tar.gz
+          shopt -s nullglob
+          wheels=("$work"/wheels/cryptography-50.0.2-*.whl)
+          test "${#wheels[@]}" -eq 1
+          sha256sum "${wheels[0]}" | sed "s|$work/||" > report/experimental-wheel-checksum.txt
+      - name: Acquire and verify upstream source and build inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/jireh-libpq-evidence"
+          mkdir -p "$work"/{report,wheels}
+          cd "$work"
+          curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 180 \
+            https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz -o openssl-3.5.10.tar.gz
+          curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 180 \
+            https://download.postgresql.org/pub/source/v16.16/postgresql-16.16.tar.bz2 -o postgresql-16.16.tar.bz2
+          curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 60 \
+            https://download.postgresql.org/pub/source/v16.16/postgresql-16.16.tar.bz2.sha256 -o report/postgresql-upstream-checksum.txt
+          curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 60 \
+            https://files.pythonhosted.org/packages/58/53/bf15aa48cd6f0ad0039b9f48681d2e76e8564d413af47b13fab50dd03555/psycopg_c-3.3.6.tar.gz -o psycopg_c-3.3.6.tar.gz
+          printf '%s  %s\n' \
+            809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 openssl-3.5.10.tar.gz \
+            29c568426ad61c1b702c7d73505c43ca2c9fc5d97a8431d8d9049e731e319ff8 psycopg_c-3.3.6.tar.gz \
+            > report/source-checksums.txt
+          python - <<'PY'
+          import pathlib
+          import re
+          path = pathlib.Path("report/postgresql-upstream-checksum.txt")
+          match = re.fullmatch(r"([0-9a-f]{64})[ \t]+\*?postgresql-16\.16\.tar\.bz2\s*", path.read_text())
+          if match is None:
+              raise SystemExit("Unexpected upstream PostgreSQL checksum format")
+          with pathlib.Path("report/source-checksums.txt").open("a") as out:
+              out.write(match.group(1) + "  postgresql-16.16.tar.bz2\n")
+          PY
+          sha256sum --strict -c report/source-checksums.txt
+          { cat /etc/os-release; uname -m; python --version; gcc --version; make --version; } > report/build-environment.txt
+          cat > report/build-requirements.txt <<'EOF'
+          setuptools==83.0.0 --hash=sha256:29b23c360f22f414dc7336bb39178cc7bcbf6021ed2733cde173f09dba19abb3
+          wheel==0.48.0 --hash=sha256:3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab
+          packaging==26.2 --hash=sha256:5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e
+          EOF
+          cat > report/driver-requirements.txt <<'EOF'
+          psycopg==3.3.6 --hash=sha256:a1db9f7148b06a28606767efaca51fa6f9398c5c0a3810519be69d7000bdb631
+          typing-extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+          EOF
+      - name: Build OpenSSL in a temporary private prefix
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-libpq-evidence"
+          cd "$work"
+          tar -xzf openssl-3.5.10.tar.gz --no-same-owner --no-same-permissions
+          cd openssl-3.5.10
+          ./config shared --prefix="$work/openssl" --libdir=lib
+          make -j "$(nproc)"
+          make install_sw
+          LD_LIBRARY_PATH="$work/openssl/lib" "$work/openssl/bin/openssl" version -a > "$work/report/openssl-version.txt"
+          grep -q '^OpenSSL 3\.5\.10 ' "$work/report/openssl-version.txt"
+      - name: Preflight the temporary TLS certificate before PostgreSQL compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/jireh-libpq-evidence"
+          cd "$work"
+          export LD_LIBRARY_PATH="$work/openssl/lib"
+          export OPENSSL_CONF="$work/tls-fixture.cnf"
+          cat > "$OPENSSL_CONF" <<'EOF'
+          [req]
+          prompt = no
+          distinguished_name = fixture_dn
+          x509_extensions = fixture_tls
+          [fixture_dn]
+          CN = localhost
+          [fixture_tls]
+          subjectAltName = DNS:localhost,IP:127.0.0.1
+          basicConstraints = critical,CA:FALSE
+          keyUsage = critical,digitalSignature,keyEncipherment
+          extendedKeyUsage = serverAuth
+          EOF
+          ssl="$work/openssl/bin/openssl"
+          "$ssl" req -x509 -newkey rsa:2048 -noenc -days 1 -config "$OPENSSL_CONF" \
+            -keyout "$work/fixture-server.key" -out "$work/fixture-server.crt" \
+            2> >(tee "$work/report/certificate-generation.log" >&2)
+          test -s "$work/fixture-server.key"
+          test -s "$work/fixture-server.crt"
+          "$ssl" verify -CAfile "$work/fixture-server.crt" -verify_hostname localhost \
+            -purpose sslserver "$work/fixture-server.crt" | tee "$work/report/certificate-verification.txt"
+          if "$ssl" verify -CAfile "$work/fixture-server.crt" -verify_hostname wrong.invalid \
+              -purpose sslserver "$work/fixture-server.crt"; then
+            echo "Incorrect hostname accepted"
+            exit 1
+          fi
+          "$ssl" x509 -in "$work/fixture-server.crt" -noout -subject -dates -ext subjectAltName \
+            >> "$work/report/certificate-verification.txt"
+      - name: Build isolated PostgreSQL 16.16 and inspect native linkage
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-libpq-evidence"
+          cd "$work"
+          tar -xjf postgresql-16.16.tar.bz2 --no-same-owner --no-same-permissions
+          cd postgresql-16.16
+          CPPFLAGS="-I$work/openssl/include" \
+          LDFLAGS="-L$work/openssl/lib -Wl,-rpath,$work/openssl/lib" \
+          PKG_CONFIG_PATH="$work/openssl/lib/pkgconfig" \
+          LD_LIBRARY_PATH="$work/openssl/lib" \
+            ./configure --prefix="$work/pgsql" --with-ssl=openssl --without-icu --without-readline || {
+              cp config.log "$work/report/postgresql-config.log"
+              exit 1
+            }
+          make -j "$(nproc)"
+          make install
+          export LD_LIBRARY_PATH="$work/pgsql/lib:$work/openssl/lib"
+          "$work/pgsql/bin/pg_config" --version > "$work/report/postgresql-version.txt"
+          "$work/pgsql/bin/pg_config" --configure > "$work/report/postgresql-configure.txt"
+          grep -qx 'PostgreSQL 16.16' "$work/report/postgresql-version.txt"
+          ldd "$work/pgsql/lib/libpq.so.5" > "$work/report/libpq-linkage.txt"
+          grep -F "=> $work/openssl/lib/libssl.so.3 " "$work/report/libpq-linkage.txt"
+          grep -F "=> $work/openssl/lib/libcrypto.so.3 " "$work/report/libpq-linkage.txt"
+          sha256sum "$work/pgsql/lib/libpq.so.5" "$work/openssl/lib/libssl.so.3" "$work/openssl/lib/libcrypto.so.3" > "$work/report/native-checksums.txt"
+      - name: Build existing Psycopg C driver against the isolated client
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-libpq-evidence"
+          cd "$work"
+          python -m venv build-venv
+          py="$work/build-venv/bin/python"
+          "$py" -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r report/build-requirements.txt
+          export PATH="$work/build-venv/bin:$work/pgsql/bin:$PATH"
+          export LD_LIBRARY_PATH="$work/pgsql/lib:$work/openssl/lib"
+          test "$(command -v pg_config)" = "$work/pgsql/bin/pg_config"
+          "$py" -m pip wheel --disable-pip-version-check --no-build-isolation --no-deps --no-index --wheel-dir wheels psycopg_c-3.3.6.tar.gz
+          shopt -s nullglob
+          wheels=(wheels/psycopg_c-3.3.6-*.whl)
+          test "${#wheels[@]}" -eq 1
+          sha256sum "${wheels[0]}" > report/local-driver-wheel-checksum.txt
+          python -m venv probe-venv
+          probe="$work/probe-venv/bin/python"
+          "$probe" -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r report/driver-requirements.txt
+          sha256sum -c report/local-driver-wheel-checksum.txt
+          "$probe" -m pip install --disable-pip-version-check --no-index --no-deps "${wheels[0]}"
+          "$probe" -m pip check
+          "$probe" -m pip list --format=json > report/probe-components.json
+      - name: Check out exact Jireh application baseline
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: "9a297e37f420e5e2ea4573e408b71e68539669d1"
+          path: candidate
+          persist-credentials: false
+      - name: Install both verified source-build alternatives in one environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-libpq-evidence"
+          crypto="$RUNNER_TEMP/jireh-native-evidence"
+          source="$GITHUB_WORKSPACE/candidate"
+          test "$(git -C "$source" rev-parse HEAD)" = "9a297e37f420e5e2ea4573e408b71e68539669d1"
+          (cd "$crypto"; sha256sum -c report/experimental-wheel-checksum.txt)
+          (cd "$work"; sha256sum -c report/local-driver-wheel-checksum.txt)
+          cd "$work"
+          python -m venv combined-venv
+          py="$work/combined-venv/bin/python"
+          mkdir -p combined-wheelhouse
+          SOURCE_ROOT="$source" CRYPTO_ROOT="$crypto" "$py" - <<'PY'
+          import hashlib
+          import os
+          import pathlib
+          import re
+          import shutil
+
+          root = pathlib.Path(os.environ["SOURCE_ROOT"])
+          work = pathlib.Path.cwd()
+          crypto = pathlib.Path(os.environ["CRYPTO_ROOT"])
+          def single(directory, pattern):
+              files = list(directory.glob(pattern))
+              assert len(files) == 1, files
+              return files[0]
+          cw = single(crypto / "wheels", "cryptography-50.0.2-*.whl")
+          pw = single(work / "wheels", "psycopg_c-3.3.6-*.whl")
+          for wheel in (cw, pw):
+              shutil.copyfile(wheel, work / "combined-wheelhouse" / wheel.name)
+          core = (root / "requirements.txt").read_text()
+          assert core.count("psycopg[binary]==3.3.6") == 1
+          core = core.replace("psycopg[binary]==3.3.6", "psycopg==3.3.6")
+          core, removed = re.subn(r"(?m)^psycopg-binary==3\.3\.6(?:[^\n]*\\\n)*[^\n]*\n", "", core)
+          assert removed == 1 and "psycopg-binary==" not in core
+          extra = (root / "requirements-webauthn-ci.txt").read_text()
+          old = "cryptography==50.0.2 --hash=sha256:4061c0079120205fb760c58acab6443e217307dcf05e3702cf970e0689972856"
+          assert extra.count(old) == 1
+          downloads = core + "\n" + extra.replace(old, "")
+          (work / "download-lock.txt").write_text(downloads)
+          final = downloads + "\n"
+          final += "cryptography==50.0.2 --hash=sha256:" + hashlib.sha256(cw.read_bytes()).hexdigest() + "\n"
+          final += "psycopg-c==3.3.6 --hash=sha256:" + hashlib.sha256(pw.read_bytes()).hexdigest() + "\n"
+          (work / "report/combined-experimental-lock.txt").write_text(final)
+          (work / "report/combined-source-sha.txt").write_text("9a297e37f420e5e2ea4573e408b71e68539669d1\n")
+          PY
+          "$py" -m pip download --disable-pip-version-check --only-binary=:all: --require-hashes --no-deps \
+            --dest combined-wheelhouse -r download-lock.txt
+          "$py" -m pip install --disable-pip-version-check --no-index --find-links combined-wheelhouse \
+            --only-binary=:all: --require-hashes -r report/combined-experimental-lock.txt
+          "$py" -m pip check
+          "$py" -m pip list --format=json > report/combined-components.json
+      - name: Exercise combined native runtime, TLS and complete PostgreSQL regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/jireh-libpq-evidence"
+          cd "$work"
+          export LD_LIBRARY_PATH="$work/pgsql/lib:$work/openssl/lib"
+          export PSYCOPG_IMPL=c
+          python - <<'PY'
+          import pathlib
+          import secrets
+          import socket
+          with socket.socket() as sock:
+              sock.bind(("127.0.0.1", 5432))
+          pathlib.Path("fixture-password").write_text("ci-" + secrets.token_urlsafe(36) + "\n")
+          PY
+          "$work/pgsql/bin/initdb" -D "$work/data" --username=jireh_ci --auth-local=trust --auth-host=scram-sha-256 --pwfile="$work/fixture-password" --no-locale -E UTF8
+          export OPENSSL_CONF="$work/tls-fixture.cnf"
+          install -m 600 "$work/fixture-server.key" "$work/data/server.key"
+          install -m 644 "$work/fixture-server.crt" "$work/data/server.crt"
+          mkdir -m 700 "$work/socket"
+          printf '%s\n' "local all all trust" "hostssl all all 127.0.0.1/32 scram-sha-256" "hostnossl all all 127.0.0.1/32 reject" > "$work/data/pg_hba.conf"
+          "$work/pgsql/bin/pg_ctl" -D "$work/data" -l "$work/postgresql.log" -o "-h 127.0.0.1 -p 5432 -k $work/socket -c ssl=on" -w start || {
+            tail -n 60 "$work/postgresql.log" >&2 || true
+            exit 1
+          }
+          trap '"$work/pgsql/bin/pg_ctl" -D "$work/data" -m immediate -w stop' EXIT
+          "$work/pgsql/bin/createdb" -h "$work/socket" -p 5432 -U jireh_ci jireh_ci
+          export JIREH_POSTGRES_CI_ONLY=1
+          export JIREH_POSTGRES_CI_PASSWORD="$(cat "$work/fixture-password")"
+          export PGSSLMODE=verify-full PGSSLROOTCERT="$work/data/server.crt"
+          export PYTHONPATH="$GITHUB_WORKSPACE/candidate/src"
+          "$work/combined-venv/bin/python" - <<'PY'
+          import ctypes
+          import hashlib
+          import json
+          import pathlib
+          import re
+          import ssl
+          import importlib.util
+          import cryptography
+          from cryptography.hazmat.backends.openssl.backend import backend
+          from cryptography.hazmat.bindings import _rust
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          from cryptography.exceptions import InvalidTag
+          import psycopg
+          from psycopg import pq
+
+          root = pathlib.Path.cwd()
+          assert psycopg.__version__ == "3.3.6"
+          assert pq.__impl__ == "c"
+          assert pq.version() == 160016, pq.version()
+          assert importlib.util.find_spec("psycopg_binary") is None
+          assert ssl.OPENSSL_VERSION.startswith("OpenSSL 3.5.10 "), ssl.OPENSSL_VERSION
+          assert cryptography.__version__ == "50.0.2"
+          assert backend.openssl_version_text().startswith("OpenSSL 4.0.4 "), backend.openssl_version_text()
+          cipher = AESGCM(AESGCM.generate_key(bit_length=256))
+          nonce = b"fictional-12"
+          plaintext = b"synthetic combined runtime test"
+          encrypted = cipher.encrypt(nonce, plaintext, None)
+          assert cipher.decrypt(nonce, encrypted, None) == plaintext
+          try:
+              cipher.decrypt(nonce, encrypted[:-1] + bytes([encrypted[-1] ^ 1]), None)
+          except InvalidTag:
+              pass
+          else:
+              raise AssertionError("Modified ciphertext accepted")
+          expected = (root / "openssl/lib/libcrypto.so.3").resolve()
+          lib = ctypes.CDLL(str(expected))
+          lib.OpenSSL_version.argtypes = [ctypes.c_int]
+          lib.OpenSSL_version.restype = ctypes.c_char_p
+          version = lib.OpenSSL_version(0).decode("ascii")
+          assert re.match(r"^OpenSSL 3\.5\.10(?:\s|$)", version), version
+          params = dict(host="localhost", hostaddr="127.0.0.1", port=5432, dbname="postgres",
+                        user="jireh_ci", password=(root / "fixture-password").read_text().strip(),
+                        sslmode="verify-full", sslrootcert=str(root / "data/server.crt"), connect_timeout=5)
+          with psycopg.connect(**params) as conn:
+              assert conn.info.server_version == 160016
+              assert conn.execute("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()").fetchone() == (True,)
+              assert conn.execute("SELECT %s::int + %s::int", (19, 23)).fetchone() == (42,)
+              conn.execute("CREATE TEMP TABLE fixture_only (n integer)")
+              conn.commit()
+              conn.execute("INSERT INTO fixture_only VALUES (7)")
+              conn.rollback()
+              assert conn.execute("SELECT count(*) FROM fixture_only").fetchone() == (0,)
+          for overrides in ({"host": "wrong.invalid"}, {"sslmode": "disable"}):
+              try:
+                  with psycopg.connect(**(params | overrides)):
+                      raise AssertionError("Unexpectedly accepted insecure connection")
+              except psycopg.OperationalError:
+                  pass
+          maps = pathlib.Path("/proc/self/maps").read_text()
+          observed = {str(pathlib.Path(line.split()[-1]).resolve()) for line in maps.splitlines()
+                      if re.search(r"/lib(?:pq|ssl|crypto)\.so(?:\.\S+)?$", line.split()[-1])}
+          expected_libs = {str((root / path).resolve()) for path in
+                           ("pgsql/lib/libpq.so.5", "openssl/lib/libssl.so.3", "openssl/lib/libcrypto.so.3")}
+          assert observed == expected_libs, (observed, expected_libs)
+          report = {"purpose": "combined native runtime feasibility, not a deployable build",
+                    "source_commit": "9a297e37f420e5e2ea4573e408b71e68539669d1",
+                    "python_openssl": ssl.OPENSSL_VERSION,
+                    "cryptography_openssl": backend.openssl_version_text(),
+                    "cryptography_native_sha256": hashlib.sha256(pathlib.Path(_rust.__file__).read_bytes()).hexdigest(),
+                    "aesgcm_round_trip": "PASS", "modified_ciphertext_rejection": "PASS",
+                    "psycopg": psycopg.__version__, "implementation": pq.__impl__, "libpq": pq.version(),
+                    "openssl": version, "mapped_native_libraries": sorted(observed),
+                    "tls_verify_full": "PASS", "wrong_hostname_denied": "PASS", "plaintext_denied": "PASS",
+                    "parameterized_query": "PASS", "rollback": "PASS",
+                    "native_library_sha256": {str(pathlib.Path(p).name): hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest() for p in sorted(observed)},
+                    "jireh_full_acceptance": "NOT TESTED", "commercial_release_authorized": False}
+          (root / "report/tls-linkage-evidence.json").write_text(json.dumps(report, indent=2) + "\n")
+          print(json.dumps(report, indent=2))
+          PY
+          cd "$GITHUB_WORKSPACE/candidate"
+          test "$(git rev-parse HEAD)" = "9a297e37f420e5e2ea4573e408b71e68539669d1"
+          py="$work/combined-venv/bin/python"
+          export DJANGO_SETTINGS_MODULE=jireh.schools.postgres_test_settings
+          "$py" - <<'PY'
+          import django
+          django.setup()
+          from django.db import connection
+          assert connection.vendor == "postgresql"
+          with connection.cursor() as cursor:
+              cursor.execute("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
+              assert cursor.fetchone() == (True,)
+          PY
+          "$py" -m django makemigrations schools financial_aid --check --dry-run
+          "$py" -m django test jireh.schools jireh.financial_aid --verbosity=2 --noinput 2>&1 | tee "$work/report/combined-postgresql-tests.txt"
+          printf '%s\n' 'Combined PostgreSQL suite exited successfully; browser, installed package, hosted runtime and commercial release remain NOT TESTED.' > "$work/report/combined-regression-result.txt"
+      - name: Retain aggregate combined acceptance evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: combined-native-runtime-evidence
+          path: |
+            ${{ runner.temp }}/jireh-libpq-evidence/report/
+            ${{ runner.temp }}/jireh-native-evidence/report/
+          retention-days: 7
+          if-no-files-found: warn
