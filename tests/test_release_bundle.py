@@ -69,6 +69,7 @@ class ReleaseBundleTests(unittest.TestCase):
             "scripts/verify_local_browser_demo.py",
             "scripts/rehearse_synthetic_demo.py",
             "scripts/verify_restricted_runtime.py",
+            "scripts/verify_native_security.py",
             "docs/RELEASE_ACCEPTANCE_PROCEDURES.md",
             "docs/LOCAL_BROWSER_DEMO.md",
             "docs/LOCAL_ENCRYPTED_DOCUMENT_BACKEND.md",
