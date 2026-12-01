@@ -46,7 +46,11 @@ The offline bundle retains path-filtered PR validation and manual dispatch.
 Its automatic main build follows successful same-repository foundation CI on
 main, verifies the source is the exact current main commit at admission,
 and requires the six independent named, integration-pinned engineering
-checks on that SHA to pass. Missing, skipped, failed, ambiguous or pending
+checks on that SHA to pass. Both jobs check out the trusted workflow commit
+(`github.sha`); the completed workflow's event SHA is used only to reject a
+mismatch. A pull-request validation package now identifies GitHub's tested
+merge commit rather than the fork or PR head. Final protected-main artifacts
+continue to identify the exact main commit. Missing, skipped, failed, ambiguous or pending
 checks never admit an automatic build; pending checks receive a bounded
 recheck. A commit without path-triggered browser evidence may need manual
 dispatch after owner coordination. Chromium and dependency workflows retain
