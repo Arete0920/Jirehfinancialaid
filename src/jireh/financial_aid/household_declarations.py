@@ -50,10 +50,15 @@ def validate_household_declaration_shape(rows, *, authorized_member_ids):
 
 
 def validate_household_declarations(rows, *, authorized_member_ids,
-                                    authorized_student_link_ids, previous_rows=()):
+                                    authorized_student_link_ids, previous_rows=(), allow_roster_change=False):
     """New links need current scope; unchanged links retain their saved meaning."""
     normalized = validate_household_declaration_shape(rows, authorized_member_ids=authorized_member_ids)
-    if previous_rows and tuple(row["member_id"] for row in previous_rows) != authorized_member_ids:
+    if allow_roster_change:
+        links = [row["student_link_id"] for row in normalized if row["student_link_id"] is not None]
+        if len(links) != len(set(links)):
+            _invalid()
+    if (previous_rows and not allow_roster_change
+            and tuple(row["member_id"] for row in previous_rows) != authorized_member_ids):
         raise QuestionnaireValidationError("questionnaire_policy_binding_mismatch")
     current_links = frozenset(authorized_student_link_ids)
     previous_links = {row["member_id"]: row.get("student_link_id") for row in previous_rows}

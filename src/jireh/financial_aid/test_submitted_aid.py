@@ -663,6 +663,52 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.assertContains(client.get(url, secure=True), "12345.67")
             self.assertEqual(post({"revision": 2, "policy_sha256": payload["policy_sha256"]}).status_code, 400)
             self.assertEqual(read_fictional_questionnaire(**scope, key=key)[0], 2)
+
+            # One adult and three selected children, rather than the original
+            # fixed two slots. New declaration IDs are assigned by the server.
+            from jireh.schools.services import link_student_to_household
+
+            links = []
+            for index in range(3):
+                student = Student.objects.create(school_id=record.school_id,
+                    first_name=f"Fictional {index + 1}", last_name="Child")
+                link = link_student_to_household(school_id=record.school_id,
+                    household_id=household.pk, student_id=student.pk)
+                select_student_for_draft(**scope, student_id=student.pk)
+                links.append(str(link.pk))
+            page = client.get(url, secure=True)
+            self.assertContains(page, "Add household member")
+            original_ids = tuple(form.initial["member_id"] for form in page.context["household_formset"].forms)
+            roster = {"household-TOTAL_FORMS": 5, "household-INITIAL_FORMS": 2}
+            for index in range(5):
+                roster.update({f"household-{index}-{name}": value for name, value in {
+                    "member_id": original_ids[index] if index < 2 else "",
+                    "role": "ADULT" if index == 0 else "STUDENT" if index >= 2 else "",
+                    "relationship": "PARENT_GUARDIAN" if index == 0 else "CHILD_DEPENDENT" if index >= 2 else "",
+                    "resides_in_household": "yes" if index != 1 else "",
+                    "financial_contributor": "yes" if index == 0 else "no" if index >= 2 else "",
+                    "student_link_id": links[index - 2] if index >= 2 else "",
+                }.items()})
+            roster["household-1-DELETE"] = "on"
+            edit = changed | {"revision": 2} | roster
+            self.assertEqual(post(edit | {"household-2-member_id": str(uuid4())}).status_code, 400)
+            self.assertEqual(post(edit | {"household-3-student_link_id": links[0]}).status_code, 400)
+            self.assertEqual(post(edit | {"household-INITIAL_FORMS": 1}).status_code, 400)
+            self.assertEqual(read_fictional_questionnaire(**scope, key=key)[0], 2)
+            self.assertEqual(post(edit).status_code, 302)
+            snapshot.refresh_from_db()
+            decoded, binding = _decode_snapshot(snapshot, draft, key)
+            members = decoded["household"]["members"]
+            self.assertEqual(len(members), 4)
+            self.assertEqual(members[0]["member_id"], original_ids[0])
+            self.assertNotIn(original_ids[1], binding.member_ids)
+            self.assertEqual(binding.member_ids, tuple(row["member_id"] for row in members))
+            self.assertEqual([row["student_link_id"] for row in members[1:]], links)
+            self.assertEqual(HouseholdAccess.objects.filter(household=household).count(), 1)
+            page = client.get(url, secure=True)
+            self.assertEqual(len(page.context["household_formset"].forms), 4)
+            self.assertEqual(post(changed | {"revision": 3}).status_code, 409)
+            self.assertEqual(decoded["financial_profile"]["income"]["wages"], 1234567)
             with self.settings(JIREH_FINANCIAL_FIXTURE_SCOPES=(tuple(self.scope[name] for name in
                                                                      ("school_id", "household_id", "academic_year_id")),)):
                 self.assertEqual(client.get(url, secure=True).status_code, 404)

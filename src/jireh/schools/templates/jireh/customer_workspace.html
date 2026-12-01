@@ -399,12 +399,15 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p class="muted">Moving between sections keeps your edits on this page. Select Save to keep them for your next visit.</p>
 <button type="button" class="secondary" id="questionnaire-review-all" aria-pressed="false">Review all sections</button>
 </nav>
-<section class="panel" data-questionnaire-step="household" data-step-label="Household"><h2 tabindex="-1">Who is in your household?</h2>
+<section class="panel" data-questionnaire-step="household" data-step-label="Household"{% if profile_policy_bound %} data-financial-section="household"{% endif %}><h2 tabindex="-1">Who is in your household?</h2>
 <p>Tell us about the people in your household and who helps support it.</p>
 <p class="muted">Student selection for aid is separate from household member declarations. Choose the children applying for aid on the <a href="{% url 'jireh_workspace_family' household.school_id household.pk year.pk %}">annual application</a>. Linked student is only for identifying the individual member shown here.</p>
-<p class="muted">Household details are optional in this fictional rehearsal. If you enter details, complete both member entries and answer Yes or No where asked. Previously saved declarations must stay complete.</p>
+<p class="muted">{% if profile_policy_bound %}Include everyone in your household and each selected child. Add another person as needed; mark unused or incorrect entries for removal and save. A financial declaration does not give that person access to your account.{% else %}Household details are optional in this fictional rehearsal. If you enter details, complete both member entries and answer Yes or No where asked. Previously saved declarations must stay complete.{% endif %}</p>
 {{ household_formset.management_form }}{{ household_formset.non_form_errors }}
-{% for form in household_formset %}<fieldset class="household-member"><legend>Household member {{ forloop.counter }}</legend>{{ form.as_p }}</fieldset>{% endfor %}
+{% if profile_policy_bound %}<div data-financial-rows>{% endif %}
+{% for form in household_formset %}<fieldset class="household-member{% if profile_policy_bound %} financial-row{% endif %}"><legend>Household member {{ forloop.counter }}</legend>{{ form.as_p }}</fieldset>{% endfor %}
+{% if profile_policy_bound %}</div><template data-empty-row><fieldset class="household-member financial-row"><legend>Additional household member</legend>{{ household_formset.empty_form.as_p }}</fieldset></template>
+<button type="button" class="secondary" data-add-row>Add household member</button>{% endif %}
 </section>
 {% for group in questionnaire_groups %}
 <section class="panel" data-financial-section="{{ group.section }}" data-questionnaire-mode="legacy" data-questionnaire-step="{{ group.section }}" data-step-label="{% if group.section == 'assets' %}Savings and property{% elif group.section == 'liabilities' %}Debts{% elif group.section == 'expenses' %}Living expenses{% else %}Income{% endif %}">

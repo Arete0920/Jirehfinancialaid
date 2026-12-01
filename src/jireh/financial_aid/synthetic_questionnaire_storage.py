@@ -105,7 +105,7 @@ def _locked_draft(user, school_id, household_id, academic_year_id):
     )
 
 
-def _encode(answers, catalog, policy, *, draft, previous):
+def _encode(answers, catalog, policy, *, draft, previous, allow_roster_change=False):
     if type(policy) is not FictionalQuestionnairePolicy:
         raise QuestionnaireValidationError("questionnaire_policy_invalid")
     if type(answers) is not dict or set(answers) - {*_SECTIONS, "school_questions", "household", "financial_profile"}:
@@ -147,6 +147,7 @@ def _encode(answers, catalog, policy, *, draft, previous):
             household["members"], authorized_member_ids=policy.member_ids,
             authorized_student_link_ids=tuple(str(value) for value in links.values_list("pk", flat=True)),
             previous_rows=previous.get("household", {}).get("members", ()),
+            allow_roster_change=allow_roster_change,
         )
         answers = {**answers, "household": {"members": members}}
     if "school_questions" in answers or "school_questions" in previous:
@@ -454,7 +455,7 @@ def _policy_for_draft(draft, key, fixture_policy):
 @transaction.atomic
 def save_fictional_questionnaire(
     *, user, school_id, household_id, academic_year_id, answers,
-    expected_revision, catalog, policy, key,
+    expected_revision, catalog, policy, key, allow_detailed_roster_change=False,
 ):
     """Replace a synthetic snapshot atomically; stale writes never overwrite it."""
     _guard(key)
@@ -488,7 +489,24 @@ def save_fictional_questionnaire(
     elif policy.detailed_treatment_sha256 is not None and (
             binding is None or binding.revision_id != policy.revision_id):
         raise QuestionnaireValidationError("questionnaire_policy_binding_mismatch")
-    payload = _encode(answers, catalog, policy, draft=draft, previous=previous)
+    if allow_detailed_roster_change:
+        # This is a declaration-only transition on the existing authorized
+        # draft, not a change to identity grants or the school policy. Verify
+        # the old encrypted binding above, then pin the new roster atomically.
+        if (policy.detailed_treatment_sha256 is None or type(answers) is not dict
+                or any(answers.get(section) or previous.get(section) for section in _SECTIONS)):
+            raise QuestionnaireValidationError("questionnaire_policy_binding_mismatch")
+        household = answers.get("household")
+        if type(household) is not dict or set(household) != {"members"}:
+            raise QuestionnaireValidationError("household_declarations_invalid")
+        members = household["members"]
+        if type(members) is not list or any(type(member) is not dict for member in members):
+            raise QuestionnaireValidationError("household_declarations_invalid")
+        member_ids = tuple(member.get("member_id") for member in members)
+        validate_household_declaration_shape(members, authorized_member_ids=member_ids)
+        policy = replace(policy, member_ids=member_ids)
+    payload = _encode(answers, catalog, policy, draft=draft, previous=previous,
+                      allow_roster_change=allow_detailed_roster_change)
     # Never retroactively assign a policy to legacy answers. New snapshots
     # authenticate their exact validation rules inside the existing AEAD scope.
     normalized = json.loads(payload)

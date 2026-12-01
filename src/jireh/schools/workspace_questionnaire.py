@@ -8,7 +8,7 @@ from datetime import date
 from decimal import Decimal
 from hmac import compare_digest
 from pathlib import Path
-from uuid import uuid5
+from uuid import uuid4, uuid5
 
 from django import forms
 from django.conf import settings
@@ -159,6 +159,7 @@ class HouseholdMemberForm(forms.Form):
     def __init__(self, *args, member_id, student_links, **kwargs):
         super().__init__(*args, **kwargs)
         self.member_id = member_id
+        self.fields["member_id"].required = bool(member_id)
         for name, label in (("role", "Household role"), ("relationship", "Relationship")):
             self.fields[name] = forms.ChoiceField(
                 label=label, required=False,
@@ -234,7 +235,63 @@ class _HouseholdMemberFormSet(BaseFormSet):
         ]
 
 
-def _household_formset(saved, member_ids, draft, data=None):
+class _DetailedHouseholdMemberFormSet(_HouseholdMemberFormSet):
+    """Editable declaration roster; never creates household access grants."""
+
+    def add_fields(self, form, index):
+        super().add_fields(form, index)
+        form.fields["DELETE"].label = "Remove this person"
+
+    def clean(self):
+        BaseFormSet.clean(self)
+        if (self.initial_form_count() != len(self.member_ids)
+                or self.total_form_count() < len(self.member_ids)):
+            raise forms.ValidationError("The household member list changed. Reload this page.")
+        active = []
+        removed = False
+        for index, form in enumerate(self.forms):
+            expected = self.member_ids[index] if index < len(self.member_ids) else ""
+            # Django normally ignores invalid deleted forms. Check their
+            # server-issued identities too, before accepting any deletion.
+            if self.data.getlist(form.add_prefix("member_id")) != [expected]:
+                raise forms.ValidationError("The household member identity changed. Reload this page.")
+            if form.cleaned_data.get("DELETE"):
+                removed = True
+                continue
+            if form.errors:
+                continue
+            if index >= len(self.member_ids) and not form.has_changed():
+                continue
+            for name in form.fields:
+                if name != "DELETE" and len(self.data.getlist(form.add_prefix(name))) != 1:
+                    form.add_error(name, "Submit each household declaration field once.")
+            active.append(form)
+        if any(form.errors for form in active) or any(self.errors):
+            return
+        declared = self.has_saved_declarations or removed or any(
+            value is not None and value != ""
+            for form in active for name, value in form.cleaned_data.items()
+            if name not in ("member_id", "DELETE")
+        )
+        if not declared:
+            return
+        if not active:
+            raise forms.ValidationError("Include at least one household member.")
+        for form in active:
+            for name in ("role", "relationship", "resides_in_household", "financial_contributor"):
+                if form.cleaned_data.get(name) is None or form.cleaned_data.get(name) == "":
+                    form.add_error(name, "Choose an explicit answer or remove the unused person.")
+        if any(form.errors for form in active):
+            return
+        self.declaration_rows = [
+            {**{name: value for name, value in form.cleaned_data.items() if name != "DELETE"},
+             "member_id": form.member_id or str(uuid4()),
+             "student_link_id": form.cleaned_data["student_link_id"] or None}
+            for form in active
+        ]
+
+
+def _household_formset(saved, member_ids, draft, data=None, *, detailed_only=False):
     members = saved.get("household", {}).get("members", [])
     saved_members = {row["member_id"]: row for row in members}
     initial = []
@@ -250,11 +307,17 @@ def _household_formset(saved, member_ids, draft, data=None):
         household_id=draft.household_id,
     ).select_related("student").order_by("pk")
     student_links = tuple((str(link.pk), str(link.student)) for link in links)
-    formset_class = formset_factory(
-        HouseholdMemberForm, formset=_HouseholdMemberFormSet, extra=0,
-        min_num=len(member_ids), max_num=len(member_ids),
-        validate_min=True, validate_max=True, absolute_max=len(member_ids),
-    )
+    if detailed_only:
+        formset_class = formset_factory(
+            HouseholdMemberForm, formset=_DetailedHouseholdMemberFormSet, extra=0, can_delete=True,
+            min_num=1, max_num=_MAX_ROWS, validate_min=True, validate_max=True, absolute_max=_MAX_ROWS,
+        )
+    else:
+        formset_class = formset_factory(
+            HouseholdMemberForm, formset=_HouseholdMemberFormSet, extra=0,
+            min_num=len(member_ids), max_num=len(member_ids),
+            validate_min=True, validate_max=True, absolute_max=len(member_ids),
+        )
     return formset_class(
         data=data, prefix="household", initial=initial, member_ids=member_ids,
         saved_student_links={member_id: row.get("student_link_id") for member_id, row in saved_members.items()},
@@ -477,7 +540,8 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
         return _render(request, draft, groups,
                        RevisionForm(initial={"revision": revision, "policy_sha256": fingerprint}), revision,
                        school_form=SchoolQuestionForm(questions),
-                       household_formset=_household_formset(saved, policy.member_ids, draft), policy=policy,
+                       household_formset=_household_formset(saved, policy.member_ids, draft,
+                                                            detailed_only=detailed_only), policy=policy,
                        profile_forms=profile_forms)
     if request.content_type != "application/x-www-form-urlencoded":
         return HttpResponse("Invalid fictional form.", status=400)
@@ -493,7 +557,11 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
             and not compare_digest(posted_policy, fingerprint)):
         return HttpResponse("School policy changed. Reload the questionnaire before saving.", status=409)
     groups = [] if detailed_only else _formsets(saved, contributors, request.POST, policy=policy)
-    household_formset = _household_formset(saved, policy.member_ids, draft)
+    household_posted = any(name.startswith("household-") for name in request.POST)
+    household_formset = _household_formset(
+        saved, policy.member_ids, draft, request.POST if detailed_only and household_posted else None,
+        detailed_only=detailed_only,
+    )
     household_fields = _household_field_names(household_formset)
     school_form = SchoolQuestionForm(questions)
     expected_school_fields = {school_form.add_prefix(name) for name in school_form.fields}
@@ -521,7 +589,7 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
             return HttpResponse("Invalid questionnaire section.", status=400)
     school_fields = posted_fields & expected_school_fields
     posted_household_fields = posted_fields & household_fields
-    if posted_household_fields:
+    if posted_household_fields and not detailed_only:
         household_formset = _household_formset(saved, policy.member_ids, draft, request.POST)
     household_valid = not posted_household_fields or household_formset.is_valid()
     if school_fields:
@@ -551,6 +619,7 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
         save_fictional_questionnaire(
             **scope, key=key, expected_revision=revision,
             catalog=catalog, policy=policy, answers=answers,
+            allow_detailed_roster_change=detailed_only and "household" in answers,
         )
     except QuestionnaireValidationError as exc:
         code = str(exc)
