@@ -402,6 +402,8 @@ def _detailed_award_enabled(app):
 def _evaluate_bound_assessment(*, policy, fixture, source, original, key, at, writing=False):
     payload = policy.policy_payload
     if payload["schema"] != DETAILED_POLICY_SCHEMA:
+        if writing and "financial_profile" in source["answers"]:
+            fail("detailed_policy_source_mismatch")
         return evaluate_fixture(payload=payload, fixture=fixture, evidence=source,
                                 plan=policy.plan.as_plan(), at=at, catalog=_catalog())
     app = original.application
@@ -817,6 +819,37 @@ def read_submitted_aid_fixture_choices(*, user, school_id, academic_year_id, app
                 (school_id, academic_year_id, application_id, original.pk)]
 
 
+def _assessment_blocker(original, state, head, key):
+    """Advertise the same scoped financial basis that the write service accepts."""
+    if state["withdrawn"]:
+        return None
+    if head is None:
+        return "submitted_aid_household_cost_policy_required"
+    detailed = "financial_profile" in state["answers"]
+    if head.policy_payload["schema"] != DETAILED_POLICY_SCHEMA:
+        if detailed:
+            return "submitted_aid_detailed_policy_source_mismatch"
+        if not household_cost_supported(head.policy_payload, len(state["children"])):
+            return "submitted_aid_household_cost_policy_required"
+        return None
+    app = original.application
+    if not detailed or not _detailed_award_enabled(app):
+        return "submitted_aid_detailed_policy_assessment_held"
+    frozen = SimpleNamespace(revision=original.questionnaire_revision,
+                             ciphertext=original.questionnaire_ciphertext)
+    try:
+        _, binding = _decode_snapshot(frozen, app, key)
+        pinned = detailed_submission_basis(
+            app, state["answers"], binding,
+            [row["household_student_id"] for row in state["children"]],
+            historical_plan_id=original.plan_id)
+    except QuestionnaireValidationError:
+        return "submitted_aid_detailed_policy_source_mismatch"
+    if pinned is None or pinned.pk != head.pk or pinned.policy_sha256 != head.policy_sha256:
+        return "submitted_aid_detailed_policy_source_mismatch"
+    return None
+
+
 def _case_projection(original, user, key, *, director):
     app = original.application
     state = _effective(original, key)
@@ -832,9 +865,7 @@ def _case_projection(original, user, key, *, director):
     decide = bool(writable and separate and aid_authorized(user, app.school_id, PERMISSIONS["decide"]))
     assessment_authorized = bool(writable and separate and not state["withdrawn"]
         and aid_authorized(user, app.school_id, PERMISSIONS["assess"]))
-    unavailable_reason = ("submitted_aid_household_cost_policy_required"
-        if not state["withdrawn"] and (head is None or not household_cost_supported(head.policy_payload, len(state["children"])))
-        else None)
+    unavailable_reason = _assessment_blocker(original, state, head, key)
     can_assess = assessment_authorized and unavailable_reason is None
     results = {row["selection_id"]: row for row in latest["students"]} if latest else {}
     students = []
@@ -848,7 +879,8 @@ def _case_projection(original, user, key, *, director):
                 decision.assessment.policy.policy_payload["adjustments"]["allow_zero_release_from_historical_assessment"])
             buckets.append({"bucket": bucket, "recommendation_cents": recommendations.get(bucket), "decision": decision,
                 "amount_cents": decision.amount_cents if decision else None, "revision": decision.revision if decision else 0,
-                "can_decide": bool(decide and latest and latest["current"] and latest["ready"]), "can_release": can_release})
+                "can_decide": bool(decide and latest and latest["current"] and latest["ready"]
+                                   and unavailable_reason is None), "can_release": can_release})
         students.append({name: child[name] for name in ("selection_id", "student_id", "first_name", "last_name")} | {"buckets": buckets})
     current_ids = {row.pk for row in rows}
     history = []

@@ -200,3 +200,15 @@ household identities, selected children and document evidence fixed. Saving
 creates a separate immutable correction proposal; it does not change the
 original or effective submitted version, authorize a new payment, or replace
 school approval. Historical readback remains available when mutations are held.
+
+### Dedicated authenticated detailed browser acceptance
+
+The extracted-package Chromium workflow includes a separate HTTPS scenario for
+a new five-person, three-student household under a published V3 policy. It
+exercises browser-driven declaration addition/removal, save/resume, conditional
+sections, explicit zeros, mobile widths, document upload, fresh review and
+consent, the unpaid hold, one trusted fictional settlement, immutable receipt,
+signed director assessment and award, and an independently approved correction
+with original/effective readback. The existing legacy and three-student scenarios
+remain intact. This is acceptance code, not evidence of a passing run; the
+exact candidate's actual CI result is required.

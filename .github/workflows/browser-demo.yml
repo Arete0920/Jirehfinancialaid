@@ -75,7 +75,7 @@ jobs:
       - name: Verify authenticated financial journey on disposable HTTPS
         run: |
           cd "$RUNNER_TEMP/jireh-browser-source/jireh"
-          PYTHONPATH=src python manage.py test jireh.financial_aid.customer_financial_browser_acceptance.AuthenticatedFinancialBrowserAcceptance.test_family_to_director jireh.financial_aid.customer_financial_browser_acceptance.ThreeStudentSubmittedAidBrowserAcceptance.test_three_student_assessment_and_decisions --settings=jireh.schools.test_settings --noinput
+          PYTHONPATH=src python manage.py test jireh.financial_aid.customer_financial_browser_acceptance.AuthenticatedFinancialBrowserAcceptance.test_family_to_director jireh.financial_aid.customer_financial_browser_acceptance.ThreeStudentSubmittedAidBrowserAcceptance.test_three_student_assessment_and_decisions jireh.financial_aid.customer_financial_browser_acceptance.DetailedFinancialBrowserAcceptance.test_detailed_family_to_director_and_correction --settings=jireh.schools.test_settings --noinput
       - name: Verify independent operator portal on disposable HTTPS
         run: |
           cd "$RUNNER_TEMP/jireh-browser-source/jireh"
