@@ -12,6 +12,7 @@ from django.shortcuts import redirect
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_POST, require_http_methods, require_safe
 
+from jireh.financial_aid.detailed_financial_profile import detailed_profile_readback
 from jireh.financial_aid.fictional_school_questions import school_questions_for_draft
 from jireh.financial_aid.household_declarations import (
     household_declaration_rows, household_member_choices,
@@ -77,6 +78,11 @@ def _failure(exc, *, reading=False):
 
 
 def _proposal_sections(answers, application):
+    # These answers have already passed the scoped immutable-evidence reader.
+    # A detailed profile is its own financial basis, not a set of legacy rows.
+    if "financial_profile" in answers:
+        return [{"name": group["title"], "detailed_records": group["records"]}
+                for group in detailed_profile_readback(answers["financial_profile"])]
     _, contributors = fictional_questionnaire_policy(application)
     labels = dict(household_member_choices(answers, contributors))
     sections = _financial_sections(answers)
