@@ -189,3 +189,14 @@ financial answers and the school policy revision remain pinned. Declaration
 identities do not grant access; independent contributor authentication, the
 detailed correction editor and full browser journey certification remain
 separate work.
+
+### Detailed correction editor (staged)
+
+The scoped family portal can edit the effective detailed financial profile of a
+submitted V3 application under its original encrypted policy binding. The
+editor requires the existing detailed submission acceptance controls and
+amendment collection consent. It excludes legacy financial rows and keeps
+household identities, selected children and document evidence fixed. Saving
+creates a separate immutable correction proposal; it does not change the
+original or effective submitted version, authorize a new payment, or replace
+school approval. Historical readback remains available when mutations are held.
