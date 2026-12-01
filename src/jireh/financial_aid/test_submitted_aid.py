@@ -38,7 +38,7 @@ from .submitted_aid_policy import (
     SubmittedAidBucketEvidence, SubmittedAidError, SubmittedAidFixture, SubmittedAidStudent, fixture_digest,
     household_cost_supported, project_questionnaire_policy, validate_policy, validate_detailed_policy_attachment,
     canonical, policy_digest, detailed_candidate_source_digest, evaluate_detailed_submitted_candidate,
-    evaluate_fixture,
+    evaluate_fixture, DETAILED_POLICY_SCHEMA, published_detailed_treatment,
 )
 from .synthetic_amendments import (
     record_amendment_collection_consent, request_correction, request_withdrawal, review_amendment_request,
@@ -462,6 +462,143 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         payload["financial"]["balance_date"] = "2025-12-31"
         with self.assertRaises(SubmittedAidError):
             project_questionnaire_policy(payload, member_ids=members)
+
+    def staged_detailed_payload(self):
+        from .detailed_financial_treatment import (
+            DetailedFieldTreatment, DetailedFinancialTreatmentPolicy, detailed_treatment_digest,
+            detailed_treatment_paths, detailed_treatment_payload,
+        )
+
+        treatment = DetailedFinancialTreatmentPolicy(
+            str(self.scope["school_id"]), str(self.scope["academic_year_id"]),
+            "fictional-staged-treatment-v1", 2026, date(2026, 6, 30),
+            "CAP_AT_ASSET_VALUE", "EXPLICIT_VALUES_ONLY",
+            tuple(DetailedFieldTreatment(path, "INCOME" if path == "income.wages" else "INFORMATIONAL")
+                  for path, _ in detailed_treatment_paths()),
+        )
+        return deepcopy(self.payload) | {
+            "schema": DETAILED_POLICY_SCHEMA, "calculation_version": "synthetic-arithmetic-v3",
+            "household_costs": {"discount_mode": "VERIFIED_PER_STUDENT_AMOUNTS"},
+            "detailed_treatment": detailed_treatment_payload(treatment),
+            "detailed_treatment_sha256": detailed_treatment_digest(treatment),
+        }
+
+    def test_staged_publication_is_explicit_and_holds_existing_assessment_path(self):
+        payload = self.staged_detailed_payload()
+        prior_assessment = self.assess()
+        original = self.policy_record
+        arguments = dict(user=self.fixture["director_a"], school_id=self.scope["school_id"],
+                         academic_year_id=self.scope["academic_year_id"], plan_id=self.plan.pk,
+                         action_id=uuid4(), expected_revision=original.revision,
+                         version="fixture-staged-detail-v3", policy_payload=payload)
+        with self.assertRaisesRegex(SubmittedAidError, "detailed_policy_publication_held"):
+            record_synthetic_aid_policy(**arguments)
+        with override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True):
+            with self.assertRaises(PermissionDenied):
+                record_synthetic_aid_policy(**(arguments | {"user": self.scope["user"]}))
+            cross = deepcopy(payload)
+            cross["detailed_treatment"]["school_id"] = str(self.fixture["school_b"].pk)
+            cross["detailed_treatment_sha256"] = sha256(canonical(cross["detailed_treatment"])).hexdigest()
+            with self.assertRaises(SubmittedAidError):
+                record_synthetic_aid_policy(**(arguments | {"policy_payload": cross}))
+            record = record_synthetic_aid_policy(**arguments)
+            self.assertEqual(record_synthetic_aid_policy(**arguments).pk, record.pk)
+            record.refresh_from_db()
+            self.assertEqual(record.policy_sha256, policy_digest(payload))
+            self.assertEqual(published_detailed_treatment(record.policy_payload,
+                school_id=record.school_id, academic_year_id=record.academic_year_id).reporting_year, 2026)
+            self.assertEqual(SyntheticAidPolicyRevision.objects.count(), 2)
+            with self.assertRaises(ValidationError):
+                record.save()
+            policy, _ = _questionnaire_policy_for_revision(
+                policy_id=record.pk, school_id=record.school_id, year_id=record.academic_year_id,
+                expected_digest=record.policy_sha256, member_ids=self.policy.member_ids)
+            self.assertEqual(policy.detailed_treatment_sha256, payload["detailed_treatment_sha256"])
+            self.assertEqual(policy.revision_id, str(record.pk))
+            historical = read_submitted_assessment(**self.director_scope, assessment_id=prior_assessment.pk)
+            self.assertFalse(historical["current"])
+            self.assertTrue(historical["ready"])
+            self.use_fixture(replace(self.aid_fixture, policy_id=record.pk))
+            self.policy_record = record
+            with self.assertRaisesRegex(SubmittedAidError, "detailed_policy_assessment_held"):
+                self.assess()
+            self.assertEqual(SyntheticSubmittedAssessment.objects.count(), 1)
+            self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+
+    @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True)
+    def test_staged_detailed_answers_are_encrypted_and_pinned_on_first_save(self):
+        from jireh.schools.models import Household
+        from .detailed_financial_profile import PROFILE_VERSION
+        from .services import get_or_create_annual_draft
+        from .synthetic_application_review import read_fictional_application_review
+        from .synthetic_consent import record_collection_consent
+        from .synthetic_questionnaire_storage import (
+            _decode_snapshot, _policy_for_draft, read_fictional_questionnaire, save_fictional_questionnaire,
+        )
+        from .models import SyntheticQuestionnaireDraft
+
+        record = self.next_policy(self.staged_detailed_payload())
+        user = get_user_model().objects.create_user(username="fictional-detailed-stage-parent")
+        household = Household.objects.create(school_id=self.scope["school_id"], name="Fictional staged household")
+        HouseholdAccess.objects.create(household=household, user=user)
+        scope = {**self.scope, "user": user, "household_id": household.pk}
+        identifiers = tuple(scope[name] for name in ("school_id", "household_id", "academic_year_id"))
+        key = settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY
+        profile = {"financial_profile": {"version": PROFILE_VERSION, "reporting_year": 2026,
+                   "income": {"wages": 1234567}}}
+        with override_settings(JIREH_FINANCIAL_FIXTURE_SCOPES=(*settings.JIREH_FINANCIAL_FIXTURE_SCOPES, identifiers)):
+            draft = get_or_create_annual_draft(**scope)
+            record_collection_consent(**scope, action_id=uuid4(), use_affirmed=True, use_version=USE_CONSENT_VERSION)
+            policy = _policy_for_draft(draft, key, self.policy)
+            self.assertEqual(policy.revision_id, str(record.pk))
+            args = dict(**scope, key=key, expected_revision=0, catalog=self.catalog, policy=policy, answers=profile)
+            with self.assertRaises(QuestionnaireValidationError):
+                save_fictional_questionnaire(**(args | {"policy": self.policy}))
+            with self.assertRaises(QuestionnaireValidationError):
+                save_fictional_questionnaire(**(args | {"answers": profile | {"income": self.answers["income"]}}))
+            self.assertEqual(save_fictional_questionnaire(**args), 1)
+            saved = SyntheticQuestionnaireDraft.objects.get(application=draft)
+            self.assertNotIn(b"1234567", bytes(saved.ciphertext))
+            decoded, binding = _decode_snapshot(saved, draft, key)
+            self.assertEqual(decoded, profile)
+            self.assertEqual(binding.revision_id, str(record.pk))
+            self.assertEqual(binding.revision_sha256, record.policy_sha256)
+            self.assertEqual(binding.fingerprint, _policy_fingerprint(policy))
+            review = read_fictional_application_review(**scope, key=key)
+            self.assertIsNone(review["confirmation"])
+            self.assertTrue(any("detailed financial profile" in reason.lower() for reason in review["reasons"]))
+            self.next_policy(deepcopy(self.payload))
+            self.assertEqual(_policy_for_draft(draft, key, self.policy), policy)
+            with self.assertRaises(QuestionnaireValidationError):
+                save_fictional_questionnaire(**(args | {"expected_revision": 1, "policy": self.policy}))
+            self.assertEqual(save_fictional_questionnaire(**(args | {"expected_revision": 1})), 2)
+            revision, answers = read_fictional_questionnaire(**scope, key=key)
+            self.assertEqual((revision, answers), (2, profile))
+
+    @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True)
+    def test_postgresql_rejects_raw_detailed_policy_scope_and_treatment_substitution(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("PostgreSQL trigger enforcement")
+        valid = self.staged_detailed_payload()
+        original = self.policy_record
+        for kind in ("scope", "disposition", "digest"):
+            bad = deepcopy(valid)
+            if kind == "scope":
+                bad["detailed_treatment"]["school_id"] = str(self.fixture["school_b"].pk)
+            elif kind == "disposition":
+                next(rule for rule in bad["detailed_treatment"]["fields"]
+                     if rule[0] == "expenses.medical")[1] = "ASSET"
+            if kind == "digest":
+                bad["detailed_treatment_sha256"] = "0" * 64
+            else:
+                bad["detailed_treatment_sha256"] = sha256(canonical(bad["detailed_treatment"])).hexdigest()
+            row = SyntheticAidPolicyRevision(school_id=original.school_id, academic_year_id=original.academic_year_id,
+                plan_id=original.plan_id, revision=2, version="fictional-raw-" + kind,
+                created_by_id=original.created_by_id, actor_grant_id=original.actor_grant_id,
+                action_id=uuid4(), policy_payload=bad, policy_sha256=sha256(canonical(bad)).hexdigest())
+            with self.subTest(kind=kind), self.assertRaises(IntegrityError), transaction.atomic():
+                SyntheticAidPolicyRevision.objects.bulk_create([row])
+        self.assertEqual(SyntheticAidPolicyRevision.objects.count(), 1)
 
     def test_pinned_questionnaire_policy_survives_new_school_revision(self):
         original = self.policy_record

@@ -757,7 +757,8 @@ BEGIN
     END IF;
     PERFORM 1 FROM public.financial_aid_fictionalschoolplanrevision
       WHERE id=p_plan_id AND school_id=p_school_id AND academic_year_id=p_academic_year_id;
-    IF NOT FOUND OR NOT public.jireh_sub_aid_policy_valid(p_policy_payload) THEN
+    IF NOT FOUND OR p_policy_payload->>'schema' = 'synthetic-submitted-aid-policy-v3'
+       OR NOT public.jireh_sub_aid_policy_valid(p_policy_payload) THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted policy or plan invalid';
     END IF;
     v_sha:=pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(public.jireh_sub_aid_canonical(p_policy_payload),'UTF8')),'hex');
