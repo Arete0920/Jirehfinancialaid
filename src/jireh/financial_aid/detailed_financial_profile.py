@@ -75,7 +75,7 @@ EXPENSE_FIELDS = annual_fields({
     "other_loan_payments": "Other loan payments", "other": "Other household expenses",
 })
 INCOME_FIELDS = annual_fields({
-    "wages": "Gross wages and salaries", "business": "Business or self-employment income",
+    "wages": "Gross wages and salaries", "business": "Business income total (only if not itemized below)",
     "interest_dividends": "Interest and dividends", "capital_gains": "Capital gains",
     "rental": "Rental income", "trust": "Trust and inheritance distributions",
     "retirement": "Retirement income", "social_security": "Social Security benefits",
@@ -89,14 +89,16 @@ ASSET_FIELDS = {
         "checking": "Checking accounts", "savings": "Savings and money market accounts",
         "cds": "Certificates of deposit", "investments": "Stocks, bonds and securities",
         "trusts": "Trusts and inheritance assets", "retirement": "Retirement accounts",
-        "business": "Business assets", "other": "Other assets (exclude real estate and vehicles)",
+        "business": "Reported business equity total (only if not itemized separately)",
+        "other": "Other assets (exclude real estate and vehicles)",
     }),
 }
 DEBT_FIELDS = {
     "balance_date": ("date", "Date of debt balances"),
     **balance_fields({
         "credit_cards": "Credit card balances", "personal_loans": "Personal loans",
-        "student_loans": "Education loans", "other": "Other debt (exclude mortgages and vehicle loans)",
+        "student_loans": "Education loans",
+        "other": "Other debt (exclude mortgages, vehicle loans and business liabilities included in equity)",
     }),
 }
 EDUCATION_FIELDS = {
@@ -110,7 +112,25 @@ EDUCATION_FIELDS = {
     "balance_date": ("date", "Date of education savings and trust balances"),
     "student_income": ("money", "Annual student income or benefits (USD)"),
 }
+BUSINESS_FIELDS = {
+    "reference": ("text", "Fictional business reference"),
+    "business_type": ("choice", "Business type", ("SOLE_PROPRIETOR", "PARTNERSHIP", "S_CORPORATION", "C_CORPORATION", "OTHER")),
+    "ownership_percent": ("percentage", "Household ownership percentage"),
+    "income_annual": ("money", "Household share of annual business income (USD)"),
+    "loss_annual": ("money", "Household share of annual business loss, if any (USD)"),
+    "gross_assets": ("balance", "Household share of business assets (USD)"),
+    "liabilities": ("balance", "Household share of business liabilities (USD)"),
+    "net_equity": ("balance", "Household share of reported nonnegative business equity (USD)"),
+    "balance_date": ("date", "Date of business asset and debt balances"),
+}
+PRESENCE_FIELDS = {
+    "properties": "has_properties",
+    "vehicles": "has_vehicles",
+    "education": "has_education_costs",
+    "businesses": "has_businesses",
+}
 CIRCUMSTANCE_FIELDS = {
+    "has_businesses": ("choice", "Does anyone in the household own a business or have self-employment income?", YES_NO),
     "has_properties": ("choice", "Do you own other real estate?", YES_NO),
     "has_vehicles": ("choice", "Do you own or lease any vehicles?", YES_NO),
     "has_education_costs": ("choice", "Do any dependents have education costs, savings, trusts or income?", YES_NO),
@@ -133,6 +153,7 @@ for _fields, _label in ((INCOME_FIELDS, "income sources"), (ASSET_FIELDS, "finan
 GROUPS = {
     "circumstances": ("Household circumstances", CIRCUMSTANCE_FIELDS, False),
     "income": ("Income", INCOME_FIELDS, False),
+    "businesses": ("Business and self-employment", BUSINESS_FIELDS, True),
     "housing": ("Housing", HOUSING_FIELDS, False),
     "properties": ("Other real estate", PROPERTY_FIELDS, True),
     "vehicles": ("Vehicles", VEHICLE_FIELDS, True),
@@ -157,6 +178,9 @@ def _validate_row(row, fields, year):
                 _invalid()
         elif kind == "choice":
             if type(value) is not str or value not in fields[key][2]:
+                _invalid()
+        elif kind == "percentage":
+            if type(value) is not int or not 1 <= value <= 10000:
                 _invalid()
         elif kind == "year":
             if type(value) is not int or not 1900 <= value <= year + 1:
@@ -227,11 +251,25 @@ def validate_detailed_profile(profile, *, reporting_year=None):
                 if ("tuition" in row and
                         row.get("scholarships", 0) + row.get("third_party_tuition", 0) > row["tuition"]):
                     _invalid()
+            elif key == "businesses":
+                if not {"reference", "business_type", "ownership_percent"} <= row.keys():
+                    _invalid()
+                if row.get("income_annual", 0) > 0 and row.get("loss_annual", 0) > 0:
+                    _invalid()
     circumstances = profile.get("circumstances", {})
-    for flag, group in (("has_properties", "properties"), ("has_vehicles", "vehicles"),
-                        ("has_education_costs", "education")):
+    for group, flag in PRESENCE_FIELDS.items():
         if circumstances.get(flag) == "NO" and group in profile:
             _invalid()
+    businesses = profile.get("businesses", [])
+    if businesses:
+        if circumstances.get("has_businesses") != "YES":
+            _invalid()
+        references = [row["reference"].casefold() for row in businesses]
+        if len(set(references)) != len(references):
+            _invalid()
+    if circumstances.get("has_businesses") == "NO" and (
+            profile.get("income", {}).get("business", 0) or profile.get("assets", {}).get("business", 0)):
+        _invalid()
     if circumstances.get("income_changed") != "YES" and {"income_change", "expected_income"} & circumstances.keys():
         _invalid()
     return profile
@@ -248,7 +286,38 @@ def detailed_profile_readback(profile):
         result.append({"title": title, "records": [
             [{"label": spec[1], "value": (
                 "$" + format(Decimal(row[field]) / 100, ",.2f") if spec[0] in ("money", "balance") else
+                format(Decimal(row[field]) / 100, ".2f") + "%" if spec[0] == "percentage" else
                 row[field].replace("_", " ").title() if spec[0] == "choice" else str(row[field])
             )} for field, spec in fields.items() if field in row] for row in records
         ]})
     return result
+
+
+def illustrative_document_checklist(profile):
+    """Fictional preparation guidance, not school-mandated evidence or verification."""
+    validate_detailed_profile(profile)
+    checklist = ["Tax return or other evidence of annual household income"]
+    income = profile.get("income", {})
+    circumstances = profile.get("circumstances", {})
+    housing = profile.get("housing", {}).get("tenure")
+    if income.get("wages", 0) > 0:
+        checklist.append("Wage statements and recent earnings records")
+    if profile.get("businesses") or income.get("business", 0) > 0 or circumstances.get("has_businesses") == "YES":
+        checklist.append("Business tax return, profit and loss statement, ownership and balance sheet records")
+    if housing == "OWN":
+        checklist.append("Property valuation, mortgage, property tax and insurance statements")
+    elif housing == "RENT":
+        checklist.append("Rental agreement and rental payment evidence")
+    if profile.get("properties"):
+        checklist.append("Additional property valuation, mortgage and rental income records")
+    if profile.get("vehicles"):
+        checklist.append("Vehicle valuation and applicable loan or lease statements")
+    if profile.get("assets"):
+        checklist.append("Account and investment balance statements")
+    if profile.get("debts"):
+        checklist.append("Outstanding debt balance statements")
+    if profile.get("education"):
+        checklist.append("Dependent tuition, scholarship and education account statements")
+    if circumstances.get("income_changed") == "YES" or circumstances.get("extraordinary_expenses", 0) > 0:
+        checklist.append("Evidence of changed income or extraordinary household costs")
+    return checklist

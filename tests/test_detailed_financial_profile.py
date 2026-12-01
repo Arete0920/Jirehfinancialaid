@@ -70,6 +70,31 @@ class DetailedProfileTests(unittest.TestCase):
         self.assertEqual(validate_detailed_profile(data), data)
         self.assertNotIn("wages", data["income"])
 
+    def test_business_ownership_and_document_guidance(self):
+        from jireh.financial_aid.detailed_financial_profile import illustrative_document_checklist
+
+        record = {"reference": "Sample enterprise", "business_type": "PARTNERSHIP",
+                  "ownership_percent": 2550, "income_annual": 100000, "net_equity": 200000,
+                  "balance_date": "2026-06-30"}
+        data = self.profile(circumstances={"has_businesses": "YES"}, businesses=[record],
+                            housing={"tenure": "RENT", "rent_monthly": 175000})
+        self.assertEqual(validate_detailed_profile(data), data)
+        self.assertIn("Business tax return, profit and loss statement, ownership and balance sheet records",
+                      illustrative_document_checklist(data))
+        self.assertIn("Rental agreement and rental payment evidence", illustrative_document_checklist(data))
+        self.assertNotIn("Property valuation, mortgage, property tax and insurance statements",
+                         illustrative_document_checklist(data))
+        for invalid in (
+            self.profile(businesses=[record]),
+            self.profile(circumstances={"has_businesses": "NO"}, businesses=[record]),
+            self.profile(circumstances={"has_businesses": "NO"}, income={"business": 100}),
+            self.profile(circumstances={"has_businesses": "YES"}, businesses=[{**record, "ownership_percent": 10001}]),
+            self.profile(circumstances={"has_businesses": "YES"}, businesses=[{**record, "loss_annual": 100}]),
+            self.profile(circumstances={"has_businesses": "YES"}, businesses=[record, record]),
+        ):
+            with self.assertRaises(QuestionnaireValidationError):
+                validate_detailed_profile(invalid)
+
     def test_rental_and_zero_are_not_missing(self):
         data = self.profile(housing={"tenure": "RENT", "rent_monthly": 0, "utilities_in_rent": "YES"})
         self.assertEqual(validate_detailed_profile(data), data)

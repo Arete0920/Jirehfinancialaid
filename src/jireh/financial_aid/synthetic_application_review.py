@@ -10,7 +10,7 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 
 from jireh.schools.models import HouseholdAccess
-from .detailed_financial_profile import detailed_profile_readback
+from .detailed_financial_profile import detailed_profile_readback, illustrative_document_checklist
 from .document_lifecycle import read_synthetic_document
 from .fees import quote_application_submission_fee
 from .fictional_school_questions import fictional_question_label, school_questions_for_draft
@@ -121,6 +121,7 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         "children": children, "sections": sections, "documents": active,
         "detailed_profile": detailed_profile_readback(answers["financial_profile"]) if "financial_profile" in answers else [],
         "detailed_profile_present": "financial_profile" in answers,
+        "detailed_document_checklist": illustrative_document_checklist(answers["financial_profile"]) if "financial_profile" in answers else [],
         "household_members": household_declaration_rows(answers),
         "school_questions": [
             {"label": fictional_question_label(answer.definition), "version": answer.definition.version,
