@@ -121,7 +121,12 @@ class WorkspaceQuestionnaireContributorTests(TestCase):
             return self.client.post(self.url, urlencode(values, doseq=True),
                                     content_type="application/x-www-form-urlencoded", secure=True, **headers)
 
-        self.assertEqual(post(payload).status_code, 302)
+        for bad_step in ("https://example.invalid/", "../", "income"):
+            self.assertEqual(post({**payload, "resume_step": bad_step}).status_code, 400)
+        self.assertEqual(self._read()[0], 0)
+        response = post({**payload, "resume_step": "profile_income"})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], self.url + "#questionnaire-resume-profile_income")
         revision, answers = self._read()
         self.assertEqual(revision, 1)
         self.assertEqual(set(answers), {"financial_profile"})
