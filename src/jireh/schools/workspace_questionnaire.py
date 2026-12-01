@@ -499,8 +499,19 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
     profile_fields = profile_forms.field_names() if profile_forms is not None else set()
     allowed_fields = (set(revision_form.fields) | {"csrfmiddlewaretoken"} | expected_school_fields
                       | _financial_field_names(groups) | household_fields | profile_fields)
+    resume_step = request.POST.get("resume_step")
+    if profile_forms is not None:
+        allowed_fields.add("resume_step")
     if posted_fields - allowed_fields or any(len(request.POST.getlist(name)) != 1 for name in posted_fields):
         return HttpResponse("Invalid fictional form.", status=400)
+    if resume_step is not None:
+        # Navigation only: never trust a client URL or persist the location
+        # as financial evidence. The GET query-parameter contract is unchanged.
+        valid_steps = {"household", *(group["prefix"] for group in profile_forms.groups)}
+        if expected_school_fields:
+            valid_steps.add("school")
+        if not profile_posted or resume_step not in valid_steps:
+            return HttpResponse("Invalid questionnaire section.", status=400)
     school_fields = posted_fields & expected_school_fields
     posted_household_fields = posted_fields & household_fields
     if posted_household_fields:
@@ -549,4 +560,7 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
                        school_form=school_form, household_formset=household_formset,
                        policy=policy, profile_forms=profile_forms, error=error, status=400)
     # Never render uncommitted form input as success. GET reloads encrypted DB state.
-    return redirect("jireh_workspace_questionnaire", school_id, household_id, academic_year_id)
+    response = redirect("jireh_workspace_questionnaire", school_id, household_id, academic_year_id)
+    if resume_step is not None:
+        response["Location"] += "#questionnaire-resume-" + resume_step
+    return response

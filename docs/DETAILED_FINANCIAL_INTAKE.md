@@ -75,3 +75,21 @@ counted a second time. The candidate treatment version changes to v2. Families
 can skip explicitly non-applicable repeatable sections, but previously entered
 values remain visible until explicitly corrected or deleted. The document list
 is illustrative preparation guidance only, not approved required evidence.
+
+### Guided saving and expense entry
+
+The detailed intake supports an explicit Save and continue action. It saves
+all currently entered fields atomically under the existing revision, consent
+and authorization checks, then reloads the persisted draft at the next
+applicable section. The section fragment carries no financial answers and
+cannot redirect outside the questionnaire. Next section without saving remains
+available. An optional monthly-expense converter multiplies a family-entered
+full-year recurring monthly amount by twelve, displays the annual value and
+requires the ordinary Save action; it never replaces a different existing
+annual value silently. Irregular costs must be entered as annual totals.
+
+Navigation regression: changing an ordinary repeatable-row value must not
+rebuild the section buttons on blur. Explicit presence changes update the
+applicable sections. Values already entered in an inapplicable group remain
+visible for explicit correction. A valid detailed resume fragment selects
+the detailed questionnaire even when the saved financial section is empty.

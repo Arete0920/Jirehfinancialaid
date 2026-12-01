@@ -15,7 +15,9 @@ button,.button{background:var(--jireh-evergreen);color:white;border:0;border-rad
 button.secondary{background:var(--jireh-sage);color:var(--jireh-evergreen)}button:disabled{opacity:.6;cursor:not-allowed}header button{background:transparent;color:white;border:1px solid var(--jireh-border)}
 label{display:block;font-weight:650;margin-top:12px}input,select,textarea{font:inherit;border:1px solid var(--jireh-control-border);border-radius:6px;padding:10px;width:100%;margin:5px 0 14px}input[type=checkbox]{width:auto;margin:0 8px}.financial-row{padding:12px 0;border-bottom:1px solid var(--jireh-border)}.errorlist{color:var(--jireh-error)}
 .household-member{min-width:0}.member-reference{overflow-wrap:anywhere}
-#questionnaire-navigation[hidden],#questionnaire-actions[hidden],#questionnaire-mode[hidden],[data-questionnaire-step][hidden]{display:none}
+#questionnaire-navigation[hidden],#questionnaire-actions[hidden],#questionnaire-mode[hidden],[data-questionnaire-step][hidden],#questionnaire-save-next[hidden],#expense-converter[hidden]{display:none}
+.expense-converter{border:1px solid var(--jireh-border);padding:12px;margin:16px 0;border-radius:8px}
+.expense-converter summary{cursor:pointer;font-weight:650}
 #questionnaire-mode button[aria-pressed="true"]{background:var(--jireh-evergreen);color:white}
 .profile-readback{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:8px 20px}
 .profile-readback div{overflow-wrap:anywhere;border-bottom:1px solid var(--jireh-border);padding:8px 0}
@@ -435,6 +437,16 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <template data-empty-row><div class="financial-row">{{ detail.formset.empty_form.as_p }}</div></template>
 <button type="button" class="secondary" data-add-row>{% if detail.key == 'vehicles' %}Add vehicle{% elif detail.key == 'education' %}Add dependent{% elif detail.key == 'businesses' %}Add business{% else %}Add property{% endif %}</button>
 {% else %}
+{% if detail.key == 'expenses' %}
+<details class="expense-converter" id="expense-converter" hidden><summary>Convert a recurring monthly amount to annual</summary>
+<p class="muted">Use this only for a cost paid every month throughout the reporting year. One-time or irregular costs should be entered directly as annual totals. The converter does not save anything.</p>
+<label for="expense-converter-category">Expense category</label>
+<select id="expense-converter-category"><option value="">Choose an expense</option>{% for field in detail.form %}{% if field.name != 'complete' %}<option value="{{ field.auto_id }}">{{ field.label }}</option>{% endif %}{% endfor %}</select>
+<label for="expense-converter-monthly">Monthly amount (USD)</label><input id="expense-converter-monthly" inputmode="decimal" type="text" autocomplete="off" maxlength="10">
+<button class="secondary" id="expense-converter-apply" type="button">Apply annual amount</button>
+<p id="expense-converter-result" role="status" aria-live="polite"></p>
+</details>
+{% endif %}
 {{ detail.form.as_p }}
 {% endif %}
 </section>
@@ -448,6 +460,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <div id="questionnaire-actions" class="questionnaire-controls" hidden>
 <button type="button" class="secondary" id="questionnaire-back">Previous section</button>
 <button type="button" id="questionnaire-next">Next section</button>
+{% if profile_groups %}<button type="submit" id="questionnaire-save-next" name="resume_step" value="" hidden disabled>Save and continue</button>{% endif %}
 </div>
 <p id="questionnaire-save-state" role="status" aria-live="polite">Select Save to keep your answers. Moving between sections does not save them.</p>
 <button type="submit">{% if amendment_editor %}Save correction proposal{% else %}Save fictional answers{% endif %}</button>
@@ -888,6 +901,7 @@ if (questionnaire) {
   const previous = document.getElementById("questionnaire-back");
   const next = document.getElementById("questionnaire-next");
   const saveState = document.getElementById("questionnaire-save-state");
+  const saveNext = document.getElementById("questionnaire-save-next");
   let active = 0;
   let all = false;
   let dirty = false;
@@ -955,6 +969,12 @@ if (questionnaire) {
       : "Section " + (active + 1) + " of " + sections.length + ": " + sections[active].dataset.stepLabel;
     previous.disabled = all || active === 0;
     next.disabled = all || active === sections.length - 1;
+    if (saveNext) {
+      const available = mode === "detailed" && !all && active + 1 < sections.length;
+      saveNext.hidden = !available;
+      saveNext.disabled = !available;
+      saveNext.value = available ? sections[active + 1].dataset.questionnaireStep : "";
+    }
     reviewAll.setAttribute("aria-pressed", String(all));
     reviewAll.textContent = all ? "Return to guided questions" : "Review all sections";
     if (focus) sections[active].querySelector("h2").focus();
@@ -965,8 +985,14 @@ if (questionnaire) {
   questionnaire.addEventListener("input", () => setDirty(true));
   questionnaire.addEventListener("change", event => {
     syncProfileConditions(questionnaire);
-    if (event.target.closest('[data-questionnaire-step="profile_circumstances"]') ||
-        event.target.closest("[data-profile-presence]")) setMode(mode, true);
+    // Rebuild navigation only when an explicit presence answer changes.
+    // A repeatable-row input fires change on blur, including when the user
+    // clicks a navigation button. Replacing that button here loses its click.
+    if (event.target.matches('select[name^="profile_circumstances-"]') &&
+        allSections.some(section => section.dataset.profilePresence &&
+          event.target.name === "profile_circumstances-" + section.dataset.profilePresence)) {
+      setMode(mode, true);
+    }
     syncBusinessSummaries();
     setDirty(true);
   });
@@ -999,13 +1025,54 @@ if (questionnaire) {
     detailedMode.addEventListener("click", () => setMode("detailed"));
     legacyMode.addEventListener("click", () => setMode("legacy"));
   }
-  setMode(errorSection && errorSection.dataset.questionnaireMode || mode);
+  const resumePrefix = "#questionnaire-resume-";
+  const requestedStep = window.location.hash.startsWith(resumePrefix)
+    ? window.location.hash.slice(resumePrefix.length) : "";
+  const resumeSection = !hasError && modePicker && requestedStep
+    ? allSections.find(section => section.dataset.questionnaireStep === requestedStep &&
+        section.dataset.questionnaireMode !== "legacy" && sectionApplicable(section))
+    : null;
+  setMode(errorSection && errorSection.dataset.questionnaireMode ||
+    (resumeSection ? "detailed" : mode));
   syncProfileConditions(questionnaire);
   const errorIndex = sections.indexOf(errorSection);
   navigation.hidden = false;
   actions.hidden = false;
-  show(errorIndex >= 0 ? errorIndex : 0, hasError && errorIndex < 0, false);
+  const resumeIndex = sections.indexOf(resumeSection);
+  show(errorIndex >= 0 ? errorIndex : resumeIndex >= 0 ? resumeIndex : 0,
+    hasError && errorIndex < 0, false);
   if (hasError) setDirty(true);
+  const converter = document.getElementById("expense-converter");
+  if (converter) {
+    const category = document.getElementById("expense-converter-category");
+    const monthly = document.getElementById("expense-converter-monthly");
+    const result = document.getElementById("expense-converter-result");
+    converter.hidden = false;
+    document.getElementById("expense-converter-apply").addEventListener("click", () => {
+      const target = document.getElementById(category.value);
+      const raw = monthly.value.trim();
+      if (!target || !target.closest('[data-questionnaire-step="profile_expenses"]') ||
+          !/^\d{1,7}(\.\d{1,2})?$/.test(raw)) {
+        result.textContent = "Choose an expense and enter a valid monthly amount, with up to two decimal places.";
+        return;
+      }
+      const [whole, fraction = ""] = raw.split(".");
+      const cents = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+      const annualCents = cents * 12;
+      if (annualCents > Number(target.max) * 100 || !Number.isFinite(Number(target.max))) {
+        result.textContent = "The annual total exceeds the permitted fictional amount.";
+        return;
+      }
+      const annual = (annualCents / 100).toFixed(2);
+      if (target.value !== "" && Number(target.value) !== Number(annual)) {
+        result.textContent = "An annual amount is already entered. Clear it first if you intend to replace it.";
+        return;
+      }
+      target.value = annual;
+      target.dispatchEvent(new Event("input", {bubbles: true}));
+      result.textContent = "Annual amount applied: $" + annual + ". Select Save to keep it.";
+    });
+  }
 }
 const studentBatch = document.getElementById("student-batch");
 if (studentBatch) {
