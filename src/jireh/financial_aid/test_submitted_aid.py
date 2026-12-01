@@ -522,6 +522,10 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.policy_record = record
             with self.assertRaisesRegex(SubmittedAidError, "detailed_policy_assessment_held"):
                 self.assess()
+            projection = read_director_aid_decisions(**self.director_scope)
+            self.assertFalse(projection["can_assess"])
+            self.assertEqual(projection["assessment_unavailable_reason"],
+                             "submitted_aid_detailed_policy_assessment_held")
             self.assertEqual(SyntheticSubmittedAssessment.objects.count(), 1)
             self.assertFalse(SyntheticStudentAidDecision.objects.exists())
 
@@ -827,8 +831,12 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 policy_id=record.pk, fixture_id=fixture.fixture_id, expected_fixture_revision=fixture.fixture_revision,
                 expected_fixture_digest=fixture_digest(fixture))
             with override_settings(JIREH_SYNTHETIC_DETAILED_AWARD_ACCEPTANCE=False):
+                self.assertFalse(read_director_aid_decisions(**director_scope)["can_assess"])
                 with self.assertRaisesRegex(SubmittedAidError, "detailed_policy_assessment_held"):
                     record_submitted_assessment(**assessment_args)
+            projection = read_director_aid_decisions(**director_scope)
+            self.assertTrue(projection["can_assess"])
+            self.assertIsNone(projection["assessment_unavailable_reason"])
             invalid = replace(fixture, students=tuple(replace(student, buckets=tuple(
                 replace(row, source_sha256="0" * 64) if row.bucket == "need" else row
                 for row in student.buckets)) for student in fixture.students))
@@ -852,6 +860,10 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.assertEqual(SyntheticStudentAidDecisionAudit.objects.filter(decision=decision).count(), 1)
             # A different current school policy cannot reinterpret the immutable original.
             self.next_policy(deepcopy(self.payload))
+            projection = read_director_aid_decisions(**director_scope)
+            self.assertFalse(projection["can_assess"])
+            self.assertEqual(projection["assessment_unavailable_reason"],
+                             "submitted_aid_detailed_policy_source_mismatch")
             historical = read_submitted_assessment(**director_scope, assessment_id=assessment.pk)
             self.assertFalse(historical["current"])
             self.assertTrue(historical["ready"])
