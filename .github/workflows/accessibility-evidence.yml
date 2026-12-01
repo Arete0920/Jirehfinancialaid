@@ -23,13 +23,41 @@ jobs:
           python -m pip install --only-binary=:all: --require-hashes -r requirements.txt -r requirements-webauthn-ci.txt
           python -m pip install --only-binary=:all: "playwright==1.65.2"
           python -m playwright install --with-deps chromium
-      - name: Investigate known presenter contrast finding
+      - name: Verify all fictional accessibility states
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/accessibility-evidence"
           git rev-parse HEAD > "$RUNNER_TEMP/accessibility-evidence/source-sha.txt"
-          python scripts/verify_demo_accessibility.py --presenter-only --report "$RUNNER_TEMP/accessibility-evidence/axe-summary.json"
+          python scripts/verify_demo_accessibility.py --report "$RUNNER_TEMP/accessibility-evidence/axe-summary.json"
+      - name: Confirm no detected violations in the bounded survey
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          path = Path(os.environ["RUNNER_TEMP"]) / "accessibility-evidence/axe-summary.json"
+          report = json.loads(path.read_text())
+          assert report["complete"] and not report["presenter_only"]
+          expected = {
+              "presenter-guide", "sign-in", "family-workspace", "student-selection",
+              "questionnaire-entry", "circumstances", "questionnaire-income",
+              "questionnaire-businesses", "questionnaire-assets", "questionnaire-debts",
+              "questionnaire-housing", "questionnaire-vehicles", "questionnaire-expenses",
+              "questionnaire-education", "documents", "unpaid-review", "director-workload",
+              "director-case",
+          }
+          rows = report["results"]
+          assert len(rows) == report["scanned_state_viewport_pairs"] == 36
+          assert {(x["state"], x["width"]) for x in rows} == {(state, width) for state in expected for width in (390, 1280)}
+          assert not any(x["violations"] for x in rows), "Automated violations require disposition"
+          assert report["violation_rule_occurrences"] == 0
+          assert report["commercial_release_authorized"] is False
+          assert report["accessibility_conformance_established"] is False
+          print("PASS: 36 synthetic state/viewport pairs; no automated violations detected. Manual and production acceptance remain separate.")
+          PY
       - name: Retain aggregate diagnostic evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
