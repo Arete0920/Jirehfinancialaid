@@ -94,6 +94,51 @@ class WorkspaceQuestionnaireContributorTests(TestCase):
     def _read(self):
         return read_fictional_questionnaire(user=self.parent, **self.ids, key=_KEY)
 
+    @override_settings(JIREH_DETAILED_PROFILE_REHEARSAL=True)
+    def test_new_draft_can_save_only_detailed_answers_without_legacy_rows(self):
+        page = self.client.get(self.url, secure=True)
+        self.assertEqual(page.context["profile_default_mode"], "detailed")
+        payload = {"revision": 0}
+        for group in page.context["questionnaire_groups"]:
+            prefix = group["section"]
+            payload[f"{prefix}-TOTAL_FORMS"] = 0
+            payload[f"{prefix}-INITIAL_FORMS"] = 0
+        for group in page.context["profile_groups"]:
+            if "form" in group:
+                payload.update({field.html_name: "" for field in group["form"]})
+            else:
+                prefix = group["prefix"]
+                payload[f"{prefix}-TOTAL_FORMS"] = 0
+                payload[f"{prefix}-INITIAL_FORMS"] = 0
+        payload.update({"profile_housing-tenure": "RENT", "profile_housing-rent_monthly": "1750",
+                        "profile_income-wages": "40000", "profile_income-complete": "YES",
+                        "profile_circumstances-has_vehicles": "NO",
+                        "profile_circumstances-sources_distinct": "YES"})
+        headers = {"HTTP_ORIGIN": "https://testserver",
+                   "HTTP_X_CSRFTOKEN": self.client.cookies["csrftoken"].value}
+
+        def post(values):
+            return self.client.post(self.url, urlencode(values, doseq=True),
+                                    content_type="application/x-www-form-urlencoded", secure=True, **headers)
+
+        self.assertEqual(post(payload).status_code, 302)
+        revision, answers = self._read()
+        self.assertEqual(revision, 1)
+        self.assertEqual(set(answers), {"financial_profile"})
+        profile = answers["financial_profile"]
+        self.assertEqual(profile["housing"]["rent_monthly"], 175000)
+        self.assertEqual(profile["income"]["wages"], 4000000)
+        self.assertEqual(profile["income"]["complete"], "YES")
+        self.assertNotIn("business", profile["income"])
+        self.assertEqual(post(payload).status_code, 409)
+        invalid = {**payload, "revision": 1}
+        del invalid["profile_housing-rent_monthly"]
+        self.assertEqual(post(invalid).status_code, 400)
+        self.assertEqual(self._read(), (revision, answers))
+        with override_settings(JIREH_DETAILED_PROFILE_REHEARSAL=False):
+            self.assertEqual(post({**payload, "revision": 1}).status_code, 400)
+        self.assertEqual(self._read(), (revision, answers))
+
     def test_existing_contributor_reads_back_and_can_be_corrected(self):
         legacy = str(uuid5(self.draft.pk, "fictional-contributor-v1"))
         # Reproduce the pre-binding encrypted format, rather than using the

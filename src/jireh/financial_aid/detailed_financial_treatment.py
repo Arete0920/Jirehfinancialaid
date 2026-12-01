@@ -1,0 +1,253 @@
+"""Pure detailed-profile treatment and regional need candidate, with no runtime authority.
+
+A caller must independently establish the school/year policy, its expected digest,
+the reporting date, authorized evidence and tuition context. This module does not
+read or write applications, accept real data, mark evidence verified, approve aid,
+or permit submission. The existing regional allowance is applied exactly once.
+"""
+from dataclasses import dataclass
+from datetime import date
+from hashlib import sha256
+import json
+
+from .assessment_contract import CandidateAssessmentError, _uuid, _VERSION
+from .detailed_financial_profile import COVERAGE_GROUPS, GROUPS, PROFILE_VERSION, validate_detailed_profile
+from .regional_need import (FictionalRegionalNeedCalculation, FictionalRegionalNeedInput,
+                            calculate_fictional_regional_need)
+
+
+_INFORMATIONAL = "INFORMATIONAL"
+_INCOME = "INCOME"
+_ASSET = "ASSET"
+_LIABILITY = "LIABILITY"
+
+# Eligibility is never inferred from these classifications. They only restrict
+# which treatment a separately reviewed policy can select for a field.
+_MONEY_PATHS = frozenset(
+    f"{group}.{field}"
+    for group, (_, fields, _) in GROUPS.items()
+    for field, spec in fields.items()
+    if spec[0] in ("money", "balance")
+)
+_POSSIBLE_TREATMENT = {
+    **{f"income.{field}": _INCOME for field, spec in GROUPS["income"][1].items()
+       if spec[0] == "money"},
+    **{f"assets.{field}": _ASSET for field, spec in GROUPS["assets"][1].items()
+       if spec[0] == "balance"},
+    **{f"debts.{field}": _LIABILITY for field, spec in GROUPS["debts"][1].items()
+       if spec[0] == "balance"},
+    **{f"{group}.market_value": _ASSET for group in ("housing", "properties", "vehicles")},
+    **{f"{group}.{field}": _LIABILITY for group in ("housing", "properties")
+       for field in ("mortgage_balance", "equity_loan_balance")},
+    "vehicles.loan_balance": _LIABILITY,
+    # Household income and assets must exclude these separately reported items
+    # if a reviewed policy elects to include them. There is no automatic inclusion.
+    "education.student_income": _INCOME,
+    "education.education_savings": _ASSET,
+    "education.trust_balance": _ASSET,
+}
+_SECURED = {
+    "housing.mortgage_balance": "housing.market_value",
+    "housing.equity_loan_balance": "housing.market_value",
+    "properties.mortgage_balance": "properties.market_value",
+    "properties.equity_loan_balance": "properties.market_value",
+    "vehicles.loan_balance": "vehicles.market_value",
+}
+_PRESENCE = {
+    "properties": "has_properties",
+    "vehicles": "has_vehicles",
+    "education": "has_education_costs",
+}
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class DetailedFieldTreatment:
+    path: str
+    disposition: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class DetailedFinancialTreatmentPolicy:
+    school_id: str
+    academic_year_id: str
+    version: str
+    reporting_year: int
+    balance_date: date
+    secured_debt_mode: str
+    missing_value_mode: str
+    fields: tuple[DetailedFieldTreatment, ...]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class DetailedFinancialTotals:
+    policy_version: str
+    policy_sha256: str
+    income_cents: int
+    assets_cents: int
+    deductible_liabilities_cents: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class DetailedNeedCandidate:
+    totals: DetailedFinancialTotals
+    regional_need: FictionalRegionalNeedCalculation
+    requires_school_authorization: bool = True
+    financial_verification_established: bool = False
+
+
+def _fail(code):
+    raise CandidateAssessmentError(code)
+
+
+def detailed_treatment_paths():
+    """Stable inventory for policy authors; no selected treatment defaults."""
+    return tuple((path, (_INFORMATIONAL, _POSSIBLE_TREATMENT[path])
+                  if path in _POSSIBLE_TREATMENT else (_INFORMATIONAL,))
+                 for path in sorted(_MONEY_PATHS))
+
+
+def _validate_policy(policy):
+    if type(policy) is not DetailedFinancialTreatmentPolicy:
+        _fail("detailed_treatment_policy_required")
+    _uuid(policy.school_id, error_code="detailed_treatment_school_invalid")
+    _uuid(policy.academic_year_id, error_code="detailed_treatment_year_invalid")
+    if (type(policy.version) is not str or _VERSION.fullmatch(policy.version) is None
+            or type(policy.reporting_year) is not int or not 1900 <= policy.reporting_year <= 9998
+            or type(policy.balance_date) is not date or policy.balance_date.year != policy.reporting_year
+            or policy.secured_debt_mode not in ("FULL_BALANCE", "CAP_AT_ASSET_VALUE")
+            or policy.missing_value_mode not in ("EXPLICIT_VALUES_ONLY", "ATTESTED_NOT_APPLICABLE")
+            or type(policy.fields) is not tuple):
+        _fail("detailed_treatment_policy_invalid")
+    allowed = dict(detailed_treatment_paths())
+    rules = {}
+    for item in policy.fields:
+        if (type(item) is not DetailedFieldTreatment or type(item.path) is not str
+                or type(item.disposition) is not str or item.path not in allowed
+                or item.path in rules or item.disposition not in allowed[item.path]):
+            _fail("detailed_treatment_rule_invalid")
+        rules[item.path] = item.disposition
+    if set(rules) != _MONEY_PATHS or _INCOME not in rules.values():
+        _fail("detailed_treatment_incomplete")
+    for debt, asset in _SECURED.items():
+        if rules[debt] == _LIABILITY and rules[asset] != _ASSET:
+            _fail("detailed_treatment_unpaired_debt")
+    return rules
+
+
+def detailed_treatment_digest(policy):
+    rules = _validate_policy(policy)
+    payload = {
+        "version": policy.version,
+        "school_id": policy.school_id,
+        "academic_year_id": policy.academic_year_id,
+        "reporting_year": policy.reporting_year,
+        "balance_date": policy.balance_date.isoformat(),
+        "secured_debt_mode": policy.secured_debt_mode,
+        "missing_value_mode": policy.missing_value_mode,
+        "profile_schema": PROFILE_VERSION,
+        "fields": sorted(rules.items()),
+        "expense_treatment": "REGIONAL_ALLOWANCE_ONLY",
+    }
+    return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def _applicable(group, field, row):
+    if group == "housing":
+        return row["tenure"] == "OWN"
+    if group == "vehicles":
+        if field == "market_value":
+            return row["ownership"] != "LEASED"
+        if field == "loan_balance":
+            return row["ownership"] == "FINANCED"
+    return True
+
+
+def _rows(profile, group):
+    if group in _PRESENCE:
+        declared = profile.get("circumstances", {}).get(_PRESENCE[group])
+        if declared == "NO":
+            return ()
+        if declared != "YES" or group not in profile:
+            _fail("detailed_treatment_presence_unresolved")
+        return profile[group]
+    if group not in profile:
+        _fail("detailed_treatment_section_incomplete")
+    return (profile[group],)
+
+
+def _deductible_secured_debt(amount, asset, mode):
+    if mode == "CAP_AT_ASSET_VALUE":
+        return min(amount, asset)
+    return amount
+
+
+def project_detailed_finances(*, profile, policy, expected_policy_sha256,
+                               school_id, academic_year_id, sources_distinct):
+    """Normalize one detailed profile only, never the legacy financial rows.
+
+    Required assessed values must be explicit unless the policy permits a
+    section-level attestation that omitted amounts do not apply. Zero remains
+    distinct from unanswered. Repeated groups require a positive declaration or an
+    explicit absence. Changed income requires separate reviewed evidence.
+    The caller supplies source-distinctness only after reviewing the scope of
+    reported totals; this boolean is not proof of independent verification.
+    """
+    rules = _validate_policy(policy)
+    digest = detailed_treatment_digest(policy)
+    if (type(expected_policy_sha256) is not str or expected_policy_sha256 != digest
+            or school_id != policy.school_id or academic_year_id != policy.academic_year_id):
+        _fail("detailed_treatment_policy_binding_mismatch")
+    if sources_distinct is not True:
+        _fail("detailed_treatment_sources_unresolved")
+    validate_detailed_profile(profile, reporting_year=policy.reporting_year)
+    if profile.get("circumstances", {}).get("income_changed") != "NO":
+        _fail("detailed_treatment_income_review_required")
+
+    totals = {_INCOME: 0, _ASSET: 0, _LIABILITY: 0}
+    for group in GROUPS:
+        selected = [(path.split(".", 1)[1], disposition)
+                    for path, disposition in rules.items()
+                    if path.startswith(group + ".") and disposition != _INFORMATIONAL]
+        if not selected:
+            continue
+        for row in _rows(profile, group):
+            secured = 0
+            asset_value = 0
+            for field, disposition in selected:
+                if not _applicable(group, field, row):
+                    continue
+                if field not in row:
+                    if (policy.missing_value_mode == "ATTESTED_NOT_APPLICABLE"
+                            and group in COVERAGE_GROUPS and row.get("complete") == "YES"):
+                        continue
+                    _fail("detailed_treatment_required_value_missing")
+                value = row[field]
+                if disposition in (_ASSET, _LIABILITY) and row.get("balance_date") != policy.balance_date.isoformat():
+                    _fail("detailed_treatment_balance_date_mismatch")
+                if f"{group}.{field}" in _SECURED:
+                    secured += value
+                else:
+                    totals[disposition] += value
+                    if disposition == _ASSET and field == "market_value":
+                        asset_value = value
+            totals[_LIABILITY] += _deductible_secured_debt(secured, asset_value, policy.secured_debt_mode)
+    return DetailedFinancialTotals(policy.version, digest, totals[_INCOME], totals[_ASSET], totals[_LIABILITY])
+
+
+def calculate_detailed_need_candidate(*, profile, treatment, expected_treatment_sha256,
+                                      school_id, academic_year_id, sources_distinct,
+                                      region_code, adults, children, address_verified,
+                                      tuition_cents, allowance_table, regional_policy):
+    """Use the established need formula without deducting reported living costs twice."""
+    totals = project_detailed_finances(
+        profile=profile, policy=treatment, expected_policy_sha256=expected_treatment_sha256,
+        school_id=school_id, academic_year_id=academic_year_id, sources_distinct=sources_distinct,
+    )
+    need = calculate_fictional_regional_need(
+        inputs=FictionalRegionalNeedInput(
+            region_code, adults, children, address_verified,
+            totals.income_cents, totals.assets_cents, totals.deductible_liabilities_cents, tuition_cents,
+        ),
+        table=allowance_table, policy=regional_policy,
+    )
+    return DetailedNeedCandidate(totals, need)

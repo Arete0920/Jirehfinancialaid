@@ -444,6 +444,23 @@ def verify_customer_workspace(sync_playwright, expect, output, runner):
             sign_in("local-demo-family")
             page.goto(questionnaire_url)
             page.locator("#questionnaire-detailed-mode").click()
+            page.locator('[data-questionnaire-go="profile_circumstances"]').click()
+            for field, value in (
+                ("has_properties", "NO"), ("has_vehicles", "YES"), ("has_education_costs", "YES"),
+                ("income_changed", "NO"), ("sources_distinct", "YES"),
+            ):
+                page.locator(f"#id_profile_circumstances-{field}").select_option(value)
+            page.locator('[data-questionnaire-go="profile_income"]').click()
+            page.locator("#id_profile_income-wages").fill("40000")
+            page.locator("#id_profile_income-complete").select_option("YES")
+            page.locator('[data-questionnaire-go="profile_assets"]').click()
+            page.locator("#id_profile_assets-checking").fill("10000")
+            page.locator("#id_profile_assets-balance_date").fill("2026-06-30")
+            page.locator("#id_profile_assets-complete").select_option("YES")
+            page.locator('[data-questionnaire-go="profile_debts"]').click()
+            page.locator("#id_profile_debts-credit_cards").fill("1000")
+            page.locator("#id_profile_debts-balance_date").fill("2026-06-30")
+            page.locator("#id_profile_debts-complete").select_option("YES")
             page.locator('[data-questionnaire-go="profile_housing"]').click()
             expect(page.locator("#id_profile_housing-market_value")).not_to_be_visible()
             page.locator("#id_profile_housing-tenure").select_option("RENT")
@@ -473,6 +490,7 @@ def verify_customer_workspace(sync_playwright, expect, output, runner):
             page.locator("#id_profile_education-0-school_level").select_option("K12")
             page.locator("#id_profile_education-0-tuition").fill("4000")
             page.locator("#id_profile_education-0-scholarships").fill("500")
+            page.locator("#id_profile_education-0-student_income").fill("0")
             page.get_by_role("button", name="Save fictional answers").click()
             expect(page.locator("#questionnaire-revision")).to_have_text("Saved revision: 5")
             page.reload()
@@ -494,6 +512,10 @@ def verify_customer_workspace(sync_playwright, expect, output, runner):
             sign_in("local-demo-director-a")
             page.goto(case_url)
             expect(page.locator("#saved-need-unmet")).to_have_count(0)
+            expect(page.locator("#detailed-need-income")).to_have_text("$40,000.00")
+            expect(page.locator("#detailed-need-unmet")).to_have_text("$13,959.00")
+            expect(page.get_by_role("button", name="Record fictional need decision")).to_have_count(0)
+            page.screenshot(path=str(output / "detailed-need-preview.png"), full_page=True)
             assert page.request.get(questionnaire_url).status == 404
             sign_out()
             print("DETAILED INTAKE: conditional housing, two vehicles, education, saved readback and assessment hold: PASS", flush=True)

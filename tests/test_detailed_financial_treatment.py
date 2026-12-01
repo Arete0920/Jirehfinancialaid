@@ -1,0 +1,180 @@
+"""Detailed intake treatment uses explicit scope, policy and complete evidence."""
+from dataclasses import replace
+from datetime import date
+from unittest import TestCase
+
+from jireh.financial_aid.assessment_contract import CandidateAssessmentError
+from jireh.financial_aid.detailed_financial_profile import PROFILE_VERSION
+from jireh.financial_aid.detailed_financial_treatment import (
+    DetailedFieldTreatment, DetailedFinancialTreatmentPolicy, calculate_detailed_need_candidate,
+    detailed_treatment_digest, detailed_treatment_paths, project_detailed_finances,
+)
+from jireh.financial_aid.regional_need import (
+    FictionalLivingAllowance, FictionalLivingAllowanceTable, FictionalRegionalNeedPolicy,
+)
+
+
+_SCHOOL = "11111111-1111-4111-8111-111111111111"
+_YEAR = "22222222-2222-4222-8222-222222222222"
+_BALANCE = date(2026, 6, 30)
+_SELECTED = {
+    "income.wages": "INCOME",
+    "income.interest_dividends": "INCOME",
+    "assets.checking": "ASSET",
+    "housing.market_value": "ASSET",
+    "housing.mortgage_balance": "LIABILITY",
+    "housing.equity_loan_balance": "LIABILITY",
+    "vehicles.market_value": "ASSET",
+    "vehicles.loan_balance": "LIABILITY",
+    "properties.market_value": "ASSET",
+    "properties.mortgage_balance": "LIABILITY",
+    "debts.credit_cards": "LIABILITY",
+}
+
+
+def treatment(**overrides):
+    selected = _SELECTED | overrides
+    return DetailedFinancialTreatmentPolicy(
+        _SCHOOL, _YEAR, "fictional-detailed-test-v1", 2026, _BALANCE, "CAP_AT_ASSET_VALUE",
+        "EXPLICIT_VALUES_ONLY",
+        tuple(DetailedFieldTreatment(path, selected.get(path, "INFORMATIONAL"))
+              for path, _ in detailed_treatment_paths()),
+    )
+
+
+def profile():
+    balance_date = _BALANCE.isoformat()
+    return {
+        "version": PROFILE_VERSION, "reporting_year": 2026,
+        "circumstances": {"has_properties": "NO", "has_vehicles": "YES", "income_changed": "NO",
+                          "tuition_contribution": 30000},
+        "income": {"wages": 100000, "interest_dividends": 0},
+        "assets": {"checking": 20000, "retirement": 9000000, "balance_date": balance_date},
+        "debts": {"credit_cards": 4000, "balance_date": balance_date},
+        "housing": {"tenure": "OWN", "market_value": 100000, "mortgage_balance": 90000,
+                    "equity_loan_balance": 30000, "mortgage_monthly": 2000,
+                    "property_tax_annual": 1000, "tax_in_mortgage": "YES",
+                    "balance_date": balance_date},
+        "vehicles": [
+            {"ownership": "FINANCED", "make_model": "Sample sedan", "model_year": 2022,
+             "market_value": 10000, "loan_balance": 10000, "payment_monthly": 1000,
+             "balance_date": balance_date},
+            {"ownership": "LEASED", "make_model": "Sample wagon", "model_year": 2024,
+             "payment_monthly": 2000},
+        ],
+        "expenses": {"medical": 10000, "electricity": 4000, "federal_taxes": 1000},
+    }
+
+
+class DetailedFinancialTreatmentTests(TestCase):
+    def project(self, data=None, rules=None, **overrides):
+        rules = rules or treatment()
+        params = dict(profile=profile() if data is None else data, policy=rules,
+                      expected_policy_sha256=detailed_treatment_digest(rules),
+                      school_id=_SCHOOL, academic_year_id=_YEAR, sources_distinct=True)
+        return project_detailed_finances(**(params | overrides))
+
+    def test_explicit_policy_and_paired_debt_cap(self):
+        result = self.project()
+        self.assertEqual((result.income_cents, result.assets_cents, result.deductible_liabilities_cents),
+                         (100000, 130000, 114000))
+        full = self.project(rules=replace(treatment(), secured_debt_mode="FULL_BALANCE"))
+        self.assertEqual(full.deductible_liabilities_cents, 134000)
+        # No rent/mortgage payment, tax, tuition, or medical expense changes
+        # the income basis. Neither lease nor excluded retirement adds assets.
+        data = profile()
+        data["expenses"]["medical"] = 9999999
+        self.assertEqual(self.project(data), result)
+
+    def test_exact_need_formula_applies_regional_allowance_once(self):
+        rules = treatment()
+        table = FictionalLivingAllowanceTable("fictional-budget-v1", 2026, (
+            FictionalLivingAllowance("fictional-region-a", 1, 2, 10000),
+            FictionalLivingAllowance("fictional-region-b", 1, 2, 40000),
+            FictionalLivingAllowance("fictional-region-a", 2, 1, 20000),
+        ))
+        regional = FictionalRegionalNeedPolicy(
+            "fictional-budget-v1", 2026,
+            "7e9815cf60beacc4f2bf815fa5835eaaf1a2fbfae621687a14186e9d0b267ae2",
+            5000, 2500, "HALF_UP",
+        )
+        result = calculate_detailed_need_candidate(
+            profile=profile(), treatment=rules, expected_treatment_sha256=detailed_treatment_digest(rules),
+            school_id=_SCHOOL, academic_year_id=_YEAR, sources_distinct=True, region_code="fictional-region-a",
+            adults=1, children=2, address_verified=True, tuition_cents=85000,
+            allowance_table=table, regional_policy=regional,
+        )
+        self.assertEqual(result.regional_need.available_income_cents, 90000)
+        self.assertEqual(result.regional_need.net_assets_cents, 16000)
+        self.assertEqual(result.regional_need.expected_contribution_cents, 49000)
+        self.assertEqual(result.regional_need.unmet_tuition_cents, 36000)
+        self.assertTrue(result.requires_school_authorization)
+        self.assertFalse(result.financial_verification_established)
+
+    def test_missing_not_zero_and_explicit_presence(self):
+        data = profile()
+        del data["income"]["interest_dividends"]
+        with self.assertRaisesRegex(CandidateAssessmentError, "^detailed_treatment_required_value_missing$"):
+            self.project(data)
+        data = profile()
+        del data["circumstances"]["has_properties"]
+        with self.assertRaisesRegex(CandidateAssessmentError, "^detailed_treatment_presence_unresolved$"):
+            self.project(data)
+        data = profile()
+        data["circumstances"]["has_properties"] = "YES"
+        with self.assertRaisesRegex(CandidateAssessmentError, "^detailed_treatment_presence_unresolved$"):
+            self.project(data)
+        data["properties"] = [{"property_type": "RENTAL", "market_value": 50000, "mortgage_balance": 0,
+                               "balance_date": _BALANCE.isoformat()}]
+        self.assertEqual(self.project(data).assets_cents, 180000)
+
+    def test_attested_nonapplicable_fields_require_explicit_policy_and_answer(self):
+        data = profile()
+        del data["income"]["interest_dividends"]
+        rules = replace(treatment(), missing_value_mode="ATTESTED_NOT_APPLICABLE")
+        with self.assertRaisesRegex(CandidateAssessmentError, "^detailed_treatment_required_value_missing$"):
+            self.project(data, rules)
+        data["income"]["complete"] = "YES"
+        self.assertEqual(self.project(data, rules).income_cents, 100000)
+        with self.assertRaises(CandidateAssessmentError):
+            self.project(data)
+        data["income"]["complete"] = "NO"
+        with self.assertRaises(CandidateAssessmentError):
+            self.project(data, rules)
+
+    def test_renter_and_explicit_no_vehicles_do_not_need_owner_balances(self):
+        data = profile()
+        data["housing"] = {"tenure": "RENT", "rent_monthly": 1000}
+        data["circumstances"]["has_vehicles"] = "NO"
+        del data["vehicles"]
+        result = self.project(data)
+        self.assertEqual((result.assets_cents, result.deductible_liabilities_cents), (20000, 4000))
+
+    def test_policy_drift_wrong_scope_unresolved_evidence(self):
+        for overrides in (
+            {"expected_policy_sha256": "0" * 64}, {"school_id": _YEAR},
+            {"academic_year_id": _SCHOOL}, {"sources_distinct": False}, {"sources_distinct": 1},
+        ):
+            with self.subTest(overrides=overrides), self.assertRaises(CandidateAssessmentError):
+                self.project(**overrides)
+        data = profile()
+        data["assets"]["balance_date"] = "2026-07-01"
+        with self.assertRaisesRegex(CandidateAssessmentError, "^detailed_treatment_balance_date_mismatch$"):
+            self.project(data)
+        data = profile()
+        data["circumstances"]["income_changed"] = "YES"
+        with self.assertRaisesRegex(CandidateAssessmentError, "^detailed_treatment_income_review_required$"):
+            self.project(data)
+
+    def test_rule_inventory_and_no_unpaired_debt_or_automatic_expense_deduction(self):
+        rules = treatment()
+        for invalid in (
+            replace(rules, fields=rules.fields[:-1]),
+            replace(rules, fields=(*rules.fields, rules.fields[0])),
+            treatment(**{"expenses.medical": "LIABILITY"}),
+            treatment(**{"housing.market_value": "INFORMATIONAL"}),
+        ):
+            with self.assertRaises(CandidateAssessmentError):
+                detailed_treatment_digest(invalid)
+        self.assertEqual(detailed_treatment_digest(rules),
+                         detailed_treatment_digest(replace(rules, fields=tuple(reversed(rules.fields)))))
