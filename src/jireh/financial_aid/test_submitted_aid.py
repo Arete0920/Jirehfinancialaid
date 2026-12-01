@@ -868,6 +868,76 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.assertEqual(read_effective_family_submission(**scope, key=key)["version"], 1)
             self.assertEqual(SyntheticStudentAidDecision.objects.filter(submission=submitted).count(), 1)
 
+            # Exercise the actual authenticated correction editor against a
+            # historical V3 submission after a new school policy is published.
+            from urllib.parse import urlencode
+
+            from django.test import Client
+            from django.urls import reverse
+            from .synthetic_amendments import read_correction_proposal
+
+            password = "Fictional-Correction-Portal-Password-01234!"
+            user.set_password(password)
+            user.save(update_fields=["password"])
+            with self.settings(
+                JIREH_CUSTOMER_CORE_ACCEPTANCE=True, JIREH_CUSTOMER_FAMILY_SESSION_ACCEPTANCE=True,
+                JIREH_OPERATOR_CREDENTIAL_RECOVERY_ENABLED=False,
+                SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
+                CSRF_COOKIE_SECURE=True, CSRF_COOKIE_HTTPONLY=True, SECURE_SSL_REDIRECT=True,
+                SESSION_ENGINE="django.contrib.sessions.backends.db", DEBUG=False,
+                TEMPLATES=[{"BACKEND": "django.template.backends.django.DjangoTemplates", "APP_DIRS": True}],
+            ):
+                client = Client(enforce_csrf_checks=True)
+                url = reverse("jireh_workspace_amendment_editor", args=identifiers)
+                login = reverse("jireh_customer_family_login")
+                csrf_url = reverse("jireh_customer_csrf")
+                origin = {"secure": True, "HTTP_ORIGIN": "https://testserver"}
+                login_token = client.get(login, secure=True).json()["csrf_token"]
+                self.assertEqual(client.post(login, json.dumps({"username": user.username, "password": password}),
+                    content_type="application/json", HTTP_X_CSRFTOKEN=login_token, **origin).status_code, 200)
+
+                with self.settings(JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE=False):
+                    self.assertEqual(client.get(url, secure=True).status_code, 409)
+                page = client.get(url, secure=True)
+                self.assertContains(page, 'data-detailed-only="yes"')
+                self.assertContains(page, "45678.90")
+                self.assertContains(page, "Household declarations retained")
+                self.assertNotContains(page, 'name="income-TOTAL_FORMS"')
+                self.assertNotContains(page, "Add household member")
+                self.assertNotContains(page, 'id="questionnaire-save-next"')
+                payload = {field.html_name: str(field.value()) for field in page.context["correction_form"]}
+                for group in page.context["profile_groups"]:
+                    if "form" in group:
+                        for field in group["form"]:
+                            payload[field.html_name] = "" if field.value() is None else str(field.value())
+                    else:
+                        prefix = group["prefix"]
+                        payload[f"{prefix}-TOTAL_FORMS"] = 0
+                        payload[f"{prefix}-INITIAL_FORMS"] = 0
+                payload["profile_income-wages"] = "45680.90"
+
+                def post_correction(fields, *, token=True):
+                    headers = {"HTTP_X_CSRFTOKEN": client.get(csrf_url, secure=True).json()["csrf_token"]} if token else {}
+                    return client.post(url, urlencode(fields), content_type="application/x-www-form-urlencoded",
+                                       **origin, **headers)
+
+                self.assertEqual(post_correction(payload, token=False).status_code, 403)
+                self.assertEqual(post_correction(payload | {"base_version": 2}).status_code, 409)
+                self.assertEqual(post_correction(payload | {"income-TOTAL_FORMS": 0}).status_code, 400)
+                self.assertEqual(post_correction(payload | {"household-TOTAL_FORMS": 0}).status_code, 400)
+                response = post_correction(payload)
+                self.assertEqual(response.status_code, 302)
+                saved_page = client.get(response["Location"], secure=True)
+                self.assertContains(saved_page, "$45,680.90")
+                saved_proposal = saved_page.context["proposal"]
+                saved_evidence = read_correction_proposal(**scope, proposal_id=saved_proposal.pk, key=key)
+                self.assertEqual(saved_evidence["answers"]["financial_profile"]["income"]["wages"], 4568090)
+                self.assertEqual(saved_evidence["answers"]["household"], answers["household"])
+                self.assertEqual(saved_evidence["children"], frozen["children"])
+                self.assertEqual(saved_evidence["documents"], frozen["documents"])
+                self.assertEqual(snapshot_evidence(submitted, key)["answers"], answers)
+                self.assertEqual(read_effective_family_submission(**scope, key=key)["version"], 1)
+
     @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True)
     def test_postgresql_rejects_raw_detailed_policy_scope_and_treatment_substitution(self):
         if connection.vendor != "postgresql":

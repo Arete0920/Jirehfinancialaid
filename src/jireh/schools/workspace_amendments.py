@@ -25,6 +25,7 @@ from jireh.financial_aid.synthetic_final_submission import (
 )
 from .customer_workspace import _page
 from .workspace_consent import ACCURACY_CLAUSE, USE_CLAUSE
+from .workspace_financial_profile import DetailedProfileForms
 from .workspace_questionnaire import (
     SchoolQuestionForm, _CATALOG, _MAX_ROWS, _MEMBER_FIELD,
     _financial_field_names, _formsets, _household_field_names, _household_formset,
@@ -237,7 +238,7 @@ def workspace_amendment_editor(request, school_id, household_id, academic_year_i
     application = original.application
     saved = effective["answers"]
     try:
-        from jireh.financial_aid.synthetic_questionnaire_storage import _policy_for_snapshot
+        from jireh.financial_aid.synthetic_questionnaire_storage import _policy_for_snapshot, detailed_submission_enabled
 
         fixture_policy, contributors = fictional_questionnaire_policy(application)
         frozen = SimpleNamespace(revision=original.questionnaire_revision,
@@ -252,17 +253,24 @@ def workspace_amendment_editor(request, school_id, household_id, academic_year_i
             return HttpResponse("Submitted amendment evidence unavailable.", status=503)
     except (QuestionnaireValidationError, OSError, UnicodeError, json.JSONDecodeError) as exc:
         return _failure(exc, reading=True)
+    detailed_only = policy.detailed_treatment_sha256 is not None
+    if detailed_only and not detailed_submission_enabled(application):
+        return HttpResponse("Detailed corrections are unavailable. Submitted history remains available.", status=409)
     posted = request.POST if request.method == "POST" else None
-    groups = _formsets(saved, contributors, posted, policy=policy)
-    household_formset = _household_formset(saved, policy.member_ids, application)
+    # Amend the effective financial evidence, not the original ciphertext.
+    # Historical children, roster identities and documents stay fixed.
+    profile_forms = DetailedProfileForms(saved, policy, posted) if detailed_only else None
+    groups = [] if detailed_only else _formsets(saved, contributors, posted, policy=policy)
+    household_formset = None if detailed_only else _household_formset(saved, policy.member_ids, application)
     form = _ProposalForm(posted, initial={"action_id": uuid4(), "base_version": effective["version"],
                                          "collection_id": collection.pk})
     school_form = SchoolQuestionForm(questions)
     if request.method == "POST":
         school_fields = {school_form.add_prefix(name) for name in school_form.fields}
-        household_fields = _household_field_names(household_formset)
+        household_fields = _household_field_names(household_formset) if household_formset is not None else set()
+        profile_fields = profile_forms.field_names() if profile_forms is not None else set()
         allowed = (set(form.fields) | {"csrfmiddlewaretoken"} | school_fields
-                   | _financial_field_names(groups) | household_fields)
+                   | _financial_field_names(groups) | household_fields | profile_fields)
         if (request.content_type != "application/x-www-form-urlencoded" or set(request.POST) - allowed
                 or any(len(request.POST.getlist(name)) != 1 for name in request.POST) or not form.is_valid()):
             return HttpResponse("Invalid correction proposal.", status=400)
@@ -283,6 +291,8 @@ def workspace_amendment_editor(request, school_id, household_id, academic_year_i
         ):
             try:
                 answers = _rows(groups)
+                if profile_forms is not None:
+                    answers["financial_profile"] = profile_forms.clean()
                 if submitted_household_fields and household_formset.declaration_rows is not None:
                     answers["household"] = {"members": household_formset.declaration_rows}
                 answers["school_questions"] = school_form.rows() if submitted_school_fields else saved.get("school_questions", [])
@@ -297,6 +307,9 @@ def workspace_amendment_editor(request, school_id, household_id, academic_year_i
     return _render(request, "questionnaire", **_context(effective), amendment_editor=True,
                    correction_form=form, questionnaire_groups=groups, school_question_form=school_form,
                    household_formset=household_formset,
+                   profile_policy_bound=detailed_only,
+                   profile_groups=profile_forms.groups if profile_forms is not None else (),
+                   correction_household_members=household_declaration_rows(saved) if detailed_only else (),
                    max_questionnaire_rows=_MAX_ROWS, reporting_year=policy.reporting_year,
                    questionnaire_error="Correct the highlighted fictional rows." if posted is not None else "",
                    status=400 if posted is not None else 200)
