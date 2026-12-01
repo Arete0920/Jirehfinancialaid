@@ -1,0 +1,148 @@
+name: Jireh isolated patched cryptography build evidence
+
+on:
+  push:
+    branches: ["evidence/jireh-patched-cryptography-20261201"]
+
+permissions:
+  contents: read
+
+jobs:
+  patched-wheel-evidence:
+    name: Isolated Ubuntu 24.04 CPython 3.12 cryptography build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Acquire and verify immutable upstream inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-native-evidence"
+          mkdir -p "$work" "$work/report" "$work/wheels"
+          cd "$work"
+          curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 180 \
+            https://github.com/openssl/openssl/releases/download/openssl-4.0.4/openssl-4.0.4.tar.gz \
+            -o openssl-4.0.4.tar.gz
+          curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 180 \
+            https://files.pythonhosted.org/packages/9d/af/182eb91b0df3fe75c4d9f26fe70684569566745f6ba7e5c9c73a862c5252/cryptography-50.0.2.tar.gz \
+            -o cryptography-50.0.2.tar.gz
+          curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 180 \
+            https://raw.githubusercontent.com/pyca/cryptography/4dda5c7fe4ae71b8925f2551910a0ef959df9c7a/.github/requirements/build-requirements.txt \
+            -o build-requirements.txt
+          printf '%s  %s\n' \
+            88224ea8adb1e1802465e2c9095decc7ab8b44b55b9bcf734745bfc2acfa4cd2 openssl-4.0.4.tar.gz \
+            7b46165bb56eb4704e2eaaf86f3c940d19154535d9b0ca7d6d590b04060e00d5 cryptography-50.0.2.tar.gz \
+            > report/source-checksums.txt
+          sha256sum -c report/source-checksums.txt
+          test "$(git hash-object build-requirements.txt)" = 5d3d08703eadd110dfece070ef03d6fefc414429
+          cp build-requirements.txt report/upstream-build-requirements.txt
+          { cat /etc/os-release; uname -m; python --version; rustc --version; cargo --version; gcc --version; perl -v; } > report/build-environment.txt
+          pkg-config --exists libffi
+      - name: Build patched OpenSSL in a private temporary prefix
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-native-evidence"
+          cd "$work"
+          tar -xzf openssl-4.0.4.tar.gz --no-same-owner --no-same-permissions
+          cd openssl-4.0.4
+          ./config no-shared -fPIC --prefix="$work/openssl" --libdir=lib
+          make -j "$(nproc)"
+          make install_sw
+          test -f "$work/openssl/lib/libcrypto.a"
+          test -f "$work/openssl/lib/libssl.a"
+          "$work/openssl/bin/openssl" version -a > "$work/report/openssl-build-version.txt"
+          grep -q '^OpenSSL 4\.0\.4 ' "$work/report/openssl-build-version.txt"
+      - name: Build an experimental source wheel using upstream locked tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-native-evidence"
+          cd "$work"
+          python -m venv build-venv
+          py="$work/build-venv/bin/python"
+          "$py" -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r build-requirements.txt
+          "$py" -m pip list --format=json > report/installed-build-components.json
+          OPENSSL_DIR="$work/openssl" OPENSSL_STATIC=1 \
+            "$py" -m pip wheel --disable-pip-version-check --no-cache-dir --no-build-isolation --no-deps --no-index \
+              --wheel-dir "$work/wheels" cryptography-50.0.2.tar.gz
+          shopt -s nullglob
+          wheels=("$work"/wheels/cryptography-50.0.2-*.whl)
+          test "${#wheels[@]}" -eq 1
+          sha256sum "${wheels[0]}" | sed "s|$work/||" > report/experimental-wheel-checksum.txt
+      - name: Verify experimental wheel linkage and fictional cryptographic behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-native-evidence"
+          cd "$work"
+          python -m venv probe-venv
+          py="$work/probe-venv/bin/python"
+          cat > runtime-probe-requirements.txt <<'EOF'
+          cffi==2.1.1 --hash=sha256:c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf
+          pycparser==3.12 --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e
+          EOF
+          "$py" -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r runtime-probe-requirements.txt
+          sha256sum -c report/experimental-wheel-checksum.txt
+          shopt -s nullglob
+          wheels=("$work"/wheels/cryptography-50.0.2-*.whl)
+          test "${#wheels[@]}" -eq 1
+          "$py" -m pip install --disable-pip-version-check --no-index --no-deps "${wheels[0]}"
+          "$py" -m pip check
+          "$py" - <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import re
+          import subprocess
+          import cryptography
+          from cryptography.exceptions import InvalidTag
+          from cryptography.hazmat.backends.openssl.backend import backend
+          from cryptography.hazmat.bindings import _rust
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          version = backend.openssl_version_text()
+          assert cryptography.__version__ == "50.0.2", cryptography.__version__
+          assert re.match(r"^OpenSSL 4\.0\.4(?:\s|$)", version), version
+          binary = pathlib.Path(_rust.__file__)
+          dynamic = subprocess.check_output(["readelf", "-d", str(binary)], text=True)
+          assert not re.search(r"\(NEEDED\).*\[(?:libcrypto|libssl)[^\]]*\]", dynamic), dynamic
+          assert re.search(rb"OpenSSL 4\.0\.4(?: |\x00)", binary.read_bytes())
+          cipher = AESGCM(AESGCM.generate_key(bit_length=256))
+          nonce = b"fictional-12"
+          aad = b"synthetic-only"
+          plaintext = b"Jireh isolated cryptography probe"
+          encrypted = cipher.encrypt(nonce, plaintext, aad)
+          assert cipher.decrypt(nonce, encrypted, aad) == plaintext
+          try:
+              cipher.decrypt(nonce, encrypted[:-1] + bytes([encrypted[-1] ^ 1]), aad)
+          except InvalidTag:
+              pass
+          else:
+              raise AssertionError("modified ciphertext accepted")
+          pathlib.Path("report/native-dynamic-section.txt").write_text(dynamic)
+          report = {
+              "purpose": "isolated source-build feasibility only",
+              "package": cryptography.__version__,
+              "backend_openssl": version,
+              "native_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+              "direct_dynamic_ssl_dependency": False,
+              "fictional_aesgcm_round_trip": "PASS",
+              "modified_ciphertext_rejection": "PASS",
+              "commercial_release_authorized": False,
+              "jireh_full_acceptance": "NOT TESTED",
+              "psycopg_native_remediation": "NOT TESTED",
+          }
+          pathlib.Path("report/experimental-linkage.json").write_text(json.dumps(report, indent=2) + "\n")
+          print(json.dumps(report, indent=2))
+          PY
+      - name: Retain evidence only (no experimental wheel distribution)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: patched-cryptography-build-evidence
+          path: ${{ runner.temp }}/jireh-native-evidence/report/
+          retention-days: 7
+          if-no-files-found: warn
