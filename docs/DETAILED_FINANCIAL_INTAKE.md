@@ -14,8 +14,9 @@ materials. No source forms, private data or proprietary wording are included.
    explicit row deletion and saved-state readback; mobile/browser verification.
 3. Household and education details: repeatable dependent tuition, scholarships,
    education savings and third-party tuition support; explicit asset/vehicle
-   presence and changed-income circumstances. Remaining: business details,
-   separately authenticated contributors and conditional documents.
+   presence and changed-income circumstances. Itemized business ownership and
+   illustrative document preparation guidance are included. Remaining: separately
+   authenticated contributors and approved conditional evidence rules.
 4. School-specific versioned financial treatment: monthly versus annual
    amounts, equity, escrow and lease treatment, standardized allowances,
    deductible versus informational expenses and prevention of double counting.
@@ -63,3 +64,14 @@ equity, secured and unsecured debt, missing data, tax and extraordinary
 expense treatment, reporting dates, changed income, household/contributor
 verification and documentary evidence. Publish and bind the approved policy
 digest to the exact authorized submitted evidence before making decisions.
+
+### Business and conditional preparation
+
+Itemized business records preserve ownership percentage, household income or loss,
+reported equity, and optional supporting asset and debt balances. The candidate
+reconciles any older summary rather than adding both sources. Business loss
+requires separate policy review; gross business assets and liabilities are not
+counted a second time. The candidate treatment version changes to v2. Families
+can skip explicitly non-applicable repeatable sections, but previously entered
+values remain visible until explicitly corrected or deleted. The document list
+is illustrative preparation guidance only, not approved required evidence.

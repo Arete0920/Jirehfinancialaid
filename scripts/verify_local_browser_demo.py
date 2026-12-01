@@ -447,12 +447,22 @@ def verify_customer_workspace(sync_playwright, expect, output, runner):
             page.locator('[data-questionnaire-go="profile_circumstances"]').click()
             for field, value in (
                 ("has_properties", "NO"), ("has_vehicles", "YES"), ("has_education_costs", "YES"),
+                ("has_businesses", "YES"),
                 ("income_changed", "NO"), ("sources_distinct", "YES"),
             ):
                 page.locator(f"#id_profile_circumstances-{field}").select_option(value)
             page.locator('[data-questionnaire-go="profile_income"]').click()
-            page.locator("#id_profile_income-wages").fill("40000")
+            page.locator("#id_profile_income-wages").fill("35000")
             page.locator("#id_profile_income-complete").select_option("YES")
+            expect(page.locator('[data-questionnaire-go="profile_properties"]')).to_have_count(0)
+            expect(page.locator("#id_profile_income-business")).not_to_be_visible()
+            page.locator('[data-questionnaire-go="profile_businesses"]').click()
+            page.locator("#id_profile_businesses-0-reference").fill("Sample firm")
+            page.locator("#id_profile_businesses-0-business_type").select_option("PARTNERSHIP")
+            page.locator("#id_profile_businesses-0-ownership_percent").fill("50")
+            page.locator("#id_profile_businesses-0-income_annual").fill("5000")
+            page.locator("#id_profile_businesses-0-net_equity").fill("3000")
+            page.locator("#id_profile_businesses-0-balance_date").fill("2026-06-30")
             page.locator('[data-questionnaire-go="profile_assets"]').click()
             page.locator("#id_profile_assets-checking").fill("10000")
             page.locator("#id_profile_assets-balance_date").fill("2026-06-30")
@@ -505,6 +515,9 @@ def verify_customer_workspace(sync_playwright, expect, output, runner):
             expect(page.get_by_role("heading", name="Saved detailed financial answers — not assessed")).to_be_visible()
             expect(page.get_by_text("$1,750.00", exact=True)).to_be_visible()
             expect(page.get_by_text("Sample wagon", exact=True)).to_be_visible()
+            expect(page.get_by_text("Sample firm", exact=True)).to_be_visible()
+            expect(page.locator("#detailed-document-checklist")).to_contain_text("Business tax return")
+            expect(page.locator("#detailed-document-checklist")).to_contain_text("Rental agreement")
             expect(page.get_by_role("button", name="Confirm fictional review")).to_have_count(0)
             expect(page.locator("#submission-readiness-status")).to_have_text("Final submission unavailable")
             page.screenshot(path=str(output / "detailed-profile-review.png"), full_page=True)

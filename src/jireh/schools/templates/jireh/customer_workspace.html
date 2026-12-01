@@ -217,7 +217,10 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <details><summary>Original rehearsal entries (separate, not part of detailed intake)</summary>
 {% endif %}
 {% for section in review.sections %}<h3>{{ section.name }}</h3>{% for row in section.rows %}<p>{{ row.category }} · ${{ row.amount }} · {{ row.period }}{% if row.member %} · {{ row.member }}{% endif %}</p>{% empty %}<p>No saved rows.</p>{% endfor %}{% endfor %}
-{% if review.detailed_profile_present %}</details>{% endif %}
+{% if review.detailed_profile_present %}</details>
+<h3>Illustrative supporting-document checklist</h3><p class="muted">Preparation guidance only; no real documents may be uploaded in this rehearsal. Actual required evidence must be approved by the school.</p>
+<ul id="detailed-document-checklist">{% for item in review.detailed_document_checklist %}<li>{{ item }}</li>{% endfor %}</ul>
+{% endif %}
 {% if review.school_questions %}
 <h3>Fictional school questions</h3>
 {% for question in review.school_questions %}<p>{{ question.label }} · {{ question.value }} · {{ question.version }}</p>{% endfor %}
@@ -422,15 +425,15 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </section>
 {% endfor %}
 {% for detail in profile_groups %}
-<section class="panel" data-questionnaire-mode="detailed" data-questionnaire-step="{{ detail.prefix }}" data-step-label="{{ detail.title }}"{% if detail.formset %} data-financial-section="{{ detail.prefix }}"{% endif %}>
+<section class="panel" data-questionnaire-mode="detailed" data-questionnaire-step="{{ detail.prefix }}" data-step-label="{{ detail.title }}"{% if detail.presence %} data-profile-presence="{{ detail.presence }}"{% endif %}{% if detail.formset %} data-financial-section="{{ detail.prefix }}"{% endif %}>
 <h2 tabindex="-1">{{ detail.title }}</h2>
 <p class="notice">Detailed intake rehearsal — optional fictional answers. They are not included in an assessment. Saving them suspends review and submission until financial treatment is approved.</p>
-{% if detail.key == 'housing' %}<p>Select your housing arrangement. For a mortgage, indicate whether tax and insurance are included. Clear any amounts that no longer apply before changing housing status.</p>{% elif detail.key == 'vehicles' %}<p>Add each owned, financed or leased vehicle once. For leased vehicles, do not report the vehicle as an owned asset. Enter a date for reported balances.</p>{% elif detail.key == 'properties' %}<p>Add each property other than your primary residence once. Do not repeat the family home here.</p>{% elif detail.key == 'expenses' %}<p>Enter annual household-paid amounts. Do not repeat mortgage or vehicle loan payments, insurance or utilities already included elsewhere. Leave unknown amounts empty; enter zero only for a known zero.</p>{% elif detail.key == 'income' %}<p>Enter annual totals for reporting year {{ reporting_year }}. Exclude dependent income and tuition contributions recorded in the education section. Select Yes at the end only if you have listed every applicable source.</p>{% elif detail.key == 'education' %}<p>Add each dependent with education costs or savings once. Enter annual tuition, scholarships, and contributions separately. Do not repeat these costs or savings in other sections.</p>{% elif detail.key == 'circumstances' %}<p>Tell us what applies to your household. Yes or No answers distinguish a known absence from an unanswered question. Expected income and unusual expenses are informational only.</p>{% else %}<p>Enter balances once, using the date shown on your statements. Do not repeat real estate, vehicles or dependent education savings and trusts. Select Yes at the end only if you have listed every applicable balance.</p>{% endif %}
+{% if detail.key == 'housing' %}<p>Select your housing arrangement. For a mortgage, indicate whether tax and insurance are included. Clear any amounts that no longer apply before changing housing status.</p>{% elif detail.key == 'vehicles' %}<p>Add each owned, financed or leased vehicle once. For leased vehicles, do not report the vehicle as an owned asset. Enter a date for reported balances.</p>{% elif detail.key == 'properties' %}<p>Add each property other than your primary residence once. Do not repeat the family home here.</p>{% elif detail.key == 'expenses' %}<p>Enter annual household-paid amounts. Do not repeat mortgage or vehicle loan payments, insurance or utilities already included elsewhere. Leave unknown amounts empty; enter zero only for a known zero.</p>{% elif detail.key == 'income' %}<p>Enter annual totals for reporting year {{ reporting_year }}. Exclude dependent income and tuition contributions recorded in the education section. Select Yes at the end only if you have listed every applicable source.</p>{% elif detail.key == 'businesses' %}<p>Add each business once. Enter your household share, not the entire company. Report business income and reported equity here instead of repeating them in Income or Savings. Any prior summary must reconcile. Losses require separate financial review; do not subtract them from unrelated earnings. Gross assets and liabilities are supporting details only.</p>{% elif detail.key == 'education' %}<p>Add each dependent with education costs or savings once. Enter annual tuition, scholarships, and contributions separately. Do not repeat these costs or savings in other sections.</p>{% elif detail.key == 'circumstances' %}<p>Tell us what applies to your household. Yes or No answers distinguish a known absence from an unanswered question. Expected income and unusual expenses are informational only.</p>{% else %}<p>Enter balances once, using the date shown on your statements. Do not repeat real estate, vehicles or dependent education savings and trusts. Select Yes at the end only if you have listed every applicable balance.</p>{% endif %}
 {% if detail.formset %}
 {{ detail.formset.management_form }}{{ detail.formset.non_form_errors }}
 <div data-financial-rows>{% for form in detail.formset %}<div class="financial-row">{{ form.as_p }}</div>{% endfor %}</div>
 <template data-empty-row><div class="financial-row">{{ detail.formset.empty_form.as_p }}</div></template>
-<button type="button" class="secondary" data-add-row>{% if detail.key == 'vehicles' %}Add vehicle{% elif detail.key == 'education' %}Add dependent{% else %}Add property{% endif %}</button>
+<button type="button" class="secondary" data-add-row>{% if detail.key == 'vehicles' %}Add vehicle{% elif detail.key == 'education' %}Add dependent{% elif detail.key == 'businesses' %}Add business{% else %}Add property{% endif %}</button>
 {% else %}
 {{ detail.form.as_p }}
 {% endif %}
@@ -898,10 +901,30 @@ if (questionnaire) {
     if (dirty) window.addEventListener("beforeunload", warning);
     else window.removeEventListener("beforeunload", warning);
   };
-  function setMode(value) {
+  function hasProfileValues(section) {
+    return Boolean(section.querySelector(".errorlist")) ||
+      Array.from(section.querySelectorAll(".financial-row input, .financial-row select, .financial-row textarea"))
+        .some(field => field.type === "checkbox" ? field.checked : field.value !== "");
+  }
+  function sectionApplicable(section) {
+    const flag = section.dataset.profilePresence;
+    const control = flag && document.getElementById("id_profile_circumstances-" + flag);
+    return !control || control.value !== "NO" || hasProfileValues(section);
+  }
+  function syncBusinessSummaries() {
+    const hasBusiness = document.getElementById("id_profile_circumstances-has_businesses");
+    if (!hasBusiness) return;
+    for (const field of questionnaire.querySelectorAll("[data-profile-business-summary]")) {
+      const wrapper = field.closest("p");
+      if (wrapper) wrapper.hidden = hasBusiness.value === "YES" && field.value === "";
+    }
+  }
+  function setMode(value, retain = false) {
+    const prior = retain ? sections[active] : null;
+    const expanded = retain && all;
     mode = value;
-    sections = allSections.filter(section => !modePicker || !section.dataset.questionnaireMode ||
-      section.dataset.questionnaireMode === mode);
+    sections = allSections.filter(section => (!modePicker || !section.dataset.questionnaireMode ||
+      section.dataset.questionnaireMode === mode) && sectionApplicable(section));
     stepList.replaceChildren();
     buttons = sections.map((section, index) => {
       const button = document.createElement("button");
@@ -916,7 +939,9 @@ if (questionnaire) {
       detailedMode.setAttribute("aria-pressed", String(mode === "detailed"));
       legacyMode.setAttribute("aria-pressed", String(mode === "legacy"));
     }
-    show(0, false, false);
+    syncBusinessSummaries();
+    const priorIndex = sections.indexOf(prior);
+    show(priorIndex >= 0 ? priorIndex : 0, expanded, false);
   }
   function show(index, expanded, focus) {
     active = index;
@@ -938,7 +963,13 @@ if (questionnaire) {
   next.addEventListener("click", () => show(active + 1, false, true));
   reviewAll.addEventListener("click", () => show(active, !all, false));
   questionnaire.addEventListener("input", () => setDirty(true));
-  questionnaire.addEventListener("change", () => { syncProfileConditions(questionnaire); setDirty(true); });
+  questionnaire.addEventListener("change", event => {
+    syncProfileConditions(questionnaire);
+    if (event.target.closest('[data-questionnaire-step="profile_circumstances"]') ||
+        event.target.closest("[data-profile-presence]")) setMode(mode, true);
+    syncBusinessSummaries();
+    setDirty(true);
+  });
   questionnaire.addEventListener("click", event => {
     if (event.target.closest("[data-add-row]")) setDirty(true);
   });

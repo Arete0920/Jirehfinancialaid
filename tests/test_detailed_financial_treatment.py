@@ -142,6 +142,30 @@ class DetailedFinancialTreatmentTests(TestCase):
         with self.assertRaises(CandidateAssessmentError):
             self.project(data, rules)
 
+    def test_business_detail_reconciles_summary_without_double_counting(self):
+        data = profile()
+        data["circumstances"]["has_businesses"] = "YES"
+        data["businesses"] = [
+            {"reference": "Sample firm", "business_type": "PARTNERSHIP", "ownership_percent": 5000,
+             "income_annual": 20000, "net_equity": 30000, "gross_assets": 50000, "liabilities": 20000,
+             "balance_date": _BALANCE.isoformat()},
+        ]
+        rules = treatment(**{"income.business": "INCOME", "assets.business": "ASSET"})
+        result = self.project(data, rules)
+        self.assertEqual((result.income_cents, result.assets_cents, result.deductible_liabilities_cents),
+                         (120000, 160000, 114000))
+        data["income"]["business"] = 20000
+        data["assets"]["business"] = 30000
+        self.assertEqual(self.project(data, rules), result)
+        data["income"]["business"] = 20001
+        with self.assertRaisesRegex(CandidateAssessmentError, "^detailed_treatment_business_summary_mismatch$"):
+            self.project(data, rules)
+        del data["income"]["business"]
+        data["businesses"][0]["income_annual"] = 0
+        data["businesses"][0]["loss_annual"] = 1000
+        with self.assertRaisesRegex(CandidateAssessmentError, "^detailed_treatment_business_loss_review_required$"):
+            self.project(data, rules)
+
     def test_renter_and_explicit_no_vehicles_do_not_need_owner_balances(self):
         data = profile()
         data["housing"] = {"tenure": "RENT", "rent_monthly": 1000}

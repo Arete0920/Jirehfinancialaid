@@ -8,7 +8,7 @@ from django.forms import formset_factory
 from jireh.runtime.restricted_admission import restricted_profile_requested
 
 from jireh.financial_aid.detailed_financial_profile import (
-    GROUPS, MAX_CENTS, MAX_ROWS, OWNER_FIELDS, PROFILE_VERSION, RENTER_FIELDS,
+    GROUPS, MAX_CENTS, MAX_ROWS, OWNER_FIELDS, PRESENCE_FIELDS, PROFILE_VERSION, RENTER_FIELDS,
     validate_detailed_profile,
 )
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
@@ -26,6 +26,8 @@ def _field(spec, year):
     if kind in ("money", "balance"):
         return forms.DecimalField(max_digits=9, decimal_places=2, min_value=0,
                                   max_value=Decimal(MAX_CENTS) / 100, **common)
+    if kind == "percentage":
+        return forms.DecimalField(max_digits=5, decimal_places=2, min_value=Decimal("0.01"), max_value=100, **common)
     if kind == "choice":
         return forms.ChoiceField(choices=(("", "Choose an answer"), *((v, v.replace("_", " ").title())
                                       for v in choices[0])), **common)
@@ -48,6 +50,8 @@ class DetailForm(forms.Form):
                     field.widget.attrs["data-profile-tenure"] = "OWN"
                 elif key in RENTER_FIELDS:
                     field.widget.attrs["data-profile-tenure"] = "RENT"
+            if self.prefix in ("profile_income", "profile_assets") and key == "business":
+                field.widget.attrs["data-profile-business-summary"] = "yes"
             if key in ("refinance_year", "refinance_amount"):
                 field.widget.attrs["data-profile-conditional"] = "refinanced:YES"
             elif self.prefix.startswith("profile_vehicles-"):
@@ -67,13 +71,13 @@ class DetailForm(forms.Form):
             if key == "DELETE" or value is None or value == "":
                 continue
             kind = self.specs[key][0]
-            row[key] = (int(value * 100) if kind in ("money", "balance") else
+            row[key] = (int(value * 100) if kind in ("money", "balance", "percentage") else
                         value.isoformat() if kind == "date" else value)
         return row
 
 
 def _initial(row, specs):
-    return {key: (Decimal(value) / 100).quantize(Decimal("0.01")) if specs[key][0] in ("money", "balance") else value
+    return {key: (Decimal(value) / 100).quantize(Decimal("0.01")) if specs[key][0] in ("money", "balance", "percentage") else value
             for key, value in row.items()}
 
 
@@ -92,7 +96,7 @@ class DetailedProfileForms:
                                       validate_max=True, absolute_max=MAX_ROWS)
                 formset = cls(data=data, prefix=prefix, initial=initial, form_kwargs=kwargs)
                 self.groups.append({"key": key, "title": title, "prefix": prefix, "formset": formset,
-                                    "count": len(initial)})
+                                    "count": len(initial), "presence": PRESENCE_FIELDS.get(key, "")})
             else:
                 form = DetailForm(data=data, prefix=prefix, initial=_initial(self.saved.get(key, {}), specs),
                                   **kwargs)

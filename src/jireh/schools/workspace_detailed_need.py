@@ -53,7 +53,7 @@ _FIXTURE_RULES = {
 
 def _fixture_treatment(school_id, year_id):
     return DetailedFinancialTreatmentPolicy(
-        str(school_id), str(year_id), "local-detailed-treatment-example-v1",
+        str(school_id), str(year_id), "local-detailed-treatment-example-v2",
         2026, date(2026, 6, 30), "CAP_AT_ASSET_VALUE", "ATTESTED_NOT_APPLICABLE",
         tuple(DetailedFieldTreatment(path, _FIXTURE_RULES.get(path, "INFORMATIONAL"))
               for path, _ in detailed_treatment_paths()),

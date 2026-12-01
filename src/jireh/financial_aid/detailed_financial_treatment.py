@@ -147,6 +147,7 @@ def detailed_treatment_digest(policy):
         "profile_schema": PROFILE_VERSION,
         "fields": sorted(rules.items()),
         "expense_treatment": "REGIONAL_ALLOWANCE_ONLY",
+        "business_treatment": "RECONCILE_REPORTED_HOUSEHOLD_SHARE_V1",
     }
     return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest()
 
@@ -181,6 +182,48 @@ def _deductible_secured_debt(amount, asset, mode):
     return amount
 
 
+def _business_projection(profile, rules, policy):
+    """Use itemized household shares once; an existing summary must reconcile.
+
+    Losses require a reviewed treatment; never silently discard or subtract
+    them. Gross assets and liabilities are supporting details only, not a
+    second asset/debt basis. No draft is mutated.
+    """
+    presence = profile.get("circumstances", {}).get("has_businesses")
+    if presence is None:
+        return profile
+    records = profile.get("businesses", [])
+    if presence == "YES" and not records:
+        _fail("detailed_treatment_business_incomplete")
+    result = dict(profile)
+    for group, field, disposition in (("income", "income_annual", _INCOME),
+                                      ("assets", "net_equity", _ASSET)):
+        if rules[f"{group}.business"] != disposition:
+            continue
+        summary = dict(profile.get(group, {}))
+        if presence == "YES":
+            if group == "income" and any(row.get("loss_annual", 0) > 0 for row in records):
+                _fail("detailed_treatment_business_loss_review_required")
+            if any(field not in row for row in records):
+                _fail("detailed_treatment_business_incomplete")
+            if group == "assets":
+                valuation = policy.balance_date.isoformat()
+                if any(row.get("balance_date") != valuation for row in records):
+                    _fail("detailed_treatment_balance_date_mismatch")
+                if summary.get("balance_date", valuation) != valuation:
+                    _fail("detailed_treatment_balance_date_mismatch")
+                summary["balance_date"] = valuation
+        total = sum(row[field] for row in records)
+        if "business" in summary and summary["business"] != total:
+            _fail("detailed_treatment_business_summary_mismatch")
+        if records or group == "income" or "balance_date" in summary:
+            summary["business"] = total
+        else:
+            summary.pop("business", None)
+        result[group] = summary
+    return result
+
+
 def project_detailed_finances(*, profile, policy, expected_policy_sha256,
                                school_id, academic_year_id, sources_distinct):
     """Normalize one detailed profile only, never the legacy financial rows.
@@ -203,6 +246,7 @@ def project_detailed_finances(*, profile, policy, expected_policy_sha256,
     if profile.get("circumstances", {}).get("income_changed") != "NO":
         _fail("detailed_treatment_income_review_required")
 
+    profile = _business_projection(profile, rules, policy)
     totals = {_INCOME: 0, _ASSET: 0, _LIABILITY: 0}
     for group in GROUPS:
         selected = [(path.split(".", 1)[1], disposition)
