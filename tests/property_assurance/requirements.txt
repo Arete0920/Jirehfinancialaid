@@ -1,0 +1,4 @@
+# Test-only Ubuntu 24.04 CPython 3.12 x86_64; never include in release wheels.
+hypothesis==6.170.27 --hash=sha256:8a4f850fa8471e75a30074e41f922a94868f03c9fdb190645eba7f11180118ab
+sortedcontainers==2.4.0 --hash=sha256:a163dcaede0f1c021485e957a39245190e74249897e2ae4b2aa38595db237ee0
+typing-extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
