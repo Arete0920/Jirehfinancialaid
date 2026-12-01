@@ -39,6 +39,32 @@ class DetailedProfileTests(unittest.TestCase):
         with self.assertRaises(QuestionnaireValidationError):
             validate_detailed_profile(self.profile(), reporting_year=2025)
 
+    def test_education_and_explicit_no_conflicts(self):
+        education = [{"dependent_label": "Sample dependent", "school_level": "K12",
+                      "tuition": 400000, "scholarships": 50000, "third_party_tuition": 100000}]
+        data = self.profile(education=education, circumstances={"has_education_costs": "YES"})
+        self.assertEqual(validate_detailed_profile(data), data)
+        for profile in (
+            self.profile(education=education, circumstances={"has_education_costs": "NO"}),
+            self.profile(education=[{**education[0], "scholarships": 500000}]),
+            self.profile(circumstances={"income_changed": "NO", "expected_income": 0}),
+        ):
+            with self.assertRaises(QuestionnaireValidationError):
+                validate_detailed_profile(profile)
+
+    def test_readback_uses_reported_values(self):
+        from jireh.financial_aid.detailed_financial_profile import detailed_profile_readback
+
+        result = detailed_profile_readback(self.profile(
+            housing={"tenure": "RENT", "rent_monthly": 175000},
+            expenses={"medical": 0},
+        ))
+        housing = next(group for group in result if group["title"] == "Housing")
+        self.assertIn({"label": "Monthly rent (USD)", "value": "$1,750.00"}, housing["records"][0])
+        expenses = next(group for group in result if group["title"] == "Household expenses")
+        self.assertEqual(expenses["records"][0],
+                         [{"label": "Unreimbursed medical, dental and vision expenses (annual USD)", "value": "$0.00"}])
+
     def test_rental_and_zero_are_not_missing(self):
         data = self.profile(housing={"tenure": "RENT", "rent_monthly": 0, "utilities_in_rent": "YES"})
         self.assertEqual(validate_detailed_profile(data), data)

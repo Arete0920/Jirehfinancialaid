@@ -5,6 +5,8 @@ from django import forms
 from django.conf import settings
 from django.forms import formset_factory
 
+from jireh.runtime.restricted_admission import restricted_profile_requested
+
 from jireh.financial_aid.detailed_financial_profile import (
     GROUPS, MAX_CENTS, MAX_ROWS, OWNER_FIELDS, PROFILE_VERSION, RENTER_FIELDS,
     validate_detailed_profile,
@@ -15,7 +17,7 @@ from jireh.financial_aid.questionnaire_validation import QuestionnaireValidation
 def profile_enabled(policy):
     return (getattr(settings, "JIREH_DETAILED_PROFILE_REHEARSAL", False) is True
             and settings.ROOT_URLCONF in ("jireh.schools.demo_urls", "jireh.schools.customer_workspace_urls")
-            and policy.revision_id is None)
+            and policy.revision_id is None and not restricted_profile_requested())
 
 
 def _field(spec, year):
@@ -46,6 +48,17 @@ class DetailForm(forms.Form):
                     field.widget.attrs["data-profile-tenure"] = "OWN"
                 elif key in RENTER_FIELDS:
                     field.widget.attrs["data-profile-tenure"] = "RENT"
+            if key in ("refinance_year", "refinance_amount"):
+                field.widget.attrs["data-profile-conditional"] = "refinanced:YES"
+            elif self.prefix.startswith("profile_vehicles-"):
+                if key == "market_value":
+                    field.widget.attrs["data-profile-conditional"] = "ownership:OWNED,FINANCED"
+                elif key == "loan_balance":
+                    field.widget.attrs["data-profile-conditional"] = "ownership:FINANCED"
+                elif key == "payment_monthly":
+                    field.widget.attrs["data-profile-conditional"] = "ownership:FINANCED,LEASED"
+            elif self.prefix == "profile_circumstances" and key in ("income_change", "expected_income"):
+                field.widget.attrs["data-profile-conditional"] = "income_changed:YES"
             self.fields[key] = field
 
     def row(self):

@@ -1,5 +1,6 @@
 """Versioned fictional detailed intake. No assessment or deduction rules."""
 from datetime import date
+from decimal import Decimal
 
 from .questionnaire_validation import QuestionnaireValidationError
 
@@ -70,7 +71,6 @@ EXPENSE_FIELDS = annual_fields({
     "child_support_paid": "Child support paid", "alimony_paid": "Alimony paid",
     "federal_taxes": "Federal income taxes", "state_local_taxes": "State and local income taxes",
     "retirement_contributions": "Retirement contributions",
-    "tuition": "Education and tuition expenses for other dependents",
     "charitable_giving": "Charity and church giving",
     "other_loan_payments": "Other loan payments", "other": "Other household expenses",
 })
@@ -89,7 +89,6 @@ ASSET_FIELDS = {
         "checking": "Checking accounts", "savings": "Savings and money market accounts",
         "cds": "Certificates of deposit", "investments": "Stocks, bonds and securities",
         "trusts": "Trusts and inheritance assets", "retirement": "Retirement accounts",
-        "education_savings": "Education savings including 529 accounts",
         "business": "Business assets", "other": "Other assets (exclude real estate and vehicles)",
     }),
 }
@@ -100,14 +99,38 @@ DEBT_FIELDS = {
         "student_loans": "Education loans", "other": "Other debt (exclude mortgages and vehicle loans)",
     }),
 }
+EDUCATION_FIELDS = {
+    "dependent_label": ("text", "Fictional dependent reference"),
+    "school_level": ("choice", "Education level", ("PRESCHOOL", "K12", "COLLEGE", "OTHER")),
+    "tuition": ("money", "Annual tuition and required fees (USD)"),
+    "scholarships": ("money", "Annual scholarships and grants (USD)"),
+    "third_party_tuition": ("money", "Annual third-party tuition contributions (USD)"),
+    "education_savings": ("balance", "Education savings including 529 accounts (USD)"),
+    "trust_balance": ("balance", "Student trust balance (USD)"),
+    "balance_date": ("date", "Date of education savings and trust balances"),
+    "student_income": ("money", "Annual student income or benefits (USD)"),
+}
+CIRCUMSTANCE_FIELDS = {
+    "has_properties": ("choice", "Do you own other real estate?", YES_NO),
+    "has_vehicles": ("choice", "Do you own or lease any vehicles?", YES_NO),
+    "has_education_costs": ("choice", "Do you have dependent education costs or education savings?", YES_NO),
+    "income_changed": ("choice", "Has household income changed significantly?", YES_NO),
+    "income_change": ("choice", "Type of income change", ("JOB_LOSS", "REDUCED_HOURS", "NEW_JOB", "BUSINESS_CHANGE", "OTHER")),
+    "expected_income": ("money", "Expected annual household income (USD)"),
+    "extraordinary_expenses": ("money", "Annual extraordinary expenses (USD; not counted elsewhere)"),
+    "family_change": ("choice", "Significant household change?", YES_NO),
+    "tuition_contribution": ("money", "Annual amount family expects to contribute to tuition (USD)"),
+}
 GROUPS = {
+    "circumstances": ("Household circumstances", CIRCUMSTANCE_FIELDS, False),
+    "income": ("Income", INCOME_FIELDS, False),
     "housing": ("Housing", HOUSING_FIELDS, False),
     "properties": ("Other real estate", PROPERTY_FIELDS, True),
     "vehicles": ("Vehicles", VEHICLE_FIELDS, True),
     "expenses": ("Household expenses", EXPENSE_FIELDS, False),
-    "income": ("Income details", INCOME_FIELDS, False),
     "assets": ("Savings and investments", ASSET_FIELDS, False),
     "debts": ("Other debts", DEBT_FIELDS, False),
+    "education": ("Dependent education costs", EDUCATION_FIELDS, True),
 }
 
 
@@ -187,4 +210,36 @@ def validate_detailed_profile(profile, *, reporting_year=None):
                     _invalid()
                 if row["ownership"] == "LEASED" and "market_value" in row:
                     _invalid()
+                if row["ownership"] == "OWNED" and row.get("payment_monthly", 0) != 0:
+                    _invalid()
+            elif key == "education":
+                if not {"dependent_label", "school_level"} <= row.keys():
+                    _invalid()
+                if ("tuition" in row and
+                        row.get("scholarships", 0) + row.get("third_party_tuition", 0) > row["tuition"]):
+                    _invalid()
+    circumstances = profile.get("circumstances", {})
+    for flag, group in (("has_properties", "properties"), ("has_vehicles", "vehicles"),
+                        ("has_education_costs", "education")):
+        if circumstances.get(flag) == "NO" and group in profile:
+            _invalid()
+    if circumstances.get("income_changed") != "YES" and {"income_change", "expected_income"} & circumstances.keys():
+        _invalid()
     return profile
+
+
+def detailed_profile_readback(profile):
+    """Render reported values only; no inferred zero, annualization or aid calculation."""
+    validate_detailed_profile(profile)
+    result = []
+    for key, (title, fields, repeat) in GROUPS.items():
+        if key not in profile:
+            continue
+        records = profile[key] if repeat else [profile[key]]
+        result.append({"title": title, "records": [
+            [{"label": spec[1], "value": (
+                "$" + format(Decimal(row[field]) / 100, ",.2f") if spec[0] in ("money", "balance") else
+                row[field].replace("_", " ").title() if spec[0] == "choice" else str(row[field])
+            )} for field, spec in fields.items() if field in row] for row in records
+        ]})
+    return result

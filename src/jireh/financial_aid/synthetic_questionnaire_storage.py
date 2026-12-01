@@ -147,7 +147,10 @@ def _encode(answers, catalog, policy, *, draft, previous):
         school_questions_for_draft(draft, saved_questions).validate(question_rows)
         answers = {**answers, "school_questions": question_rows}
     if "financial_profile" in answers or "financial_profile" in previous:
-        if (getattr(settings, "JIREH_DETAILED_PROFILE_REHEARSAL", False) is not True
+        from jireh.runtime.restricted_admission import restricted_profile_requested
+
+        if (restricted_profile_requested()
+                or getattr(settings, "JIREH_DETAILED_PROFILE_REHEARSAL", False) is not True
                 or settings.ROOT_URLCONF not in ("jireh.schools.demo_urls", "jireh.schools.customer_workspace_urls")
                 or policy.revision_id is not None):
             raise QuestionnaireValidationError("detailed_profile_unavailable")

@@ -389,6 +389,8 @@ def _render(request, draft, groups, revision_form, revision, *, school_form, hou
         reporting_year=policy.reporting_year,
         profile_groups=profile_forms.groups if profile_forms is not None else (),
         detailed_profile_saved=bool(profile_forms is not None and profile_forms.saved),
+        profile_default_mode=("legacy" if profile_forms is not None and not profile_forms.saved
+                              and any(group["count"] for group in groups) else "detailed"),
     )
     response.status_code = status
     # Native same-origin form POSTs need an Origin/Referer accepted by CSRF.
