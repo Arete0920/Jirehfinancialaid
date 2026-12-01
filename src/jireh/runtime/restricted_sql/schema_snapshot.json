@@ -1149,6 +1149,86 @@
     ],
     "model": "financial_aid.SyntheticConsentReceipt"
   },
+  "financial_aid_syntheticcontributorevidence": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "grant_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "member_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "questionnaire_revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "grant_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "policy_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "reporting_year",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "balance_date",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      }
+    ],
+    "model": "financial_aid.SyntheticContributorEvidence"
+  },
   "financial_aid_syntheticfinalsubmission": {
     "columns": [
       {
