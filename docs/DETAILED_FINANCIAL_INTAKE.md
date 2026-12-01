@@ -141,3 +141,33 @@ collection, not a new activated customer-facing intake route. No detailed
 review confirmation, payment handoff, submission, assessment or decision is
 enabled. The policy defines no commercial treatment defaults. A separately
 certified V3 immutable submission/evidence and award transition remains required.
+
+### Staged consent, fictional settlement and historical submission
+
+A separate disabled-by-default disposable acceptance flag permits a complete
+V3 profile to enter the existing review, consent, pending-payment and
+immutable fictional submission workflow. Review resolves the exact encrypted
+policy reference, requires declared contributing adults and selected student
+links, explicit section completeness and applicable-group declarations, and
+runs the existing detailed projection. A changed school policy or plan holds
+new submission. The same policy and plan identity enter the review digest.
+The $55 fictional settlement, consent receipts, intake window, tenant checks,
+replay rules and final audit remain mandatory; there is no live provider.
+Historical readback authenticates the original policy and plan without applying
+a newer policy. A corrected detailed proposal must retain the original basis
+and reviewed roster; it does not alter the original or automatically approve
+a correction. This phase adds no new route or restricted-runtime activation.
+Financial verification and decision authority remain separate from readiness.
+
+### Staged V3 submitted assessment and awards
+
+The existing submitted-assessment service replays the detailed financial
+projection from the original encrypted policy binding, exact effective version,
+verified school-year plan, authorized member identities and a document-bound
+need assertion. The original five-bucket calculation and award transaction
+are reused. V3 results have a distinct schema; PostgreSQL validates the same
+cost, recommendation and budget invariants as V2. A separate disabled-by-default
+disposable acceptance flag is mandatory for writing assessments or positive
+award decisions. Restricted publication, assessment and decision operations
+remain held. Historical V3 evidence is replayable without enabling new writes.
+No customer route or commercial financial policy is activated.

@@ -58,7 +58,9 @@ class PackagedSqlSourceTests(unittest.TestCase):
                          {path: dispositions[-1] for path, dispositions in detailed_treatment_paths()})
         self.assertIn("synthetic-submitted-aid-policy-v3", self.operation_body("policy_publish"))
         result = next(row for row in restricted_sql.routines() if row.name == "jireh_sub_assessment_result_valid")
-        self.assertIn("IF policy->>'schema' = 'synthetic-submitted-aid-policy-v3' THEN RETURN false;", result.body)
+        self.assertIn("synthetic-submitted-assessment-v3", result.body)
+        self.assertIn("synthetic-submitted-aid-policy-v3", self.operation_body("assessment_append"))
+        self.assertIn("Restricted detailed decision unavailable", self.operation_body("student_decide"))
 
     def test_installer_uses_explicit_owner_and_no_role_creation_or_transaction_control(self):
         for invalid in (None, "", 'owner"; DROP SCHEMA public;--', "OWNER", "x" * 64):

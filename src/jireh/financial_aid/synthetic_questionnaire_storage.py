@@ -333,6 +333,97 @@ def _require_bound_policy(binding, policy):
         raise QuestionnaireValidationError("questionnaire_policy_binding_mismatch")
 
 
+def detailed_submission_enabled(draft):
+    """Never enable the detailed submission experiment outside disposable fixtures."""
+    from jireh.runtime.customer_financial_policy import financial_scope_allowed
+    from jireh.runtime.restricted_admission import restricted_profile_requested
+
+    return (
+        not restricted_profile_requested()
+        and financial_scope_allowed(draft.school_id, draft.household_id, draft.academic_year_id)
+        and all(getattr(settings, flag, False) is True for flag in (
+            "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE",
+            "JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE",
+            "JIREH_SYNTHETIC_FINAL_SUBMISSION_ACCEPTANCE",
+            "JIREH_SYNTHETIC_SETTLEMENT_ACCEPTANCE",
+        ))
+    )
+
+
+def detailed_submission_basis(draft, answers, binding, selected_link_ids, *,
+                              current=False, historical_plan_id=None):
+    """Resolve immutable V3 collection rules; never infer financial verification.
+
+    Current review requires the staged policy and plan to remain the active
+    revisions. Historical evidence uses the original pinned policy and plan
+    without reinterpreting it under a later publication.
+    """
+    from .assessment_contract import CandidateAssessmentError
+    from .detailed_financial_profile import COVERAGE_GROUPS, PRESENCE_FIELDS
+    from .detailed_financial_treatment import project_detailed_finances
+    from .models import FictionalSchoolPlanRevision
+    from .submitted_aid import _policy, _policy_head
+    from .submitted_aid_policy import SubmittedAidError, published_detailed_treatment
+
+    if "financial_profile" not in answers:
+        return None
+    try:
+        if (binding is None or binding.revision_id is None or not binding.member_ids
+                or any(answers.get(section) for section in _SECTIONS)
+                or current and not detailed_submission_enabled(draft)):
+            raise QuestionnaireValidationError("detailed_submission_policy_required")
+        policy = _resolve_policy_reference(
+            binding.revision_id, binding.revision_sha256, draft, binding.member_ids)
+        _require_bound_policy(binding, policy)
+        if policy.detailed_treatment_sha256 is None:
+            raise QuestionnaireValidationError("detailed_submission_policy_required")
+        record = _policy(UUID(binding.revision_id), draft.school_id, draft.academic_year_id)
+        if current:
+            head = _policy_head(draft.school_id, draft.academic_year_id)
+            latest_plan = FictionalSchoolPlanRevision.objects.filter(
+                school_id=draft.school_id, academic_year_id=draft.academic_year_id,
+            ).order_by("-revision").first()
+            if (head is None or head.pk != record.pk or latest_plan is None
+                    or latest_plan.pk != record.plan_id):
+                raise QuestionnaireValidationError("detailed_submission_policy_changed")
+        elif historical_plan_id != record.plan_id:
+            raise QuestionnaireValidationError("detailed_submission_policy_changed")
+        members = validate_household_declaration_shape(
+            answers.get("household", {}).get("members"), authorized_member_ids=binding.member_ids)
+        links = [row["student_link_id"] for row in members if row["student_link_id"] is not None]
+        declared_students = {row["student_link_id"] for row in members if row["role"] == "STUDENT"}
+        if (not selected_link_ids or len(set(links)) != len(links)
+                or not set(selected_link_ids) <= declared_students
+                or not any(row["role"] in ("ADULT", "CONTRIBUTOR") and row["financial_contributor"]
+                           for row in members)):
+            raise QuestionnaireValidationError("detailed_submission_household_incomplete")
+        profile = validate_detailed_profile(answers["financial_profile"], reporting_year=policy.reporting_year)
+        circumstances = profile.get("circumstances", {})
+        if (not profile.get("housing", {}).get("tenure")
+                or any(profile.get(group, {}).get("complete") != "YES" for group in COVERAGE_GROUPS)
+                or any(circumstances.get(flag) not in ("YES", "NO")
+                       or (circumstances[flag] == "YES" and not profile.get(group))
+                       for group, flag in PRESENCE_FIELDS.items())
+                or circumstances.get("family_change") == "YES"):
+            raise QuestionnaireValidationError("detailed_submission_profile_incomplete")
+        for group, (_, fields, repeated) in GROUPS.items():
+            records = profile.get(group, []) if repeated else [profile.get(group, {})]
+            if any(not policy.min_cents <= value <= policy.max_cents
+                   for row in records for field, value in row.items()
+                   if fields[field][0] in ("money", "balance")):
+                raise QuestionnaireValidationError("detailed_profile_policy_amount_invalid")
+        treatment = published_detailed_treatment(
+            record.policy_payload, school_id=draft.school_id, academic_year_id=draft.academic_year_id)
+        project_detailed_finances(
+            profile=profile, policy=treatment, expected_policy_sha256=policy.detailed_treatment_sha256,
+            school_id=str(draft.school_id), academic_year_id=str(draft.academic_year_id),
+            sources_distinct=circumstances.get("sources_distinct") == "YES",
+        )
+    except (CandidateAssessmentError, SubmittedAidError, Http404, TypeError, KeyError, AttributeError):
+        raise QuestionnaireValidationError("detailed_submission_basis_invalid") from None
+    return record
+
+
 def _policy_for_snapshot(row, draft, key, fixture_policy):
     """Recover exact provenance; the caller must authorize scope and members."""
     _, binding = _decode_snapshot(row, draft, key)

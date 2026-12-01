@@ -5,7 +5,7 @@ from dataclasses import asdict, replace
 from datetime import date, timedelta
 from hashlib import sha256
 import json
-from uuid import uuid4
+from uuid import UUID, uuid4
 from threading import Barrier, local
 from unittest.mock import patch
 
@@ -574,6 +574,161 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.assertEqual(save_fictional_questionnaire(**(args | {"expected_revision": 1})), 2)
             revision, answers = read_fictional_questionnaire(**scope, key=key)
             self.assertEqual((revision, answers), (2, profile))
+
+    @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True,
+                       JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE=True,
+                       JIREH_SYNTHETIC_DETAILED_AWARD_ACCEPTANCE=True)
+    def test_detailed_household_consent_settlement_submission_and_historical_correction(self):
+        from jireh.schools.models import Household
+        from jireh.schools.services import link_student_to_household
+        from .detailed_financial_profile import PROFILE_VERSION
+        from .document_lifecycle import create_synthetic_document
+        from .models import AidApplication, SyntheticFinalSubmission, SyntheticFinalSubmissionAudit
+        from .services import get_or_create_annual_draft
+        from .submission_contract import SubmissionContractError
+        from .synthetic_application_review import (
+            confirm_fictional_application_review, read_fictional_application_review,
+        )
+        from .synthetic_consent import record_collection_consent, record_review_consent
+        from .synthetic_document_views import _ALLOWED_FIXTURES, _POLICY, _backend
+        from .synthetic_final_submission import snapshot_evidence, submit_fictional_application
+        from .synthetic_pending_payment import prepare_pending_payment
+        from .synthetic_prepayment_handoff import record_prepayment_handoff
+        from .synthetic_questionnaire_storage import _policy_for_draft, save_fictional_questionnaire
+        from .synthetic_settlement import record_fictional_payment_event
+        from .synthetic_amendments import read_effective_family_submission
+
+        record = self.next_policy(self.staged_detailed_payload())
+        user = get_user_model().objects.create_user(username="fictional-detailed-submission-parent")
+        household = Household.objects.create(school_id=record.school_id, name="Fictional detailed submission")
+        HouseholdAccess.objects.create(household=household, user=user)
+        student = self.fixture["student_a2"]
+        link = link_student_to_household(school_id=record.school_id, household_id=household.pk, student_id=student.pk)
+        scope = {**self.scope, "user": user, "household_id": household.pk}
+        identifiers = tuple(scope[name] for name in ("school_id", "household_id", "academic_year_id"))
+        key = settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY
+        member_ids = (str(uuid4()), str(uuid4()), str(uuid4()))
+        fixture_policy = replace(self.policy, member_ids=member_ids)
+        profile = {
+            "version": PROFILE_VERSION, "reporting_year": 2026,
+            "circumstances": {"income_changed": "NO", "sources_distinct": "YES", "has_businesses": "NO",
+                              "has_properties": "NO", "has_vehicles": "NO", "has_education_costs": "NO"},
+            "housing": {"tenure": "RENT"}, "income": {"wages": 4567890, "complete": "YES"},
+            "assets": {"complete": "YES"}, "debts": {"complete": "YES"}, "expenses": {"complete": "YES"},
+        }
+        answers = {"financial_profile": profile, "household": {"members": [
+            {"member_id": member_ids[0], "role": "ADULT", "relationship": "PARENT_GUARDIAN",
+             "resides_in_household": True, "financial_contributor": True, "student_link_id": None},
+            {"member_id": member_ids[1], "role": "ADULT", "relationship": "SPOUSE_PARTNER",
+             "resides_in_household": True, "financial_contributor": True, "student_link_id": None},
+            {"member_id": member_ids[2], "role": "STUDENT", "relationship": "CHILD_DEPENDENT",
+             "resides_in_household": True, "financial_contributor": False, "student_link_id": str(link.pk)},
+        ]}}
+        with override_settings(JIREH_FINANCIAL_FIXTURE_SCOPES=(*settings.JIREH_FINANCIAL_FIXTURE_SCOPES, identifiers)):
+            draft = get_or_create_annual_draft(**scope)
+            select_student_for_draft(**scope, student_id=student.pk)
+            collection = record_collection_consent(**scope, action_id=uuid4(), use_affirmed=True,
+                                                   use_version=USE_CONSENT_VERSION)
+            policy = _policy_for_draft(draft, key, fixture_policy)
+            args = dict(**scope, key=key, catalog=self.catalog, policy=policy)
+            create_synthetic_document(**scope, request_key=str(uuid4()), category="FICTIONAL_TAX",
+                                      data=_ALLOWED_FIXTURES[0], policy=_POLICY, backend=_backend())
+            save_fictional_questionnaire(**args, expected_revision=0, answers=answers)
+            review_scope = dict(scope, key=key)
+            with override_settings(JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE=False):
+                self.assertTrue(read_fictional_application_review(**review_scope)["reasons"])
+            review = read_fictional_application_review(**review_scope)
+            self.assertFalse(review["reasons"])
+            self.assertEqual(review["detailed_policy"].pk, record.pk)
+            digest = review["digest"]
+            confirm_fictional_application_review(**review_scope, expected_digest=digest, reviewed=True)
+            receipt = record_review_consent(**scope, action_id=uuid4(), collection_id=collection.pk,
+                expected_digest=digest, use_affirmed=True, use_version=USE_CONSENT_VERSION,
+                accuracy_affirmed=True, accuracy_version=ACCURACY_VERSION)
+            handoff = record_prepayment_handoff(**scope, expected_digest=digest,
+                                               notice_version="fictional-handoff-v1")
+            attempt = prepare_pending_payment(**scope, handoff_id=handoff.pk,
+                                              disclosure_version="fictional-review-v1")
+            submission_args = dict(scope, action_id=uuid4(), expected_digest=digest, confirmed=True)
+            with self.assertRaises(SubmissionContractError):
+                submit_fictional_application(**submission_args)
+            draft.refresh_from_db()
+            self.assertEqual(draft.status, AidApplication.STATUS_DRAFT)
+            self.assertFalse(SyntheticFinalSubmission.objects.filter(application=draft).exists())
+            settlement = record_fictional_payment_event(attempt_id=attempt.pk, event_key=uuid4(),
+                kind="SETTLED", amount_cents=5500, currency="USD")
+            submitted = submit_fictional_application(**submission_args)
+            if connection.vendor == "postgresql":
+                with connection.cursor() as cursor:
+                    cursor.execute("SET CONSTRAINTS jireh_final_commit_guard IMMEDIATE")
+                    cursor.execute("SET CONSTRAINTS jireh_final_commit_guard DEFERRED")
+            self.assertEqual(submitted.consent_id, receipt.pk)
+            self.assertEqual(submitted.settlement_id, settlement.pk)
+            self.assertEqual(submitted.plan_id, record.plan_id)
+            self.assertEqual(submit_fictional_application(**submission_args).pk, submitted.pk)
+            self.assertEqual(SyntheticFinalSubmissionAudit.objects.filter(submission=submitted).count(), 1)
+            self.assertEqual(snapshot_evidence(submitted, key)["answers"], answers)
+            self.assertNotIn(b"4567890", bytes(submitted.questionnaire_ciphertext))
+            from .submitted_aid_policy import published_detailed_source_digest
+
+            frozen = snapshot_evidence(submitted, key)
+            selected = AidApplicationStudent.objects.active().get(application=draft)
+            fixture = replace(self.aid_fixture, fixture_id=uuid4(), household_id=household.pk,
+                application_id=draft.pk, submission_id=submitted.pk, policy_id=record.pk,
+                authorized_member_ids=member_ids,
+                students=(replace(self.aid_fixture.students[0], selection_id=selected.pk),))
+            source_sha = published_detailed_source_digest(payload=record.policy_payload,
+                                                         fixture=fixture, evidence=frozen)
+            fixture = replace(fixture, students=tuple(replace(student, buckets=tuple(
+                replace(row, source_sha256=source_sha,
+                        document_ids=tuple(UUID(value) for value in submitted.document_ids))
+                if row.bucket == "need" else row for row in student.buckets)) for student in fixture.students))
+            self.use_fixture(fixture)
+            director_scope = {**self.director_scope, "application_id": draft.pk}
+            assessment_args = dict(director_scope, action_id=uuid4(), expected_source_version=1,
+                policy_id=record.pk, fixture_id=fixture.fixture_id, expected_fixture_revision=fixture.fixture_revision,
+                expected_fixture_digest=fixture_digest(fixture))
+            with override_settings(JIREH_SYNTHETIC_DETAILED_AWARD_ACCEPTANCE=False):
+                with self.assertRaisesRegex(SubmittedAidError, "detailed_policy_assessment_held"):
+                    record_submitted_assessment(**assessment_args)
+            invalid = replace(fixture, students=tuple(replace(student, buckets=tuple(
+                replace(row, source_sha256="0" * 64) if row.bucket == "need" else row
+                for row in student.buckets)) for student in fixture.students))
+            self.use_fixture(invalid)
+            with self.assertRaises(SubmittedAidError):
+                record_submitted_assessment(**(assessment_args | {"expected_fixture_digest": fixture_digest(invalid)}))
+            self.use_fixture(fixture)
+            assessment = record_submitted_assessment(**assessment_args)
+            self.assertEqual(assessment.result_payload["schema"], "synthetic-submitted-assessment-v3")
+            self.assertEqual(assessment.result_payload["policy_sha256"], record.policy_sha256)
+            self.assertTrue(read_submitted_assessment(**director_scope, assessment_id=assessment.pk)["ready"])
+            self.assertEqual(record_submitted_assessment(**assessment_args).pk, assessment.pk)
+            decision_args = dict(director_scope, action_id=uuid4(), assessment_id=assessment.pk,
+                selection_id=selected.pk, bucket="need", expected_revision=0, amount_cents=40000,
+                reason="Fictional detailed assessment award")
+            with self.assertRaises(SubmittedAidError):
+                record_student_bucket_decision(**(decision_args | {"amount_cents": 100001}))
+            decision = record_student_bucket_decision(**decision_args)
+            self.assertEqual(decision.amount_cents, 40000)
+            self.assertEqual(record_student_bucket_decision(**decision_args).pk, decision.pk)
+            self.assertEqual(SyntheticStudentAidDecisionAudit.objects.filter(decision=decision).count(), 1)
+            # A different current school policy cannot reinterpret the immutable original.
+            self.next_policy(deepcopy(self.payload))
+            historical = read_submitted_assessment(**director_scope, assessment_id=assessment.pk)
+            self.assertFalse(historical["current"])
+            self.assertTrue(historical["ready"])
+            with override_settings(JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE=False):
+                self.assertEqual(read_effective_family_submission(**scope, key=key)["answers"], answers)
+            collection = record_amendment_collection_consent(**scope, action_id=uuid4(),
+                use_affirmed=True, use_version=USE_CONSENT_VERSION)
+            changed = deepcopy(answers)
+            changed["financial_profile"]["income"]["wages"] += 100
+            proposal = save_correction_proposal(**scope, action_id=uuid4(), expected_base_version=1,
+                collection_id=collection.pk, answers=changed, catalog=self.catalog, policy=policy, key=key)
+            self.assertEqual(proposal.submission_id, submitted.pk)
+            self.assertEqual(snapshot_evidence(submitted, key)["answers"], answers)
+            self.assertEqual(read_effective_family_submission(**scope, key=key)["version"], 1)
+            self.assertEqual(SyntheticStudentAidDecision.objects.filter(submission=submitted).count(), 1)
 
     @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True)
     def test_postgresql_rejects_raw_detailed_policy_scope_and_treatment_substitution(self):
