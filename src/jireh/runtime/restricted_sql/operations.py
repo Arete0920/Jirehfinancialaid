@@ -814,6 +814,7 @@ BEGIN
     SELECT * INTO v_policy FROM public.financial_aid_syntheticaidpolicyrevision
       WHERE school_id=v_app.school_id AND academic_year_id=v_app.academic_year_id ORDER BY revision DESC LIMIT 1;
     IF NOT FOUND OR v_policy.id IS DISTINCT FROM p_policy_id OR v_policy.plan_id IS DISTINCT FROM v_final.plan_id
+       OR v_policy.policy_payload->>'schema' = 'synthetic-submitted-aid-policy-v3'
        OR v_source_version IS DISTINCT FROM p_expected_source_version OR p_assessment_id IS NULL
        OR p_assessment_id='00000000-0000-0000-0000-000000000000'::uuid THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted assessment source or policy changed';
@@ -886,6 +887,9 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted student decision input invalid';
     END IF;
     SELECT * INTO v_policy FROM public.financial_aid_syntheticaidpolicyrevision WHERE id=v_assessment.policy_id;
+    IF NOT FOUND OR v_policy.policy_payload->>'schema' = 'synthetic-submitted-aid-policy-v3' THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted detailed decision unavailable';
+    END IF;
     SELECT * INTO v_head FROM public.financial_aid_syntheticaidpolicyrevision
       WHERE school_id=v_app.school_id AND academic_year_id=v_app.academic_year_id ORDER BY revision DESC LIMIT 1;
     SELECT * INTO v_retry FROM public.financial_aid_syntheticstudentaiddecision WHERE action_id=p_action_id;

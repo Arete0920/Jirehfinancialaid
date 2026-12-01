@@ -7,6 +7,7 @@ from hmac import compare_digest
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 from cryptography.exceptions import InvalidTag
@@ -31,12 +32,15 @@ from .submitted_aid_policy import (
     BUCKETS, PERMISSIONS, SubmittedAidError, SubmittedAidFixture, canonical, digest_value, evaluate_fixture,
     exact, fail, fixture_digest, fixture_from_json, fixture_json, household_cost_supported, integer, instant, policy_digest,
     project_questionnaire_policy, uuid_string, uuid_value, validate_policy, version,
-    DETAILED_POLICY_SCHEMA, published_detailed_treatment,
+    DETAILED_POLICY_SCHEMA, published_detailed_treatment, evaluate_published_detailed_fixture,
 )
 from .submission_contract import SubmissionContractError
 from .synthetic_amendments import _effective as _read_effective
 from .synthetic_final_submission import _locked_case, _read_snapshot, _reload_restricted, _restricted_client
-from .synthetic_questionnaire_storage import _guard
+from .questionnaire_validation import QuestionnaireValidationError
+from .synthetic_questionnaire_storage import (
+    _decode_snapshot, _guard, detailed_submission_basis, detailed_submission_enabled,
+)
 
 
 _PERMISSION_MODELS = {PERMISSIONS["configure"]: "syntheticaidpolicyrevision",
@@ -390,6 +394,38 @@ def _assessment_plaintext(row, key):
     return data
 
 
+def _detailed_award_enabled(app):
+    return (detailed_submission_enabled(app)
+            and getattr(settings, "JIREH_SYNTHETIC_DETAILED_AWARD_ACCEPTANCE", False) is True)
+
+
+def _evaluate_bound_assessment(*, policy, fixture, source, original, key, at, writing=False):
+    payload = policy.policy_payload
+    if payload["schema"] != DETAILED_POLICY_SCHEMA:
+        return evaluate_fixture(payload=payload, fixture=fixture, evidence=source,
+                                plan=policy.plan.as_plan(), at=at, catalog=_catalog())
+    app = original.application
+    if writing and not _detailed_award_enabled(app):
+        fail("detailed_policy_assessment_held")
+    frozen = SimpleNamespace(revision=original.questionnaire_revision,
+                             ciphertext=original.questionnaire_ciphertext)
+    try:
+        original_answers, binding = _decode_snapshot(frozen, app, key)
+        if "financial_profile" not in original_answers or "financial_profile" not in source["answers"]:
+            fail("detailed_policy_assessment_held")
+        pinned = detailed_submission_basis(
+            app, source["answers"], binding,
+            [row["household_student_id"] for row in source["children"]],
+            historical_plan_id=original.plan_id)
+        if (pinned is None or pinned.pk != policy.pk or pinned.policy_sha256 != policy.policy_sha256
+                or binding.member_ids != fixture.authorized_member_ids):
+            fail("detailed_policy_source_mismatch")
+    except (QuestionnaireValidationError, KeyError, TypeError):
+        fail("detailed_policy_source_mismatch")
+    return evaluate_published_detailed_fixture(payload=payload, fixture=fixture, evidence=source,
+                                              plan=policy.plan.as_plan(), at=at, catalog=_catalog())
+
+
 def _assessment_evidence(row, key, *, configured=False):
     data = _assessment_plaintext(row, key)
     fixture = fixture_from_json(data["fixture"])
@@ -408,8 +444,9 @@ def _assessment_evidence(row, key, *, configured=False):
         fail("source_changed")
     if row.assessed_at < (source["decision"].created_at if source["decision"] else original.created_at):
         fail("time_invalid")
-    result, valid_until, derived = evaluate_fixture(payload=policy.policy_payload, fixture=fixture, evidence=source,
-        plan=policy.plan.as_plan(), at=row.assessed_at, catalog=_catalog())
+    result, valid_until, derived = _evaluate_bound_assessment(
+        policy=policy, fixture=fixture, source=source, original=original, key=key,
+        at=row.assessed_at, writing=configured)
     if (canonical(result) != canonical(row.result_payload) or canonical(result) != canonical(data["result"])
             or canonical(derived) != canonical(data["derived"]) or row.valid_until != valid_until):
         fail("integrity_failed")
@@ -524,6 +561,8 @@ def _decision_checks(row, key):
         and policy["adjustments"]["allow_zero_release_from_historical_assessment"] is True)
     if not current and not release:
         fail("assessment_not_current")
+    if policy["schema"] == DETAILED_POLICY_SCHEMA and not release and not _detailed_award_enabled(app):
+        fail("detailed_policy_assessment_held")
     _read_reason(row, key)
     remaining = [item for item in latest if item is not prior]
     student_total = sum(item.amount_cents for item in remaining if item.submission_id == original.pk
@@ -659,8 +698,8 @@ def record_submitted_assessment(*, user, school_id, academic_year_id, applicatio
         source_decision=state["decision"], policy=policy, plan=policy.plan, actor_user=current, actor_grant=grant,
         action_id=action_id, fixture_id=fixture_id, fixture_revision=fixture.fixture_revision, assessed_at=now)
     _fixture_binding(fixture, row, original)
-    result, row.valid_until, derived = evaluate_fixture(payload=policy.policy_payload, fixture=fixture,
-        evidence=state, plan=policy.plan.as_plan(), at=now, catalog=_catalog())
+    result, row.valid_until, derived = _evaluate_bound_assessment(
+        policy=policy, fixture=fixture, source=state, original=original, key=key, at=now, writing=True)
     row.result_payload = result
     verifier_bindings = _capture_verifier_bindings(fixture, original)
     plain = canonical({"schema": "synthetic-submitted-assessment-evidence-v1", "fixture": fixture_json(fixture),

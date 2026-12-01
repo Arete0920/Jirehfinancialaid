@@ -158,3 +158,16 @@ a newer policy. A corrected detailed proposal must retain the original basis
 and reviewed roster; it does not alter the original or automatically approve
 a correction. This phase adds no new route or restricted-runtime activation.
 Financial verification and decision authority remain separate from readiness.
+
+### Staged V3 submitted assessment and awards
+
+The existing submitted-assessment service replays the detailed financial
+projection from the original encrypted policy binding, exact effective version,
+verified school-year plan, authorized member identities and a document-bound
+need assertion. The original five-bucket calculation and award transaction
+are reused. V3 results have a distinct schema; PostgreSQL validates the same
+cost, recommendation and budget invariants as V2. A separate disabled-by-default
+disposable acceptance flag is mandatory for writing assessments or positive
+award decisions. Restricted publication, assessment and decision operations
+remain held. Historical V3 evidence is replayable without enabling new writes.
+No customer route or commercial financial policy is activated.

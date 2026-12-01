@@ -570,12 +570,59 @@ def evaluate_detailed_submitted_candidate(*, payload, attachment, expected_polic
     })
 
 
+def published_detailed_source_digest(*, payload, fixture, evidence):
+    """Bind a verified need assertion to the immutable published policy and case."""
+    if payload.get("schema") != DETAILED_POLICY_SCHEMA:
+        fail("detailed_policy_required")
+    # Keep the earlier candidate digest stable. Domain-separate the published
+    # source and bind the complete V3 policy rather than an interim attachment.
+    source = detailed_candidate_source_digest(
+        fixture=fixture, evidence=evidence, attachment_sha256=policy_digest(payload))
+    return sha256(canonical({"schema": "fictional-published-detailed-source-v1",
+                             "policy_sha256": policy_digest(payload),
+                             "source_sha256": source})).hexdigest()
+
+
+def evaluate_published_detailed_fixture(*, payload, fixture, evidence, plan, at, catalog):
+    """Pure replay of a pinned V3 source; caller establishes actor authority."""
+    from .detailed_financial_treatment import project_detailed_finances
+
+    try:
+        treatment = published_detailed_treatment(
+            payload, school_id=fixture.school_id, academic_year_id=fixture.academic_year_id)
+        digest = published_detailed_source_digest(payload=payload, fixture=fixture, evidence=evidence)
+        for student in fixture.students:
+            if type(student) is not SubmittedAidStudent or type(student.buckets) is not tuple:
+                fail("evidence_invalid")
+            for row in student.buckets:
+                if type(row) is not SubmittedAidBucketEvidence:
+                    fail("evidence_invalid")
+                if (row.bucket == "need" and row.state in ("ready", "ineligible")
+                        and row.bound_submission_version == fixture.source_version
+                        and (row.source_sha256 != digest or not row.document_ids)):
+                    fail("detailed_candidate_source_changed")
+        profile = evidence["answers"]["financial_profile"]
+        totals = project_detailed_finances(
+            profile=profile, policy=treatment, expected_policy_sha256=payload["detailed_treatment_sha256"],
+            school_id=str(fixture.school_id), academic_year_id=str(fixture.academic_year_id),
+            sources_distinct=profile.get("circumstances", {}).get("sources_distinct") == "YES")
+        result, valid_until, derived = _evaluate_fixture(
+            payload=payload, fixture=fixture, evidence=evidence, plan=plan, at=at,
+            catalog=catalog, detailed_totals=totals)
+        return result, valid_until, {**derived, "source_sha256": digest,
+                                    "treatment_sha256": payload["detailed_treatment_sha256"]}
+    except (CandidateAssessmentError, QuestionnaireValidationError, AnnualSchoolPlanError,
+            TypeError, KeyError, AttributeError):
+        raise SubmittedAidError("submitted_aid_detailed_calculation_unavailable") from None
+
+
 def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog, detailed_totals=None):
     """Recompute exact recommendations from submitted answers and explicit allocations."""
     from .saved_fictional_need import _financial_totals
 
     validate_policy(payload)
-    if payload["schema"] == DETAILED_POLICY_SCHEMA:
+    detailed = payload["schema"] == DETAILED_POLICY_SCHEMA
+    if detailed and detailed_totals is None:
         fail("detailed_policy_assessment_held")
     instant(at)
     if type(fixture) is not SubmittedAidFixture:
@@ -596,7 +643,7 @@ def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog, detailed
     context_until = fixture.context_observed_at + timedelta(seconds=payload["context_max_age_seconds"])
     if type(fixture.students) is not tuple or not fixture.students or len(fixture.students) > fixture.children:
         fail("fixture_invalid")
-    if not household_cost_supported(payload, len(fixture.students)):
+    if not detailed and not household_cost_supported(payload, len(fixture.students)):
         fail("household_cost_policy_required")
     selected = {child["selection_id"] for child in evidence["children"]}
     students = sorted(fixture.students, key=lambda row: str(row.selection_id))
@@ -611,7 +658,7 @@ def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog, detailed
         integer(row.allocated_sibling_discount_cents, 0, rates[row.grade_band_code])
         integer(row.allocated_need_cents, 0, rates[row.grade_band_code] - row.allocated_sibling_discount_cents)
     grades = tuple(row.grade_band_code for row in students)
-    explicit_costs = payload["schema"] == "synthetic-submitted-aid-policy-v2"
+    explicit_costs = detailed or payload["schema"] == "synthetic-submitted-aid-policy-v2"
     cost = (allocated_family_education_cost(plan, grades, tuple(row.allocated_sibling_discount_cents for row in students))
             if explicit_costs else family_education_cost(plan, grades))
     if sum(row.allocated_sibling_discount_cents for row in students) != cost.discount_cents:
@@ -680,7 +727,9 @@ def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog, detailed
             student["recommendation_cents"] = None
             for bucket in student["buckets"]:
                 bucket["recommendation_cents"] = None
-    result = {"schema": "synthetic-submitted-assessment-v2" if explicit_costs else "synthetic-submitted-assessment-v1",
+    result_schema = ("synthetic-submitted-assessment-v3" if detailed else
+                     "synthetic-submitted-assessment-v2" if explicit_costs else "synthetic-submitted-assessment-v1")
+    result = {"schema": result_schema,
         "source_version": fixture.source_version,
         "policy_sha256": policy_digest(payload), "plan_id": str(fixture.plan_id), "school_budget_cents": plan.annual_aid_budget_cents,
         "ready": ready, "students": output, "household_recommendation_cents": total}
