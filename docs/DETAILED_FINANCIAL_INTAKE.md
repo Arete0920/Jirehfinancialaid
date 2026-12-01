@@ -103,3 +103,20 @@ reporting year and valuation date. This leaves existing v1/v2 policy bytes and
 historical calculations unchanged. This bridge is not a database publication,
 consent or submission authorization; those require reviewed policy choices and
 separately certified persistence and evidence integration.
+
+### Five-bucket candidate integration
+
+The detailed policy attachment now supports an isolated submitted-evidence
+candidate that reuses the existing tuition, regional allowance, five-bucket
+eligibility, evidence freshness and recommendation caps. It accepts no mixed
+legacy/detailed monetary basis, binds need-evidence assertions to the exact
+school/year/household/application/submission/version, answers, document manifest
+and policy attachment, and withholds recommendations when evidence is unresolved.
+Its result uses a separate candidate schema and cannot be stored as an existing
+approved assessment or used to authorize a decision. The test constructs detailed
+fictional evidence alongside an immutable legacy submission; it does not claim
+that the detailed family-to-submitted workflow is already enabled. PostgreSQL
+publication/result guards remain unchanged. The next integration must implement
+versioned policy publication, authorized collection, consent and submitted
+snapshot provenance with matching SQL transition constraints, then certify the
+actual end-to-end journey before enabling it outside this isolated candidate.
