@@ -714,6 +714,90 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 self.assertEqual(client.get(url, secure=True).status_code, 404)
 
     @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True,
+                       JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE=True,
+                       JIREH_CUSTOMER_CORE_ACCEPTANCE=True,
+                       JIREH_CUSTOMER_FAMILY_SESSION_ACCEPTANCE=True,
+                       JIREH_OPERATOR_CREDENTIAL_RECOVERY_ENABLED=False,
+                       SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
+                       CSRF_COOKIE_SECURE=True, CSRF_COOKIE_HTTPONLY=True,
+                       SECURE_SSL_REDIRECT=True, DEBUG=False,
+                       SESSION_ENGINE="django.contrib.sessions.backends.db")
+    def test_independent_contributor_session_has_no_household_financial_access(self):
+        from django.test import Client
+        from django.urls import reverse
+
+        from jireh.runtime.customer_contributor_sessions import (
+            CONTRIBUTOR_SESSION_KEY, ContributorFixtureGrant,
+        )
+        from jireh.runtime.customer_family_sessions import FAMILY_SESSION_KEY
+        from jireh.schools.models import Household
+        from .detailed_financial_profile import PROFILE_VERSION
+        from .services import get_or_create_annual_draft
+        from .synthetic_consent import record_collection_consent
+        from .synthetic_questionnaire_storage import _policy_for_draft, save_fictional_questionnaire
+
+        record = self.next_policy(self.staged_detailed_payload())
+        password = "Fictional-Contributor-Session-01234!"
+        parent = get_user_model().objects.create_user(username="fictional-contributor-parent", password=password)
+        contributor = get_user_model().objects.create_user(username="fictional-external-contributor", password=password)
+        stranger = get_user_model().objects.create_user(username="fictional-ungranted-contributor", password=password)
+        household = Household.objects.create(school_id=record.school_id, name="Independent contributor fixture")
+        HouseholdAccess.objects.create(user=parent, household=household)
+        scope = self.scope | {"user": parent, "household_id": household.pk}
+        ids = (record.school_id, household.pk, record.academic_year_id)
+        member_ids = (str(uuid4()), str(uuid4()))
+        key = settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY
+        with self.settings(JIREH_FINANCIAL_FIXTURE_SCOPES=(*settings.JIREH_FINANCIAL_FIXTURE_SCOPES, ids)):
+            draft = get_or_create_annual_draft(**scope)
+            record_collection_consent(**scope, action_id=uuid4(), use_affirmed=True, use_version=USE_CONSENT_VERSION)
+            policy = _policy_for_draft(draft, key, replace(self.policy, member_ids=member_ids))
+            answers = {"financial_profile": {"version": PROFILE_VERSION, "reporting_year": 2026,
+                                              "income": {"wages": 1234567}},
+                       "household": {"members": [
+                           {"member_id": member, "role": "ADULT", "relationship": relationship,
+                            "resides_in_household": True, "financial_contributor": True, "student_link_id": None}
+                           for member, relationship in zip(member_ids, ("PARENT_GUARDIAN", "SPOUSE_PARTNER"), strict=True)]}}
+            save = dict(**scope, key=key, catalog=self.catalog, policy=policy, answers=answers)
+            save_fictional_questionnaire(**save, expected_revision=0)
+            grant = ContributorFixtureGrant(uuid4(), contributor.pk, *ids, draft.pk, UUID(member_ids[1]),
+                                             1, timezone.now() + timedelta(minutes=10))
+            login = reverse("jireh_customer_contributor_login", args=(grant.grant_id,))
+            status = reverse("jireh_customer_contributor_status", args=(grant.grant_id,))
+            family_url = reverse("jireh_workspace_questionnaire", args=ids)
+            origin = {"secure": True, "HTTP_ORIGIN": "https://testserver"}
+
+            def sign_in(client, user, *, token=True):
+                headers = {"HTTP_X_CSRFTOKEN": client.get(login, secure=True).json()["csrf_token"]} if token else {}
+                return client.post(login, json.dumps({"username": user.username, "password": password}),
+                                   content_type="application/json", **origin, **headers)
+
+            with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=(grant,)):
+                client = Client(enforce_csrf_checks=True)
+                self.assertEqual(client.get(status, secure=True).status_code, 403)
+                self.assertEqual(sign_in(client, contributor, token=False).status_code, 403)
+                self.assertEqual(sign_in(Client(enforce_csrf_checks=True), stranger).status_code, 401)
+                self.assertEqual(sign_in(Client(enforce_csrf_checks=True), parent).status_code, 401)
+                self.assertEqual(sign_in(client, contributor).status_code, 200)
+                self.assertEqual(client.session[CONTRIBUTOR_SESSION_KEY], str(grant.grant_id))
+                self.assertNotIn(FAMILY_SESSION_KEY, client.session)
+                self.assertEqual(client.get(status, secure=True).json(), {"authorized": True})
+                self.assertEqual(client.get(family_url, secure=True).status_code, 403)
+                director_url = reverse("jireh_workspace_director", args=(record.school_id, record.academic_year_id))
+                self.assertEqual(client.get(director_url, secure=True).status_code, 403)
+                self.assertFalse(HouseholdAccess.objects.filter(user=contributor).exists())
+                other_status = reverse("jireh_customer_contributor_status", args=(uuid4(),))
+                self.assertEqual(client.get(other_status, secure=True).status_code, 403)
+                for grants in ((), (replace(grant, expires_at=timezone.now() - timedelta(seconds=1)),),
+                               (replace(grant, member_id=uuid4()),),
+                               (replace(grant, household_id=uuid4()),), (grant, grant)):
+                    with self.subTest(grants=len(grants)), self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=grants):
+                        self.assertEqual(client.get(status, secure=True).status_code, 404)
+                with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE=False):
+                    self.assertEqual(client.get(status, secure=True).status_code, 404)
+                save_fictional_questionnaire(**save, expected_revision=1)
+                self.assertEqual(client.get(status, secure=True).status_code, 404)
+
+    @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_DETAILED_AWARD_ACCEPTANCE=True)
     def test_detailed_household_consent_settlement_submission_and_historical_correction(self):

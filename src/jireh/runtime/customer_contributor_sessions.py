@@ -1,0 +1,161 @@
+"""Independent contributor session boundary for pre-authorized disposable fixtures.
+
+A registered declaration is not an account grant. This acceptance module
+exposes only admission status; it does not collect financial answers, issue
+invitations, disclose household evidence, or authorize live use.
+"""
+from dataclasses import dataclass
+from datetime import datetime
+from uuid import UUID
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied
+from django.db import transaction
+from django.http import Http404, JsonResponse
+from django.middleware.csrf import get_token
+from django.utils import timezone
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.http import require_http_methods, require_safe
+
+from jireh.financial_aid.models import AidApplication, SyntheticQuestionnaireDraft
+from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
+from jireh.financial_aid.submitted_aid import SubmittedAidError
+from jireh.financial_aid.synthetic_questionnaire_storage import (
+    _decode_snapshot, _require_bound_policy, _resolve_policy_reference,
+)
+from jireh.schools.models import HouseholdAccess, School
+from jireh.schools.session_views import authenticate_session
+from .customer_director_sessions import DIRECTOR_SESSION_KEY
+from .customer_family_sessions import FAMILY_SESSION_KEY, nonprivileged_family_account
+from .customer_financial_policy import financial_profile_available, financial_scope_allowed
+from .customer_onboarding import ONBOARDING_SESSION_KEY
+from .restricted_admission import restricted_profile_requested
+
+CONTRIBUTOR_SESSION_KEY = "jireh_customer_contributor_session"
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ContributorFixtureGrant:
+    grant_id: UUID
+    user_id: int
+    school_id: UUID
+    household_id: UUID
+    academic_year_id: UUID
+    application_id: UUID
+    member_id: UUID
+    questionnaire_revision: int
+    expires_at: datetime
+
+
+def _registry():
+    grants = getattr(settings, "JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS", ())
+    if (restricted_profile_requested() or not financial_profile_available()
+            or getattr(settings, "JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE", False) is not True
+            or getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is not True
+            or type(grants) is not tuple or len(grants) > 100):
+        raise Http404()
+    for grant in grants:
+        if (type(grant) is not ContributorFixtureGrant
+                or any(type(value) is not UUID or not value.int for value in (
+                    grant.grant_id, grant.school_id, grant.household_id, grant.academic_year_id,
+                    grant.application_id, grant.member_id))
+                or type(grant.user_id) is not int or grant.user_id <= 0
+                or type(grant.questionnaire_revision) is not int or grant.questionnaire_revision <= 0
+                or type(grant.expires_at) is not datetime or timezone.is_naive(grant.expires_at)):
+            raise Http404()
+    if (len({grant.grant_id for grant in grants}) != len(grants)
+            or len({(grant.application_id, grant.member_id) for grant in grants}) != len(grants)
+            or len({(grant.application_id, grant.user_id) for grant in grants}) != len(grants)):
+        raise Http404()
+    return grants
+
+
+@transaction.atomic
+def require_contributor_fixture_access(user, *, grant_id):
+    """Authorize one pre-registered identity and exact encrypted draft revision.
+
+    Return only the trusted grant, not the decrypted household or any amount.
+    Removing a registry entry, expiration, revision change or role change
+    denies the next action; no declaration or shared student can grant access.
+    """
+    if not getattr(user, "is_authenticated", False):
+        raise PermissionDenied()
+    grant = next((row for row in _registry() if row.grant_id == grant_id
+                  and row.user_id == user.pk), None)
+    if (grant is None or grant.expires_at <= timezone.now()
+            or not financial_scope_allowed(grant.school_id, grant.household_id, grant.academic_year_id)):
+        raise Http404()
+    if not School.objects.select_for_update().filter(pk=grant.school_id, is_active=True).exists():
+        raise Http404()
+    current = get_user_model().objects.select_for_update().filter(pk=grant.user_id, is_active=True).first()
+    if (current is None or not nonprivileged_family_account(current)
+            or HouseholdAccess.objects.filter(user=current, household_id=grant.household_id,
+                                              is_active=True).exists()):
+        raise Http404()
+    app = AidApplication.objects.select_for_update(of=("self",)).filter(
+        pk=grant.application_id, school_id=grant.school_id,
+        household_id=grant.household_id, academic_year_id=grant.academic_year_id,
+        household__school_id=grant.school_id, household__is_active=True,
+        academic_year__school_id=grant.school_id, status=AidApplication.STATUS_DRAFT,
+    ).first()
+    if app is None:
+        raise Http404()
+    snapshot = SyntheticQuestionnaireDraft.objects.filter(
+        application=app, revision=grant.questionnaire_revision).first()
+    if snapshot is None:
+        raise Http404()
+    try:
+        answers, binding = _decode_snapshot(snapshot, app, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+        if (binding is None or binding.revision_id is None or not binding.member_ids
+                or "financial_profile" not in answers):
+            raise Http404()
+        policy = _resolve_policy_reference(binding.revision_id, binding.revision_sha256, app, binding.member_ids)
+        _require_bound_policy(binding, policy)
+        if policy.detailed_treatment_sha256 is None:
+            raise Http404()
+        member = next((row for row in answers["household"]["members"]
+                       if row["member_id"] == str(grant.member_id)), None)
+        if (member is None or member["role"] not in ("ADULT", "CONTRIBUTOR")
+                or member["financial_contributor"] is not True or member["student_link_id"] is not None):
+            raise Http404()
+    except (QuestionnaireValidationError, SubmittedAidError, KeyError):
+        raise Http404() from None
+    return grant
+
+
+def _eligible(user, grant_id):
+    try:
+        require_contributor_fixture_access(user, grant_id=grant_id)
+    except (Http404, PermissionDenied):
+        return False
+    return True
+
+
+@csrf_protect
+@require_http_methods(["GET", "POST"])
+@transaction.atomic
+def contributor_login(request, grant_id):
+    _registry()
+    if request.GET:
+        raise Http404()
+    if request.method == "GET":
+        # Do not disclose whether a particular opaque grant ID exists.
+        return JsonResponse({"csrf_token": get_token(request)})
+    response = authenticate_session(request, eligible=lambda user: _eligible(user, grant_id),
+                                    family_session_key=CONTRIBUTOR_SESSION_KEY)
+    if response.status_code == 200:
+        request.session[CONTRIBUTOR_SESSION_KEY] = str(grant_id)
+    return response
+
+
+@require_safe
+def contributor_status(request, grant_id):
+    if (not request.user.is_authenticated or request.session.get(CONTRIBUTOR_SESSION_KEY) != str(grant_id)
+            or any(key in request.session for key in (FAMILY_SESSION_KEY, DIRECTOR_SESSION_KEY,
+                                                      ONBOARDING_SESSION_KEY))):
+        raise PermissionDenied()
+    if request.GET:
+        raise Http404()
+    require_contributor_fixture_access(request.user, grant_id=grant_id)
+    return JsonResponse({"authorized": True})

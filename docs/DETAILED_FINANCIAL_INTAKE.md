@@ -212,3 +212,21 @@ signed director assessment and award, and an independently approved correction
 with original/effective readback. The existing legacy and three-student scenarios
 remain intact. This is acceptance code, not evidence of a passing run; the
 exact candidate's actual CI result is required.
+
+### Independent contributor admission (disposable fixture only)
+
+A contributor session uses a separately pre-registered server-side grant ID,
+user ID, exact school/household/year/application, declared adult contributor
+ID, questionnaire revision and expiry. It never creates HouseholdAccess or
+permits family/director readback. Its scoped status endpoint reveals only an
+authorization boolean. Each use revalidates the account, exact encrypted
+draft and declared contributor; expiry, registry removal, role or revision
+changes fail closed. Mixed session markers are rejected. These routes are
+disabled by default and explicitly unavailable to restricted or live runtime.
+
+The registry is an acceptance fixture, not a production enrollment or durable
+revocation mechanism. Identity verification, persisted grant issuance and
+revocation audit, private financial answers, contributor consent and
+reconciliation of shared versus separately reported financial amounts require
+additional accepted implementation. No separate contributor answers are
+merged into the financial assessment by this increment.
