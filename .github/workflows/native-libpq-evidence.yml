@@ -82,7 +82,10 @@ jobs:
           LDFLAGS="-L$work/openssl/lib -Wl,-rpath,$work/openssl/lib" \
           PKG_CONFIG_PATH="$work/openssl/lib/pkgconfig" \
           LD_LIBRARY_PATH="$work/openssl/lib" \
-            ./configure --prefix="$work/pgsql" --with-ssl=openssl --without-icu
+            ./configure --prefix="$work/pgsql" --with-ssl=openssl --without-icu --without-readline || {
+              cp config.log "$work/report/postgresql-config.log"
+              exit 1
+            }
           make -j "$(nproc)"
           make install
           export LD_LIBRARY_PATH="$work/pgsql/lib:$work/openssl/lib"
