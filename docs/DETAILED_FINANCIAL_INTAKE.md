@@ -171,3 +171,21 @@ disposable acceptance flag is mandatory for writing assessments or positive
 award decisions. Restricted publication, assessment and decision operations
 remain held. Historical V3 evidence is replayable without enabling new writes.
 No customer route or commercial financial policy is activated.
+
+### Authenticated published-policy intake (staged)
+
+In the exact disposable financial customer portal scope, a V3 published policy
+now selects the detailed form only. The existing policy acceptance flag remains
+mandatory; the restricted runtime, other scopes and ordinary deployments remain
+closed. The server rejects legacy financial form fields for this policy. A
+family may save an initial empty detailed profile to pin its reporting year and
+policy while completing the household section, but the existing completeness,
+consent, verification and settlement requirements still govern submission.
+This is collection only. The detailed form supports adding and explicitly
+removing household declarations up to the existing 32-member limit, with
+server-issued identities for new members and the exact prior revision and
+policy fingerprint checked before the encrypted roster transition. Existing
+financial answers and the school policy revision remain pinned. Declaration
+identities do not grant access; independent contributor authentication, the
+detailed correction editor and full browser journey certification remain
+separate work.

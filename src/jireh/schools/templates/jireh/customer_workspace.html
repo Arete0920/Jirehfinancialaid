@@ -382,10 +382,10 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p>Work through the financial questions one section at a time. Have your income information, account balances and household expenses nearby.</p>
 <p class="muted">Fictional reporting year {{ reporting_year }}. Use fictional information only. This is a partial rehearsal, not approved financial policy or verified financial information.</p>
 {% if not amendment_editor %}<p id="questionnaire-revision" class="tag">Saved revision: {{ saved_revision }}</p>{% endif %}
-{% if detailed_profile_saved %}<p class="notice">Detailed intake saved. Assessment and submission unavailable until financial treatment is approved.</p>{% endif %}
+{% if profile_policy_bound %}<p class="notice">Fictional school-policy intake. Your answers are bound to the school policy revision. Review and submission require complete answers and separate consent, evidence and settlement checks.</p>{% elif detailed_profile_saved %}<p class="notice">Detailed intake saved. Assessment and submission unavailable until financial treatment is approved.</p>{% endif %}
 {% if questionnaire_error %}<p class="notice" role="alert">{{ questionnaire_error }}</p>{% endif %}
-<form method="post" id="questionnaire-form">{% csrf_token %}{% if amendment_editor %}{{ correction_form.as_p }}{% else %}{{ revision_form.revision }}{{ revision_form.policy_sha256 }}{% endif %}
-{% if profile_groups %}
+<form method="post" id="questionnaire-form"{% if profile_policy_bound %} data-detailed-only="yes"{% endif %}>{% csrf_token %}{% if amendment_editor %}{{ correction_form.as_p }}{% else %}{{ revision_form.revision }}{{ revision_form.policy_sha256 }}{% endif %}
+{% if profile_groups and not profile_policy_bound %}
 <div id="questionnaire-mode" class="panel" data-default-mode="{{ profile_default_mode }}" hidden>
 <h2>Choose your rehearsal</h2><p>Use the detailed financial questions for the expanded family intake. The original assessment rehearsal is separate; you do not need to complete both sets of financial questions.</p>
 <div class="questionnaire-controls"><button type="button" class="secondary" id="questionnaire-detailed-mode" aria-pressed="false">Detailed financial questions</button><button type="button" class="secondary" id="questionnaire-legacy-mode" aria-pressed="false">Original assessment rehearsal</button></div>
@@ -399,12 +399,15 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p class="muted">Moving between sections keeps your edits on this page. Select Save to keep them for your next visit.</p>
 <button type="button" class="secondary" id="questionnaire-review-all" aria-pressed="false">Review all sections</button>
 </nav>
-<section class="panel" data-questionnaire-step="household" data-step-label="Household"><h2 tabindex="-1">Who is in your household?</h2>
+<section class="panel" data-questionnaire-step="household" data-step-label="Household"{% if profile_policy_bound %} data-financial-section="household"{% endif %}><h2 tabindex="-1">Who is in your household?</h2>
 <p>Tell us about the people in your household and who helps support it.</p>
 <p class="muted">Student selection for aid is separate from household member declarations. Choose the children applying for aid on the <a href="{% url 'jireh_workspace_family' household.school_id household.pk year.pk %}">annual application</a>. Linked student is only for identifying the individual member shown here.</p>
-<p class="muted">Household details are optional in this fictional rehearsal. If you enter details, complete both member entries and answer Yes or No where asked. Previously saved declarations must stay complete.</p>
+<p class="muted">{% if profile_policy_bound %}Include everyone in your household and each selected child. Add another person as needed; mark unused or incorrect entries for removal and save. A financial declaration does not give that person access to your account.{% else %}Household details are optional in this fictional rehearsal. If you enter details, complete both member entries and answer Yes or No where asked. Previously saved declarations must stay complete.{% endif %}</p>
 {{ household_formset.management_form }}{{ household_formset.non_form_errors }}
-{% for form in household_formset %}<fieldset class="household-member"><legend>Household member {{ forloop.counter }}</legend>{{ form.as_p }}</fieldset>{% endfor %}
+{% if profile_policy_bound %}<div data-financial-rows>{% endif %}
+{% for form in household_formset %}<fieldset class="household-member{% if profile_policy_bound %} financial-row{% endif %}"><legend>Household member {{ forloop.counter }}</legend>{{ form.as_p }}</fieldset>{% endfor %}
+{% if profile_policy_bound %}</div><template data-empty-row><fieldset class="household-member financial-row"><legend>Additional household member</legend>{{ household_formset.empty_form.as_p }}</fieldset></template>
+<button type="button" class="secondary" data-add-row>Add household member</button>{% endif %}
 </section>
 {% for group in questionnaire_groups %}
 <section class="panel" data-financial-section="{{ group.section }}" data-questionnaire-mode="legacy" data-questionnaire-step="{{ group.section }}" data-step-label="{% if group.section == 'assets' %}Savings and property{% elif group.section == 'liabilities' %}Debts{% elif group.section == 'expenses' %}Living expenses{% else %}Income{% endif %}">
@@ -429,7 +432,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% for detail in profile_groups %}
 <section class="panel" data-questionnaire-mode="detailed" data-questionnaire-step="{{ detail.prefix }}" data-step-label="{{ detail.title }}"{% if detail.presence %} data-profile-presence="{{ detail.presence }}"{% endif %}{% if detail.formset %} data-financial-section="{{ detail.prefix }}"{% endif %}>
 <h2 tabindex="-1">{{ detail.title }}</h2>
-<p class="notice">Detailed intake rehearsal — optional fictional answers. They are not included in an assessment. Saving them suspends review and submission until financial treatment is approved.</p>
+{% if profile_policy_bound %}<p class="muted">Report applicable fictional answers for the saved school policy. Select Save to retain your progress. Review and verification are separate steps.</p>{% else %}<p class="notice">Detailed intake rehearsal — optional fictional answers. They are not included in an assessment. Saving them suspends review and submission until financial treatment is approved.</p>{% endif %}
 {% if detail.key == 'housing' %}<p>Select your housing arrangement. For a mortgage, indicate whether tax and insurance are included. Clear any amounts that no longer apply before changing housing status.</p>{% elif detail.key == 'vehicles' %}<p>Add each owned, financed or leased vehicle once. For leased vehicles, do not report the vehicle as an owned asset. Enter a date for reported balances.</p>{% elif detail.key == 'properties' %}<p>Add each property other than your primary residence once. Do not repeat the family home here.</p>{% elif detail.key == 'expenses' %}<p>Enter annual household-paid amounts. Do not repeat mortgage or vehicle loan payments, insurance or utilities already included elsewhere. Leave unknown amounts empty; enter zero only for a known zero.</p>{% elif detail.key == 'income' %}<p>Enter annual totals for reporting year {{ reporting_year }}. Exclude dependent income and tuition contributions recorded in the education section. Select Yes at the end only if you have listed every applicable source.</p>{% elif detail.key == 'businesses' %}<p>Add each business once. Enter your household share, not the entire company. Report business income and reported equity here instead of repeating them in Income or Savings. Any prior summary must reconcile. Losses require separate financial review; do not subtract them from unrelated earnings. Gross assets and liabilities are supporting details only.</p>{% elif detail.key == 'education' %}<p>Add each dependent with education costs or savings once. Enter annual tuition, scholarships, and contributions separately. Do not repeat these costs or savings in other sections.</p>{% elif detail.key == 'circumstances' %}<p>Tell us what applies to your household. Yes or No answers distinguish a known absence from an unanswered question. Expected income and unusual expenses are informational only.</p>{% else %}<p>Enter balances once, using the date shown on your statements. Do not repeat real estate, vehicles or dependent education savings and trusts. Select Yes at the end only if you have listed every applicable balance.</p>{% endif %}
 {% if detail.formset %}
 {{ detail.formset.management_form }}{{ detail.formset.non_form_errors }}
@@ -891,7 +894,8 @@ if (questionnaire) {
   const modePicker = document.getElementById("questionnaire-mode");
   const detailedMode = document.getElementById("questionnaire-detailed-mode");
   const legacyMode = document.getElementById("questionnaire-legacy-mode");
-  let mode = modePicker ? modePicker.dataset.defaultMode : "legacy";
+  const detailedOnly = questionnaire.dataset.detailedOnly === "yes";
+  let mode = detailedOnly ? "detailed" : modePicker ? modePicker.dataset.defaultMode : "legacy";
   let buttons = [];
   const navigation = document.getElementById("questionnaire-navigation");
   const actions = document.getElementById("questionnaire-actions");
@@ -1028,7 +1032,7 @@ if (questionnaire) {
   const resumePrefix = "#questionnaire-resume-";
   const requestedStep = window.location.hash.startsWith(resumePrefix)
     ? window.location.hash.slice(resumePrefix.length) : "";
-  const resumeSection = !hasError && modePicker && requestedStep
+  const resumeSection = !hasError && (modePicker || detailedOnly) && requestedStep
     ? allSections.find(section => section.dataset.questionnaireStep === requestedStep &&
         section.dataset.questionnaireMode !== "legacy" && sectionApplicable(section))
     : null;
