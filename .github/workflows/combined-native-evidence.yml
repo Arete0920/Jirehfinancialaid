@@ -166,6 +166,37 @@ jobs:
           fi
           "$ssl" x509 -in "$work/fixture-server.crt" -noout -subject -dates -ext subjectAltName \
             >> "$work/report/certificate-verification.txt"
+      - name: Preflight the browser fixture certificate command using the matching OpenSSL executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/jireh-libpq-evidence"
+          cd "$work"
+          export LD_LIBRARY_PATH="$work/openssl/lib"
+          export PATH="$work/openssl/bin:$PATH"
+          export OPENSSL_CONF="$work/browser-fixture.cnf"
+          cat > "$OPENSSL_CONF" <<'EOF'
+          [req]
+          distinguished_name = req_dn
+          [req_dn]
+          EOF
+          test "$(command -v openssl)" = "$work/openssl/bin/openssl"
+          openssl version | tee report/browser-openssl-version.txt
+          grep -q '^OpenSSL 3\.5\.10 ' report/browser-openssl-version.txt
+          mkdir -m 700 browser-preflight
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -subj /CN=director.jireh.test -addext subjectAltName=DNS:director.jireh.test \
+            -keyout browser-preflight/key.pem -out browser-preflight/cert.pem \
+            2> >(tee report/browser-certificate-preflight.log >&2)
+          openssl verify -CAfile browser-preflight/cert.pem -verify_hostname director.jireh.test \
+            -purpose sslserver browser-preflight/cert.pem | tee report/browser-certificate-verification.txt
+          if openssl verify -CAfile browser-preflight/cert.pem -verify_hostname wrong.invalid \
+              -purpose sslserver browser-preflight/cert.pem; then
+            echo "Incorrect fixture hostname accepted"
+            exit 1
+          fi
+          rm -r browser-preflight
       - name: Build isolated PostgreSQL 16.16 and inspect native linkage
         shell: bash
         run: |
@@ -548,6 +579,11 @@ jobs:
           export LD_LIBRARY_PATH="$root/native"
           export PSYCOPG_IMPL=c
           export PYTHONPATH="$PWD/src"
+          export PATH="$work/openssl/bin:$PATH"
+          export OPENSSL_CONF="$work/browser-fixture.cnf"
+          test "$(command -v openssl)" = "$work/openssl/bin/openssl"
+          openssl version | tee "$work/report/extracted-browser-openssl-version.txt"
+          grep -q '^OpenSSL 3\.5\.10 ' "$work/report/extracted-browser-openssl-version.txt"
           py="$work/offline-venv/bin/python"
           mkdir -p artifacts/synthetic-demo
           cp "$root/source-evidence.json" artifacts/synthetic-demo/
