@@ -1,5 +1,6 @@
 """Prepared SQL/source checks; no PostgreSQL or persistent runtime proof."""
 import ast
+import json
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
@@ -32,9 +33,9 @@ class PackagedSqlSourceTests(unittest.TestCase):
                     (routine.volatility, routine.set_returning, routine.result_type))
         self.assertFalse(restricted_sql.manifest()["database_executed"])
 
-    def test_explicit_cost_installer_uses_current_migration_validators(self):
+    def test_installer_uses_current_policy_and_assessment_migration_validators(self):
         manifest = restricted_sql.manifest()
-        for name in ("jireh_sub_aid_policy_valid", "jireh_sub_assessment_result_valid"):
+        for name in ("jireh_sub_aid_policy_valid", "jireh_sub_aid_policy_guard", "jireh_sub_assessment_result_valid"):
             routine = next(row for row in restricted_sql.routines() if row.name == name)
             provenance = manifest["guard_source_provenance"][routine.signature]
             source = (Path(__file__).resolve().parents[1] / provenance["source_file"]).read_bytes()
@@ -46,6 +47,18 @@ class PackagedSqlSourceTests(unittest.TestCase):
                 + r"\([^)]*\)\s*RETURNS\b.*?\$body\$(.*?)\$body\$ LANGUAGE plpgsql;", sql, re.S).group(1)
             self.assertEqual(sha256(original.encode()).hexdigest(), provenance["original_source_sha256"])
             self.assertEqual(routine.body.replace("public.", ""), original)
+
+    def test_detailed_sql_catalog_matches_every_python_treatment_path(self):
+        from jireh.financial_aid.detailed_financial_treatment import detailed_treatment_paths
+
+        routine = next(row for row in restricted_sql.routines() if row.name == "jireh_sub_aid_policy_valid")
+        allowed = re.search(r"detailed_allowed CONSTANT jsonb := '([^']+)'::jsonb;", routine.body)
+        self.assertIsNotNone(allowed)
+        self.assertEqual(json.loads(allowed.group(1)),
+                         {path: dispositions[-1] for path, dispositions in detailed_treatment_paths()})
+        self.assertIn("synthetic-submitted-aid-policy-v3", self.operation_body("policy_publish"))
+        result = next(row for row in restricted_sql.routines() if row.name == "jireh_sub_assessment_result_valid")
+        self.assertIn("IF policy->>'schema' = 'synthetic-submitted-aid-policy-v3' THEN RETURN false;", result.body)
 
     def test_installer_uses_explicit_owner_and_no_role_creation_or_transaction_control(self):
         for invalid in (None, "", 'owner"; DROP SCHEMA public;--', "OWNER", "x" * 64):

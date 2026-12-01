@@ -120,3 +120,24 @@ publication/result guards remain unchanged. The next integration must implement
 versioned policy publication, authorized collection, consent and submitted
 snapshot provenance with matching SQL transition constraints, then certify the
 actual end-to-end journey before enabling it outside this isolated candidate.
+
+### Staged V3 publication and encrypted collection
+
+The existing append-only school/year policy revision now has a staged V3
+schema that embeds the exact detailed treatment and its digest. The original
+V1/V2 policy validation and historical replay remain unchanged. Publication
+uses the existing configure permission, scoped plan, sequential revision,
+audit and budget checks; the database validates the complete canonical
+financial field inventory, reporting dates, secured debt pairing, scope and
+digests. SQL and Python reject V3 assessment results until the next phase.
+The restricted runtime's publication operation refuses V3, and a new staged
+publication requires explicit disposable acceptance configuration. The first
+staged questionnaire snapshot binds the exact current school/year policy;
+subsequent saves retain it even if the school's policy head changes. It
+contains only detailed monetary answers, uses the existing AEAD encryption,
+consent and revision gates, and preserves historical V1/V2 data. Existing
+legacy snapshots cannot be silently converted. This is staged service-level
+collection, not a new activated customer-facing intake route. No detailed
+review confirmation, payment handoff, submission, assessment or decision is
+enabled. The policy defines no commercial treatment defaults. A separately
+certified V3 immutable submission/evidence and award transition remains required.

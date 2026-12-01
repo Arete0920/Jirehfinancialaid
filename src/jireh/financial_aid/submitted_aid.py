@@ -31,6 +31,7 @@ from .submitted_aid_policy import (
     BUCKETS, PERMISSIONS, SubmittedAidError, SubmittedAidFixture, canonical, digest_value, evaluate_fixture,
     exact, fail, fixture_digest, fixture_from_json, fixture_json, household_cost_supported, integer, instant, policy_digest,
     project_questionnaire_policy, uuid_string, uuid_value, validate_policy, version,
+    DETAILED_POLICY_SCHEMA, published_detailed_treatment,
 )
 from .submission_contract import SubmissionContractError
 from .synthetic_amendments import _effective as _read_effective
@@ -163,6 +164,18 @@ def _policy_head(school_id, year_id):
         school_id=school_id, academic_year_id=year_id).order_by("-revision").first()
 
 
+def _validate_detailed_policy_scope(payload, school_id, year_id, *, writing=False):
+    if payload.get("schema") != DETAILED_POLICY_SCHEMA:
+        return
+    published_detailed_treatment(payload, school_id=school_id, academic_year_id=year_id)
+    if writing:
+        from jireh.runtime.restricted_admission import restricted_profile_requested
+
+        if (restricted_profile_requested()
+                or getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is not True):
+            fail("detailed_policy_publication_held")
+
+
 def _policy(row_id, school_id, year_id):
     uuid_value(row_id)
     row = SyntheticAidPolicyRevision.objects.select_related("plan").filter(pk=row_id, school_id=school_id,
@@ -171,6 +184,7 @@ def _policy(row_id, school_id, year_id):
         raise Http404()
     if not compare_digest(policy_digest(row.policy_payload), row.policy_sha256):
         fail("integrity_failed")
+    _validate_detailed_policy_scope(row.policy_payload, school_id, year_id)
     return row
 
 
@@ -446,6 +460,7 @@ def validate_policy_record(row):
     integer(row.revision, 1)
     if not compare_digest(policy_digest(row.policy_payload), row.policy_sha256):
         fail("integrity_failed")
+    _validate_detailed_policy_scope(row.policy_payload, row.school_id, row.academic_year_id, writing=True)
     head = _policy_head(school.pk, row.academic_year_id)
     if row.revision != (head.revision + 1 if head else 1):
         fail("revision_changed")
@@ -576,6 +591,7 @@ def record_synthetic_aid_policy(*, user, school_id, academic_year_id, plan_id, a
     uuid_value(plan_id)
     integer(expected_revision)
     payload = validate_policy(policy_payload)
+    _validate_detailed_policy_scope(payload, school_id, academic_year_id, writing=True)
     digest = policy_digest(payload)
     prior = SyntheticAidPolicyRevision.objects.filter(action_id=action_id).first()
     if prior is not None:

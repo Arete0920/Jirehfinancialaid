@@ -27,6 +27,7 @@ BUCKETS = tuple(bucket.value for bucket in AidBucket)
 PERMISSIONS = {"configure": "configure_synthetic_aid_policy", "assess": "assess_synthetic_submitted_aid",
                "decide": "decide_synthetic_student_aid"}
 MAX_CENTS = 9223372036854775807
+DETAILED_POLICY_SCHEMA = "synthetic-submitted-aid-policy-v3"
 _SECTIONS = ("income", "assets", "liabilities", "expenses")
 _ROUNDING = ("FLOOR", "HALF_UP", "CEILING")
 
@@ -96,7 +97,44 @@ def policy_digest(payload):
     return sha256(canonical(payload)).hexdigest()
 
 
+def published_detailed_treatment(payload, *, school_id, academic_year_id):
+    """Resolve the exact staged treatment against its persisted school/year."""
+    from .detailed_financial_treatment import detailed_treatment_from_payload
+
+    if type(payload) is not dict or payload.get("schema") != DETAILED_POLICY_SCHEMA:
+        fail("detailed_policy_required")
+    uuid_value(school_id)
+    uuid_value(academic_year_id)
+    try:
+        treatment = detailed_treatment_from_payload(
+            payload["detailed_treatment"], expected_sha256=payload["detailed_treatment_sha256"],
+            school_id=str(school_id), academic_year_id=str(academic_year_id),
+        )
+        financial = payload["financial"]
+        if (treatment.reporting_year != financial["reporting_year"]
+                or treatment.balance_date.isoformat() != financial["balance_date"]):
+            fail("detailed_policy_attachment_mismatch")
+    except (CandidateAssessmentError, KeyError, TypeError):
+        fail("detailed_policy_attachment_invalid")
+    return treatment
+
+
 def validate_policy(payload):
+    if type(payload) is dict and payload.get("schema") == DETAILED_POLICY_SCHEMA:
+        if (payload.get("calculation_version") != "synthetic-arithmetic-v3"
+                or "detailed_treatment" not in payload or "detailed_treatment_sha256" not in payload):
+            fail("detailed_policy_attachment_invalid")
+        normalized = {key: value for key, value in payload.items()
+                      if key not in ("detailed_treatment", "detailed_treatment_sha256")}
+        normalized.update(schema="synthetic-submitted-aid-policy-v2",
+                          calculation_version="synthetic-arithmetic-v2")
+        validate_policy(normalized)
+        detail = payload["detailed_treatment"]
+        if type(detail) is not dict:
+            fail("detailed_policy_attachment_invalid")
+        published_detailed_treatment(payload, school_id=uuid_string(detail.get("school_id")),
+                                    academic_year_id=uuid_string(detail.get("academic_year_id")))
+        return deepcopy(payload)
     explicit_costs = type(payload) is dict and payload.get("schema") == "synthetic-submitted-aid-policy-v2"
     names = ("schema", "currency", "calculation_version", "financial", "need", "bucket_rules", "limits",
              "stacking", "unresolved_evidence", "budget_source", "context_max_age_seconds",
@@ -190,6 +228,8 @@ def project_questionnaire_policy(payload, *, member_ids):
         financial["reporting_year"], financial["min_cents"], financial["max_cents"],
         tuple(tuple(financial["categories"][section]) for section in _SECTIONS),
         member_ids,
+        detailed_treatment_sha256=(approved["detailed_treatment_sha256"]
+                                   if approved["schema"] == DETAILED_POLICY_SCHEMA else None),
     )
     return policy, date.fromisoformat(financial["balance_date"])
 
@@ -215,7 +255,8 @@ def validate_detailed_policy_attachment(payload, *, parent_policy_payload, paren
     for value in (expected_parent_sha256, expected_attachment_sha256,
                   payload["parent_policy_sha256"], payload["treatment_sha256"]):
         digest_value(value)
-    if (uuid_string(payload["parent_policy_id"]) != parent_policy_id
+    if (type(parent_policy_payload) is not dict or parent_policy_payload.get("schema") == DETAILED_POLICY_SCHEMA
+            or uuid_string(payload["parent_policy_id"]) != parent_policy_id
             or payload["parent_policy_sha256"] != expected_parent_sha256
             or policy_digest(parent_policy_payload) != expected_parent_sha256):
         fail("detailed_policy_parent_mismatch")
@@ -239,6 +280,8 @@ def household_cost_supported(payload, student_count):
     validate_policy(payload)
     if type(student_count) is not int or student_count < 1:
         fail("integer_invalid")
+    if payload["schema"] == DETAILED_POLICY_SCHEMA:
+        return False  # Staged intake only; submitted assessment remains held.
     return payload["schema"] == "synthetic-submitted-aid-policy-v2" or student_count <= 2
 
 
@@ -532,6 +575,8 @@ def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog, detailed
     from .saved_fictional_need import _financial_totals
 
     validate_policy(payload)
+    if payload["schema"] == DETAILED_POLICY_SCHEMA:
+        fail("detailed_policy_assessment_held")
     instant(at)
     if type(fixture) is not SubmittedAidFixture:
         fail("fixture_invalid")

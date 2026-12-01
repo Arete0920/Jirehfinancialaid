@@ -14,7 +14,7 @@ from django.db import transaction
 from django.http import Http404
 
 from jireh.schools.models import HouseholdAccess, HouseholdStudent, School
-from .detailed_financial_profile import validate_detailed_profile
+from .detailed_financial_profile import GROUPS, validate_detailed_profile
 from .fictional_school_questions import school_questions_for_draft
 from .household_declarations import validate_household_declaration_shape, validate_household_declarations
 from .models import AidApplication, SyntheticQuestionnaireDraft, SyntheticQuestionnaireEvent
@@ -42,6 +42,7 @@ class FictionalQuestionnairePolicy:
     revision_id: str | None = None
     revision_sha256: str | None = None
     balance_date: str | None = None
+    detailed_treatment_sha256: str | None = None
 
 
 @dataclass(frozen=True, repr=False)
@@ -112,6 +113,13 @@ def _encode(answers, catalog, policy, *, draft, previous):
     if type(policy.categories) is not tuple or len(policy.categories) != 4:
         raise QuestionnaireValidationError("questionnaire_policy_invalid")
     _validate_policy_reference(policy, draft)
+    if policy.detailed_treatment_sha256 is not None:
+        # Staged V3 is one detailed basis only, never a second set of money
+        # rows alongside legacy data. The independently pinned revision owns
+        # the treatment digest; a family cannot select or replace it.
+        if (any(answers.get(section) or previous.get(section) for section in _SECTIONS)
+                or ("financial_profile" not in answers and "financial_profile" not in previous)):
+            raise QuestionnaireValidationError("detailed_profile_required")
     # Empty snapshots also require the frozen development catalog.
     validate_v1_field_catalog(catalog)
     for section, rows in answers.items():
@@ -149,14 +157,29 @@ def _encode(answers, catalog, policy, *, draft, previous):
     if "financial_profile" in answers or "financial_profile" in previous:
         from jireh.runtime.restricted_admission import restricted_profile_requested
 
-        if (restricted_profile_requested()
-                or getattr(settings, "JIREH_DETAILED_PROFILE_REHEARSAL", False) is not True
-                or settings.ROOT_URLCONF not in ("jireh.schools.demo_urls", "jireh.schools.customer_workspace_urls")
-                or policy.revision_id is not None):
+        if policy.detailed_treatment_sha256 is not None:
+            from jireh.runtime.customer_financial_policy import financial_scope_allowed
+
+            allowed = (not restricted_profile_requested()
+                       and getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is True
+                       and financial_scope_allowed(draft.school_id, draft.household_id, draft.academic_year_id))
+        else:
+            allowed = (not restricted_profile_requested()
+                       and getattr(settings, "JIREH_DETAILED_PROFILE_REHEARSAL", False) is True
+                       and settings.ROOT_URLCONF in ("jireh.schools.demo_urls", "jireh.schools.customer_workspace_urls")
+                       and policy.revision_id is None)
+        if not allowed:
             raise QuestionnaireValidationError("detailed_profile_unavailable")
         profile = answers.get("financial_profile", previous.get("financial_profile"))
-        answers = {**answers, "financial_profile": validate_detailed_profile(
-            profile, reporting_year=policy.reporting_year)}
+        profile = validate_detailed_profile(profile, reporting_year=policy.reporting_year)
+        if policy.detailed_treatment_sha256 is not None:
+            for group, (_, fields, repeated) in GROUPS.items():
+                records = profile.get(group, []) if repeated else [profile.get(group, {})]
+                if any(not policy.min_cents <= value <= policy.max_cents
+                       for record in records for field, value in record.items()
+                       if fields[field][0] in ("money", "balance")):
+                    raise QuestionnaireValidationError("detailed_profile_policy_amount_invalid")
+        answers = {**answers, "financial_profile": profile}
     try:
         payload = json.dumps(
             answers, sort_keys=True, separators=(",", ":"), allow_nan=False,
@@ -179,6 +202,8 @@ def _validate_policy_reference(policy, draft):
     """Validate optional revision provenance against the exact application scope."""
     reference = (policy.revision_id, policy.revision_sha256, policy.balance_date)
     if all(value is None for value in reference):
+        if policy.detailed_treatment_sha256 is not None:
+            raise QuestionnaireValidationError("questionnaire_policy_invalid")
         return
     if any(type(value) is not str for value in reference):
         raise QuestionnaireValidationError("questionnaire_policy_invalid")
@@ -212,7 +237,7 @@ def _policy_fingerprint(policy):
     try:
         fields = asdict(policy)
         # Preserve fingerprints of the existing unreferenced fixture format.
-        for name in ("revision_id", "revision_sha256", "balance_date"):
+        for name in ("revision_id", "revision_sha256", "balance_date", "detailed_treatment_sha256"):
             if fields[name] is None:
                 del fields[name]
         encoded = json.dumps(fields, sort_keys=True, separators=(",", ":"),
@@ -358,6 +383,20 @@ def save_fictional_questionnaire(
         raise QuestionnaireValidationError("questionnaire_revision_conflict")
     previous, binding = _decode_snapshot(row, draft, key) if row is not None else ({}, None)
     _require_bound_policy(binding, policy)
+    if row is None:
+        from .submitted_aid import _policy_head
+        from .submitted_aid_policy import DETAILED_POLICY_SCHEMA
+
+        head = _policy_head(draft.school_id, draft.academic_year_id)
+        if head is not None and head.policy_payload.get("schema") == DETAILED_POLICY_SCHEMA:
+            required = _resolve_policy_reference(str(head.pk), head.policy_sha256, draft, policy.member_ids)
+            if required != policy:
+                raise QuestionnaireValidationError("questionnaire_policy_binding_mismatch")
+        elif policy.detailed_treatment_sha256 is not None:
+            raise QuestionnaireValidationError("questionnaire_policy_binding_mismatch")
+    elif policy.detailed_treatment_sha256 is not None and (
+            binding is None or binding.revision_id != policy.revision_id):
+        raise QuestionnaireValidationError("questionnaire_policy_binding_mismatch")
     payload = _encode(answers, catalog, policy, draft=draft, previous=previous)
     # Never retroactively assign a policy to legacy answers. New snapshots
     # authenticate their exact validation rules inside the existing AEAD scope.
