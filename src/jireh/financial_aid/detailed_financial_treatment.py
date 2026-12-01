@@ -153,7 +153,6 @@ def detailed_treatment_payload(policy):
     }
 
 
-
 def detailed_treatment_digest(policy):
     return sha256(json.dumps(detailed_treatment_payload(policy), sort_keys=True,
                              separators=(",", ":")).encode("ascii")).hexdigest()

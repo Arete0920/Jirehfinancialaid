@@ -2,7 +2,7 @@
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
-from datetime import timedelta
+from datetime import date, timedelta
 from hashlib import sha256
 import json
 from uuid import uuid4
@@ -348,8 +348,6 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 validate_detailed_policy_attachment(payload, **changed)
         # Even a correctly hashed attachment cannot override the parent's
         # valuation date. Publishing/activation remains deliberately absent.
-        from dataclasses import replace
-
         changed_treatment = replace(treatment, balance_date=date(2026, 7, 1))
         changed = {**payload, "treatment": detailed_treatment_payload(changed_treatment),
                    "treatment_sha256": detailed_treatment_digest(changed_treatment)}
