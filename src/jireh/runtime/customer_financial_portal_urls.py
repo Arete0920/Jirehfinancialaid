@@ -25,6 +25,7 @@ from jireh.schools.workspace_amendments import (
 from jireh.schools.workspace_submitted_aid import (
     workspace_record_submitted_assessment, workspace_submitted_assessment, workspace_student_aid_decision,
 )
+from .customer_contributor_sessions import contributor_login, contributor_status
 from .customer_financial_policy import financial_profile_available, financial_scope_allowed
 from .customer_portal import _director_allowed, _family_allowed, portal_only
 from .customer_portal_urls import urlpatterns as portal_patterns
@@ -107,6 +108,10 @@ def signed_submitted_assessment(view):
 _FAMILY = "customer/family/<uuid:school_id>/<uuid:household_id>/<uuid:academic_year_id>/"
 _SUBMITTED_AID = "customer/director/<uuid:school_id>/<uuid:academic_year_id>/cases/<uuid:application_id>/aid/"
 urlpatterns = [*portal_patterns,
+    path("customer/contributor/<uuid:grant_id>/login/", portal_only(contributor_login),
+         name="jireh_customer_contributor_login"),
+    path("customer/contributor/<uuid:grant_id>/status/", portal_only(contributor_status),
+         name="jireh_customer_contributor_status"),
     path(_SUBMITTED_AID + "assess/", signed_submitted_assessment(workspace_record_submitted_assessment),
          name="jireh_workspace_record_submitted_assessment"),
     path(_SUBMITTED_AID + "assessments/<uuid:assessment_id>/", signed_amendment_view(workspace_submitted_assessment),

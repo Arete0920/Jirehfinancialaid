@@ -83,6 +83,11 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         if read_synthetic_document(**scope, document_id=row.pk, backend=_backend()) not in _ALLOWED_FIXTURES:
             raise FictionalReviewError("review_document_unverified")
     reasons = []
+    if getattr(settings, "JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS", ()):
+        from jireh.runtime.customer_contributor_sessions import independent_contributor_review_required
+
+        if independent_contributor_review_required(draft):
+            reasons.append("Independent contributor financial review is required before submission.")
     detailed_policy = None
     if "financial_profile" in answers:
         try:

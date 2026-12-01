@@ -26,6 +26,7 @@ from jireh.schools.models import AcademicYear, FictionalContributorDecision, Hou
 from jireh.schools.session_views import end_session
 from jireh.schools.views import household_students
 from jireh.schools.workspace_contributor_exception import can_read_contributor_review
+from .customer_contributor_sessions import CONTRIBUTOR_SESSION_KEY
 from .customer_director_sessions import (
     DIRECTOR_SESSION_KEY, _director_credentials, _pending, director_session_authorized,
     disposable_identity_context,
@@ -87,6 +88,7 @@ def _family_allowed(request):
     return (
         request.user.is_authenticated and request.session.get(FAMILY_SESSION_KEY) is True
         and DIRECTOR_SESSION_KEY not in request.session and ONBOARDING_SESSION_KEY not in request.session
+        and CONTRIBUTOR_SESSION_KEY not in request.session
         and getattr(settings, "JIREH_CUSTOMER_FAMILY_SESSION_ACCEPTANCE", False) is True
         and family_session_eligible(request.user)
     )
@@ -95,7 +97,7 @@ def _family_allowed(request):
 def _director_allowed(request, school_id):
     return (
         request.user.is_authenticated and FAMILY_SESSION_KEY not in request.session
-        and ONBOARDING_SESSION_KEY not in request.session
+        and ONBOARDING_SESSION_KEY not in request.session and CONTRIBUTOR_SESSION_KEY not in request.session
         and director_session_authorized(request, school_id)
     )
 
