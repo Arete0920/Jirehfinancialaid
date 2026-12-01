@@ -1,0 +1,276 @@
+name: Isolated offline development runtime
+
+on:
+  push:
+    branches: [ops/jireh-offline-runtime-bootstrap]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jireh-offline-development-runtime
+  cancel-in-progress: false
+
+jobs:
+  build-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Select the foundation CI Python release
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: Build and verify an uninitialized portable Ubuntu runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          build="$(mktemp -d)"
+          out="$RUNNER_TEMP/jireh-runtime-artifacts"
+          mkdir -p "$build/python" "$out"
+          cp -a "$pythonLocation/." "$build/python/"
+          host_version="$(python -c 'import sys, platform; assert sys.version_info[:2] == (3, 12); print(platform.python_version())')"
+          docker pull ubuntu:24.04
+          base="$(docker image inspect ubuntu:24.04 --format '{{index .RepoDigests 0}}')"
+          test -n "$base"
+          cat > "$build/Dockerfile" <<'DOCKERFILE'
+          ARG BASE_IMAGE
+          FROM ${BASE_IMAGE}
+          ENV DEBIAN_FRONTEND=noninteractive
+          RUN apt-get update \
+              && printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d \
+              && chmod +x /usr/sbin/policy-rc.d \
+              && apt-get install -y --no-install-recommends python3.12 python3.12-venv postgresql-16 ca-certificates \
+              && if test -d /etc/postgresql/16/main; then pg_dropcluster --stop 16 main; fi \
+              && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb /var/log/apt/* /var/log/dpkg.log
+          COPY python/ /opt/jireh-python/
+          ENV PATH="/opt/jireh-python/bin:/usr/lib/postgresql/16/bin:$PATH"
+          ENV LD_LIBRARY_PATH="/opt/jireh-python/lib"
+          RUN /opt/jireh-python/bin/python3.12 -c 'import sys, ssl, sqlite3, ctypes, bz2, lzma, hashlib, venv; assert sys.version_info[:2] == (3,12); print(sys.version); print(ssl.OPENSSL_VERSION)' \
+              && /opt/jireh-python/bin/python3.12 -m venv /tmp/runtime-smoke-venv \
+              && /tmp/runtime-smoke-venv/bin/python -m pip --version \
+              && rm -rf /tmp/runtime-smoke-venv
+          DOCKERFILE
+          docker build --build-arg BASE_IMAGE="$base" -t jireh-offline-dev-runtime:local "$build"
+          image_version="$(docker run --rm jireh-offline-dev-runtime:local /opt/jireh-python/bin/python3.12 -c 'import platform; print(platform.python_version())')"
+          test "$host_version" = "$image_version"
+          docker run --rm -i jireh-offline-dev-runtime:local bash -se <<'SMOKE'
+          temp="$(mktemp -d)"
+          chown postgres:postgres "$temp"
+          runuser -u postgres -- /usr/lib/postgresql/16/bin/initdb -D "$temp/data" --locale=C.UTF-8 --auth-local=peer --auth-host=scram-sha-256
+          runuser -u postgres -- /usr/lib/postgresql/16/bin/pg_ctl -D "$temp/data" -l "$temp/server.log" -o "-h 127.0.0.1 -k $temp" -w start
+          trap 'runuser -u postgres -- /usr/lib/postgresql/16/bin/pg_ctl -D "$temp/data" -m fast -w stop; rm -rf "$temp"' EXIT
+          version="$(runuser -u postgres -- /usr/lib/postgresql/16/bin/psql -h "$temp" -d postgres -Atqc "SHOW server_version_num")"
+          test "$version" -ge 160000
+          test "$version" -lt 170000
+          echo "PostgreSQL server_version_num=$version"
+          SMOKE
+          {
+            printf 'source_commit=%s\n' "$GITHUB_SHA"
+            printf 'base_image=%s\n' "$base"
+            printf 'architecture=%s\n' "$(uname -m)"
+            printf 'python_version=%s\n' "$image_version"
+            docker run --rm jireh-offline-dev-runtime:local /usr/lib/postgresql/16/bin/postgres --version
+            docker run --rm jireh-offline-dev-runtime:local dpkg-query -W
+          } > "$out/runtime-manifest.txt"
+          cid="$(docker create jireh-offline-dev-runtime:local)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true; rm -rf "$build"' EXIT
+          docker export "$cid" | gzip -6 > "$out/jireh-dev-runtime.tar.gz"
+          cd "$out"
+          split -b 18M -d -a 2 jireh-dev-runtime.tar.gz runtime-part-
+          sha256sum jireh-dev-runtime.tar.gz runtime-part-* runtime-manifest.txt > SHA256SUMS
+          test "$(find . -maxdepth 1 -name 'runtime-part-*' | wc -l)" -le 20
+          head -n 5 runtime-manifest.txt
+          du -h jireh-dev-runtime.tar.gz
+          rm jireh-dev-runtime.tar.gz
+
+      - name: Upload runtime provenance and checksums
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-manifest
+          path: |
+            ${{ runner.temp }}/jireh-runtime-artifacts/runtime-manifest.txt
+            ${{ runner.temp }}/jireh-runtime-artifacts/SHA256SUMS
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload runtime part 00
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-00
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-00
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 01
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-01
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-01
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 02
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-02
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-02
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 03
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-03
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-03
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 04
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-04
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-04
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 05
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-05
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-05
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 06
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-06
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-06
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 07
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-07
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-07
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 08
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-08
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-08
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 09
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-09
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-09
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 10
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-10
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-10
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 11
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-11
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-11
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 12
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-12
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-12
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 13
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-13
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-13
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 14
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-14
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-14
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 15
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-15
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-15
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 16
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-16
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-16
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 17
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-17
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-17
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 18
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-18
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-18
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload runtime part 19
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jireh-runtime-part-19
+          path: ${{ runner.temp }}/jireh-runtime-artifacts/runtime-part-19
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: ignore
