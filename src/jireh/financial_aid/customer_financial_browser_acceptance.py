@@ -1,7 +1,7 @@
 """Opt-in browser acceptance of the existing fixture-only financial profile."""
 import base64
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import date, timedelta
 from hashlib import sha256
 import json
@@ -18,7 +18,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from jireh.schools.demo_seed import DEMO_SCHOOL_A_CODE
-from jireh.schools.models import DirectorWebAuthnCredential, Student
+from jireh.schools.models import DirectorWebAuthnCredential, Household, HouseholdAccess, Student
 from jireh.schools.operator_browser_acceptance import _database_readback, _https_server
 from jireh.schools.saved_need_workspace import SavedNeedFixture
 from jireh.schools.services import link_student_to_household
@@ -737,3 +737,259 @@ class ThreeStudentSubmittedAidBrowserAcceptance(
         self.assertEqual(SyntheticStudentAidDecision.objects.count(), 3)
         self.assertEqual(SyntheticStudentAidDecisionAudit.objects.count(), 3)
         print("PASS: three-child policy admission, explicit assessment, one annual fee, and matching reloaded decisions", flush=True)
+
+@override_settings(**(financial.CustomerFinancialPortalTests._overridden_settings | submitted_fixtures._SETTINGS | {
+    "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE": True,
+    "JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE": True,
+    "JIREH_SYNTHETIC_DETAILED_AWARD_ACCEPTANCE": True,
+}))
+class DetailedFinancialBrowserAcceptance(
+        submitted_fixtures.ThreeStudentFixtureMixin, SubmittedAidReaderFixture, TransactionTestCase):
+    """Exercise a new detailed household, not a converted or prefilled legacy questionnaire."""
+
+    _family_login = AuthenticatedFinancialBrowserAcceptance._family_login
+    _director_login = AuthenticatedFinancialBrowserAcceptance._director_login
+    staged_detailed_payload = submitted_fixtures.SubmittedAidTests.staged_detailed_payload
+
+    def setUp(self):
+        self.setUpTestData()
+        super().setUp()
+        self.credential = DirectorWebAuthnCredential.objects.get(grant=self.grant, credential_id_digest=self.digest)
+        self.next_policy(self.staged_detailed_payload())
+        self.household = Household.objects.create(school=self.school, name="Detailed browser fictional household")
+        HouseholdAccess.objects.create(household=self.household, user=self.parent)
+        self.scope = dict(user=self.parent, school_id=self.school.pk, household_id=self.household.pk,
+                          academic_year_id=self.year.pk)
+        self.ids = (self.school.pk, self.household.pk, self.year.pk)
+        self.enterContext(self.settings(JIREH_FINANCIAL_FIXTURE_SCOPES=(
+            *settings.JIREH_FINANCIAL_FIXTURE_SCOPES, self.ids,
+        )))
+        from .services import get_or_create_annual_draft
+
+        self.draft = get_or_create_annual_draft(**self.scope)
+        self.student_links = []
+        for grade in ("Elementary", "Middle", "High"):
+            student = Student.objects.create(school=self.school, first_name=grade, last_name="Detailed")
+            link = link_student_to_household(school_id=self.school.pk, household_id=self.household.pk,
+                                            student_id=student.pk)
+            self.student_links.append(str(link.pk))
+        self.actor.user_permissions.add(Permission.objects.get(
+            content_type__app_label="financial_aid", content_type__model="syntheticamendmentdecision",
+            codename="review_synthetic_submission_amendment",
+        ))
+
+    def _enter_detailed_answers(self, page, expect):
+        expect(page.locator("#questionnaire-form")).to_have_attribute("data-detailed-only", "yes")
+        expect(page.locator("#questionnaire-legacy-mode")).to_have_count(0)
+        expect(page.locator("#id_income-TOTAL_FORMS")).to_have_count(0)
+        for _ in range(4):
+            page.get_by_role("button", name="Add household member", exact=True).click()
+        for index in range(5):
+            adult = index < 2
+            page.locator(f"#id_household-{index}-role").select_option("ADULT" if adult else "STUDENT")
+            page.locator(f"#id_household-{index}-relationship").select_option(
+                "PARENT_GUARDIAN" if index == 0 else "SPOUSE_PARTNER" if adult else "CHILD_DEPENDENT")
+            page.locator(f"#id_household-{index}-resides_in_household").select_option("yes")
+            page.locator(f"#id_household-{index}-financial_contributor").select_option("yes" if adult else "no")
+            if not adult:
+                page.locator(f"#id_household-{index}-student_link_id").select_option(self.student_links[index - 2])
+        page.locator("#id_household-5-DELETE").check()
+        page.get_by_role("button", name="Save and continue", exact=True).click()
+        expect(page.locator("#questionnaire-revision")).to_have_text("Saved revision: 1")
+        expect(page.locator("#questionnaire-progress")).to_contain_text("Circumstances")
+        for flag in ("has_businesses", "has_properties", "has_vehicles", "has_education_costs", "income_changed"):
+            page.locator(f"#id_profile_circumstances-{flag}").select_option("NO")
+        page.locator("#id_profile_circumstances-sources_distinct").select_option("YES")
+        for step in ("profile_businesses", "profile_properties", "profile_vehicles", "profile_education"):
+            expect(page.locator(f'[data-questionnaire-go="{step}"]')).to_have_count(0)
+        page.locator('[data-questionnaire-go="profile_housing"]').click()
+        page.locator("#id_profile_housing-tenure").select_option("RENT")
+        page.locator("#id_profile_housing-rent_monthly").fill("1250.00")
+        page.locator('[data-questionnaire-go="profile_income"]').click()
+        page.locator("#id_profile_income-wages").fill("40000.00")
+        page.locator("#id_profile_income-interest_dividends").fill("0.00")
+        page.locator("#id_profile_income-complete").select_option("YES")
+        for group in ("assets", "debts", "expenses"):
+            page.locator(f'[data-questionnaire-go="profile_{group}"]').click()
+            page.locator(f"#id_profile_{group}-complete").select_option("YES")
+        expect(page.locator("#questionnaire-save-state")).to_contain_text("Unsaved changes")
+        page.get_by_role("button", name="Save fictional answers", exact=True).click()
+        expect(page.locator("#questionnaire-revision")).to_have_text("Saved revision: 2")
+        page.reload()
+        expect(page.locator("#id_household-TOTAL_FORMS")).to_have_value("5")
+        page.locator('[data-questionnaire-go="profile_income"]').click()
+        expect(page.locator("#id_profile_income-wages")).to_have_value("40000.00")
+        expect(page.locator("#id_profile_income-interest_dividends")).to_have_value("0.00")
+        for width in (320, 390, 768, 1280):
+            page.set_viewport_size({"width": width, "height": 900})
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),
+                            f"Detailed questionnaire overflow at {width}px")
+        print("PASS: authenticated five-person detailed roster, explicit removal, guided save and resume", flush=True)
+
+    def _settle_and_register(self):
+        from .models import AidApplicationStudent
+        from .submitted_aid_policy import published_detailed_source_digest
+        from .synthetic_final_submission import snapshot_evidence
+
+        original = SyntheticFinalSubmission.objects.get(application=self.draft)
+        evidence = snapshot_evidence(original, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+        members = evidence["answers"]["household"]["members"]
+        self.assertEqual(len(members), 5)
+        self.assertEqual(evidence["answers"]["financial_profile"]["income"]["wages"], 4000000)
+        self.assertEqual(evidence["answers"]["financial_profile"]["income"]["interest_dividends"], 0)
+        self.assertEqual(set(self.student_links), {row["student_link_id"] for row in members if row["role"] == "STUDENT"})
+        selections = list(AidApplicationStudent.objects.active().filter(application=self.draft).order_by("pk"))
+        fixture = replace(self.aid_fixture, fixture_id=uuid4(), household_id=self.household.pk,
+            application_id=self.draft.pk, submission_id=original.pk, policy_id=self.policy_record.pk,
+            authorized_member_ids=tuple(row["member_id"] for row in members),
+            students=tuple(replace(student, selection_id=selection.pk)
+                           for student, selection in zip(self.aid_fixture.students, selections, strict=True)))
+        source = published_detailed_source_digest(payload=self.policy_record.policy_payload, fixture=fixture, evidence=evidence)
+        fixture = replace(fixture, students=tuple(replace(student, buckets=tuple(
+            replace(bucket, source_sha256=source, document_ids=tuple(UUID(value) for value in original.document_ids))
+            if bucket.bucket == "need" else bucket for bucket in student.buckets)) for student in fixture.students))
+        return original, fixture
+
+    def test_detailed_family_to_director_and_correction(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        family_url = fixtures.ORIGIN + self.family()
+        case_url = fixtures.ORIGIN + self.case_url()
+        case_page = fixtures.ORIGIN + self.case_url(page=True)
+        with _https_server(fixtures.RP) as (port, pin, _), sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True, args=[
+                "--no-proxy-server",
+                f"--host-resolver-rules=MAP {fixtures.RP}:443 127.0.0.1:{port}, MAP * ~NOTFOUND",
+                f"--ignore-certificate-errors-spki-list={pin}",
+            ])
+            try:
+                context = browser.new_context(service_workers="block")
+                context.route("**/*", lambda route: route.continue_()
+                              if route.request.url.startswith(fixtures.ORIGIN + "/") else route.abort())
+                page = context.new_page()
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                self._family_login(page, expect)
+                self.assertEqual(page.goto(family_url).status, 200)
+                page.locator("#student-select-all").check()
+                page.get_by_role("button", name="Save selected students", exact=True).click()
+                expect(page.locator("#selected-count")).to_have_text("3 selected")
+                page.get_by_role("checkbox", name="Affirm this collection clause for the fictional rehearsal.").check()
+                page.get_by_role("button", name="Record fictional collection consent").click()
+                page.get_by_role("link", name="Open financial questionnaire").click()
+                self._enter_detailed_answers(page, expect)
+                page.get_by_role("link", name="Return to annual application").click()
+                page.get_by_role("link", name="Manage supporting documents").click()
+                with page.expect_download() as sample:
+                    page.get_by_role("link", name="Original fictional PDF").click()
+                path = sample.value.path()
+                self.assertEqual(path.read_bytes(), _ALLOWED_FIXTURES[0])
+                page.locator("#document-file").set_input_files(str(path))
+                page.get_by_role("button", name="Save fictional document").click()
+                expect(page.locator("#document-count")).to_have_text("1 listed")
+                page.get_by_role("link", name="Return to annual application").click()
+                page.get_by_role("link", name="Review fictional application").click()
+                expect(page.locator("#review-status")).to_have_text("Review required")
+                expect(page.get_by_text("$40,000.00", exact=True)).to_be_visible()
+                page.get_by_role("checkbox", name="I reviewed this saved fictional application.").check()
+                page.get_by_role("button", name="Confirm fictional review").click()
+                page.get_by_role("checkbox", name="Reaffirm the use clause for this fictional review.").check()
+                page.get_by_role("checkbox", name="Attest to the accuracy of this fictional review.").check()
+                page.get_by_role("button", name="Record fictional review consent").click()
+                page.get_by_role("checkbox", name="Share this confirmed fictional draft with your school’s financial aid director.").check()
+                page.get_by_role("button", name="Hand off confirmed draft").click()
+                page.get_by_role("checkbox", name="Prepare this fictional $55 fee obligation without collecting payment.").check()
+                page.get_by_role("button", name="Prepare fictional payment readiness").click()
+                expect(page.locator("#submission-readiness-status")).to_have_text("Awaiting fictional settlement")
+                expect(page.get_by_role("button", name="Submit fictional application")).to_have_count(0)
+
+                def settle():
+                    attempt = SyntheticPendingPayment.objects.get(application=self.draft, invalidated_at__isnull=True)
+                    record_fictional_payment_event(attempt_id=attempt.pk, event_key=uuid4(), kind="SETTLED",
+                                                   amount_cents=5500, currency="USD")
+
+                _database_readback(settle)
+                page.reload()
+                expect(page.locator("#submission-readiness-status")).to_have_text("Fictional submission ready")
+                page.get_by_role("checkbox", name="Submit this reviewed fictional application and preserve its saved information.").check()
+                page.get_by_role("button", name="Submit fictional application").click()
+                expect(page.get_by_role("heading", name="Fictional submission receipt")).to_be_visible()
+                receipt = page.locator("#submitted-receipt-id").inner_text()
+                page.reload()
+                expect(page.locator("#submitted-receipt-id")).to_have_text(receipt)
+                original, fixture = _database_readback(self._settle_and_register)
+                original_hash = sha256(bytes(original.questionnaire_ciphertext)).hexdigest()
+                self.use_fixture(fixture)
+                self.assertEqual(page.goto(case_page).status, 403)
+                page.goto(fixtures.ORIGIN + "/customer/")
+                page.get_by_role("button", name="Sign out").click()
+                self._director_login(context, page, expect, case_url)
+                self.assertEqual(page.goto(case_page).status, 200)
+                panel = page.get_by_role("region", name="Submitted aid assessment and school decisions")
+                panel.get_by_label("Saved school policy:", exact=True).select_option(str(self.policy_record.pk))
+                choice = f"{fixture.fixture_id}:{fixture.fixture_revision}:{sha256(canonical(fixture_json(fixture))).hexdigest()}"
+                panel.get_by_label("Registered fictional evidence:", exact=True).select_option(choice)
+                panel.get_by_role("checkbox", name="Record an assessment using this saved policy and registered evidence.", exact=True).check()
+                panel.get_by_role("button", name="Record submitted assessment", exact=True).click()
+                expect(page.get_by_role("heading", name="Saved submitted aid assessment", exact=True)).to_be_visible()
+                page.get_by_role("link", name="Return to application case", exact=True).click()
+                expect(page.locator("table[data-aid-student]")).to_have_count(3)
+                need = page.locator(f'table[data-aid-student="{fixture.students[0].selection_id}"] tr[data-aid-bucket="need"]')
+                need.get_by_role("link", name="Record decision", exact=True).click()
+                page.get_by_label("Fictional school decision amount (USD):", exact=True).fill("100.00")
+                page.get_by_label("Reason for this decision or adjustment (fictional only):", exact=True).fill("Fictional detailed award.")
+                page.get_by_role("checkbox", name="I reviewed this assessment and explicitly authorize the amount entered.", exact=True).check()
+                page.get_by_role("button", name="Record fictional school decision", exact=True).click()
+                expect(page.locator("#submitted-aid-approved-total")).to_have_text("$100.00")
+                self.assertEqual(page.goto(family_url).status, 403)
+                page.goto(fixtures.ORIGIN + "/customer/")
+                page.get_by_role("button", name="Sign out").click()
+                self._family_login(page, expect)
+                self.assertEqual(page.goto(family_url).status, 200)
+                expect(page.locator("#submitted-aid-approved-total")).to_have_text("$100.00")
+                page.get_by_role("link", name="Correction and withdrawal history", exact=True).click()
+                page.get_by_role("checkbox", name="Affirm this collection clause for new fictional correction answers.").check()
+                page.get_by_role("button", name="Affirm collection for corrections").click()
+                page.locator('[data-questionnaire-go="profile_income"]').click()
+                page.locator("#id_profile_income-wages").fill("39000.00")
+                page.get_by_role("button", name="Save correction proposal").click()
+                expect(page.get_by_text("$39,000.00", exact=True)).to_be_visible()
+                page.get_by_label("Reason for this correction request (fictional only)").fill("Correct the fictional wage amount.")
+                for label in ("I reviewed this exact saved correction proposal.",
+                              "Reaffirm the use clause for this correction request.",
+                              "Attest to the accuracy of this saved correction proposal."):
+                    page.get_by_role("checkbox", name=label).check()
+                page.get_by_role("button", name="Send correction request").click()
+                page.goto(fixtures.ORIGIN + "/customer/")
+                page.get_by_role("button", name="Sign out").click()
+                self._director_login(context, page, expect, case_url)
+                self.assertEqual(page.goto(case_page).status, 200)
+                page.get_by_role("link", name="Review submitted application requests").click()
+                page.get_by_role("link", name="Correction request for version 1", exact=True).click()
+                expect(page.get_by_text("$39,000.00", exact=True)).to_be_visible()
+                page.get_by_label("Outcome:", exact=True).select_option("APPROVED")
+                page.get_by_label("Reason for this review decision (fictional only)").fill("Approved exact fictional correction.")
+                page.get_by_role("checkbox", name="I reviewed the exact request and confirm this decision.").check()
+                page.get_by_role("button", name="Record amendment review").click()
+                expect(page.get_by_text("Applied version 2", exact=True)).to_be_visible()
+                page.goto(fixtures.ORIGIN + "/customer/")
+                page.get_by_role("button", name="Sign out").click()
+                self._family_login(page, expect)
+                self.assertEqual(page.goto(family_url).status, 200)
+                page.get_by_role("link", name="Read current effective version", exact=True).click()
+                expect(page.get_by_text("$39,000.00", exact=True)).to_be_visible()
+                page.get_by_role("link", name="Read original version 1", exact=True).click()
+                expect(page.get_by_text("$40,000.00", exact=True)).to_be_visible()
+                self.assertEqual(errors, [])
+            finally:
+                browser.close()
+
+        original.refresh_from_db()
+        self.assertEqual(sha256(bytes(original.questionnaire_ciphertext)).hexdigest(), original_hash)
+        self.assertEqual(original.settlement.amount_cents, 5500)
+        self.assertEqual(SyntheticFinalSubmission.objects.filter(application=self.draft).count(), 1)
+        self.assertEqual(SyntheticSubmittedAssessment.objects.get(submission=original).result_payload["schema"],
+                         "synthetic-submitted-assessment-v3")
+        self.assertEqual(SyntheticStudentAidDecision.objects.filter(submission=original).count(), 1)
+        self.assertEqual(SyntheticAmendmentDecision.objects.filter(request__submission=original).count(), 1)
+        print("PASS: detailed signed family to director, one fictional fee, V3 assessment, award and approved correction", flush=True)
