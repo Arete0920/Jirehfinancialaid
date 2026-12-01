@@ -42,9 +42,26 @@ test tools, not included in the offline application wheelhouse. The Linux
 wheelhouse is not a native Windows installer. A presenter using a preinstalled
 browser does not need Playwright to run the demo.
 
-The bundle, Chromium and dependency workflows remain path-filtered and are
-manually dispatchable. A protected-main push that changes the canonical
-`docs/PRODUCTION_READINESS.md` checkpoint runs all three automatically.
+The offline bundle retains path-filtered PR validation and manual dispatch.
+Its automatic main build follows successful same-repository foundation CI on
+main, verifies the source is the exact current main commit at admission,
+and requires the six independent named, integration-pinned engineering
+checks on that SHA to pass. Both jobs check out the trusted workflow commit
+(`github.sha`); the completed workflow's event SHA is used only to reject a
+mismatch. A pull-request validation package now identifies GitHub's tested
+merge commit rather than the fork or PR head. Final protected-main artifacts
+continue to identify the exact main commit. Missing, skipped, failed, ambiguous or pending
+checks never admit an automatic build; pending checks receive a bounded
+recheck. A commit without path-triggered browser evidence may need manual
+dispatch after owner coordination. Chromium and dependency workflows retain
+their path filters. Changes to the bundle workflow also trigger Chromium so
+that a packaging-control change has same-commit browser evidence. The
+read-only engineering assurance workflow observes completed automatic or
+manually dispatched main bundles, including held or failed results. Changing the canonical `docs/PRODUCTION_READINESS.md`
+checkpoint triggers those two workflows. Automatic bundle generation is not
+release authorization, dependency certification or deployment. Manual and PR
+builds retain their original evidence meaning and must not be represented as
+certified merely because packaging passes.
 The Chromium workflow also watches `manage.py` and the questionnaire field
 catalog, which affect extracted-source browser acceptance. This does not
 change required branch protection or authorize deployment. The bundle startup

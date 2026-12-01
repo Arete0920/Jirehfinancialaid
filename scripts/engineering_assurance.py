@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -23,6 +24,16 @@ CONTEXTS = (
     ("Synthetic localhost Chromium browser E2E", 15368, "Release evidence"),
     ("Current Python dependency public advisory and wheel evidence", 15368, "Release evidence"),
 )
+# Do not require the bundle itself (circular) or the separately path-filtered
+# dependency inventory before building an offline engineering artifact.
+BUNDLE_PREREQUISITES = frozenset((
+    "Python 3.12 contracts and repository hygiene",
+    "Django 5.2 school and household database tests",
+    "PostgreSQL 16 migrations and integrity evidence",
+    "SonarCloud Code Analysis",
+    "Repository presentation and attribution",
+    "Synthetic localhost Chromium browser E2E",
+))
 SHA = re.compile(r"[0-9a-f]{40}")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 MAX_BYTES = 4_000_000
@@ -106,6 +117,37 @@ def build_report(repo, sha, payload, observed_at):
     }
 
 
+def bundle_prerequisite_state(report):
+    """Require every independent pre-build context, never infer a missing pass."""
+    selected = [row for row in report["checks"] if row["context"] in BUNDLE_PREREQUISITES]
+    if (len(selected) != len(BUNDLE_PREREQUISITES)
+            or {row["context"] for row in selected} != BUNDLE_PREREQUISITES):
+        raise ValueError("Incomplete bundle prerequisite inventory")
+    states = {row["state"] for row in selected}
+    if states == {"PASS"}:
+        return "READY"
+    if states & {"AMBIGUOUS", "NOT PASSED"}:
+        return "HELD"
+    return "PENDING"
+
+
+def automatic_bundle_admission(repo, sha, token, *, wait_seconds=180, interval_seconds=15,
+                               fetch=fetch_checks, sleep=time.sleep, monotonic=time.monotonic):
+    """Bounded read-only admission; missing/path-filtered checks leave no artifact.
+
+    The workflow independently verifies that this is a successful same-repo
+    foundation push on main and checks out that exact immutable commit.
+    """
+    deadline = monotonic() + wait_seconds
+    while True:
+        report = build_report(repo, sha, fetch(repo, sha, token),
+                              datetime.now(timezone.utc).isoformat())
+        state = bundle_prerequisite_state(report)
+        if state != "PENDING" or monotonic() >= deadline:
+            return state, report
+        sleep(min(interval_seconds, max(0, deadline - monotonic())))
+
+
 def render_markdown(report):
     lines = [
         "# Jireh engineering assurance snapshot", "",
@@ -129,7 +171,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
     parser.add_argument("--sha", required=True)
+    parser.add_argument("--automatic-bundle-admission", action="store_true")
     args = parser.parse_args()
+    if args.automatic_bundle_admission:
+        state, report = automatic_bundle_admission(args.repo, args.sha, os.environ.get("GITHUB_TOKEN"))
+        output = os.environ.get("GITHUB_OUTPUT")
+        if not output:
+            raise ValueError("Automatic admission requires a workflow output file")
+        with Path(output).open("a", encoding="utf-8") as stream:
+            stream.write("eligible=" + ("true" if state == "READY" else "false") + "\n")
+        print("Automatic offline bundle admission: " + state)
+        print(render_markdown(report))
+        # No artifact is emitted by this job. A held or timed-out decision
+        # skips the separate build job rather than claiming it succeeded.
+        return 0
     report = build_report(args.repo, args.sha, fetch_checks(args.repo, args.sha, os.environ.get("GITHUB_TOKEN")),
                           datetime.now(timezone.utc).isoformat())
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
