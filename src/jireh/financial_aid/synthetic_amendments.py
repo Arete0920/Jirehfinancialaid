@@ -32,7 +32,10 @@ from .synthetic_final_submission import (
     _locked_case, _read_snapshot, _reload_restricted, _restricted_client,
     read_director_final_submission, snapshot_evidence,
 )
-from .synthetic_questionnaire_storage import _decode_snapshot, _encode, _guard, _require_bound_policy
+from .questionnaire_validation import QuestionnaireValidationError
+from .synthetic_questionnaire_storage import (
+    _decode_snapshot, _encode, _guard, _require_bound_policy, detailed_submission_basis, detailed_submission_enabled,
+)
 
 _REVIEW_PERMISSION = "review_synthetic_submission_amendment"
 _SECTIONS = ("income", "assets", "liabilities", "expenses")
@@ -283,6 +286,16 @@ def _proposal_evidence(row, key):
                 or row.selection_ids != row.submission.selection_ids
                 or row.document_ids != row.submission.document_ids):
             raise ValueError
+        original = row.submission
+        frozen = SimpleNamespace(revision=original.questionnaire_revision,
+                                 ciphertext=original.questionnaire_ciphertext)
+        original_answers, binding = _decode_snapshot(frozen, original.application, key)
+        if "financial_profile" in original_answers or "financial_profile" in answers:
+            if "financial_profile" not in original_answers or "financial_profile" not in answers:
+                _error("snapshot_integrity_failed")
+            detailed_submission_basis(original.application, answers, binding,
+                [child["household_student_id"] for child in evidence["children"]],
+                historical_plan_id=original.plan_id)
     except (ValueError, KeyError, TypeError, UnicodeDecodeError):
         _error("snapshot_integrity_failed")
     return {"answers": answers, **evidence}
@@ -431,7 +444,16 @@ def save_correction_proposal(*, action_id, expected_base_version, collection_id,
         previous = _proposal_evidence(prior, key)["answers"]
     payload = _encode(answers, catalog, policy, draft=app, previous=previous)
     normalized = json.loads(payload)
-    if any(not normalized.get(section) for section in _SECTIONS):
+    if "financial_profile" in normalized:
+        if not detailed_submission_enabled(app):
+            _error("review_required")
+        try:
+            detailed_submission_basis(app, normalized, binding,
+                [child["household_student_id"] for child in base["children"]],
+                historical_plan_id=original.plan_id)
+        except QuestionnaireValidationError:
+            _error("review_required")
+    elif any(not normalized.get(section) for section in _SECTIONS):
         _error("review_required")
     if prior is not None:
         if previous != normalized:

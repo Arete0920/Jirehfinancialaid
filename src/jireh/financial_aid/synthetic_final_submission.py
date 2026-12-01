@@ -34,7 +34,8 @@ from .submission_contract import (
 from .synthetic_application_review import read_fictional_application_review
 from .synthetic_consent import current_review_receipt, read_current_consent
 from .synthetic_intake import current_intake_window, require_intake_window
-from .synthetic_questionnaire_storage import _decrypt, _guard
+from .questionnaire_validation import QuestionnaireValidationError
+from .synthetic_questionnaire_storage import _decode_snapshot, _guard, detailed_submission_basis
 from .synthetic_settlement import _reconciled_event, has_settlement_history, read_current_fictional_reconciliation
 
 
@@ -159,7 +160,15 @@ def snapshot_evidence(snapshot, key):
     except (InvalidTag, KeyError, TypeError, ValueError, UnicodeDecodeError):
         raise SubmissionContractError("submission_snapshot_integrity_failed") from None
     frozen = SimpleNamespace(revision=snapshot.questionnaire_revision, ciphertext=snapshot.questionnaire_ciphertext)
-    return {"answers": _decrypt(frozen, snapshot.application, key), **evidence}
+    try:
+        answers, binding = _decode_snapshot(frozen, snapshot.application, key)
+        if "financial_profile" in answers:
+            detailed_submission_basis(snapshot.application, answers, binding,
+                [row["household_student_id"] for row in evidence["children"]],
+                historical_plan_id=snapshot.plan_id)
+    except (QuestionnaireValidationError, KeyError, TypeError):
+        raise SubmissionContractError("submission_snapshot_integrity_failed") from None
+    return {"answers": answers, **evidence}
 
 
 def _frozen_evidence(app, review):
@@ -186,6 +195,9 @@ def _persist_snapshot(app, grant, review, consent, payment, action_id):
     plan = FictionalSchoolPlanRevision.objects.filter(
         school_id=app.school_id, academic_year_id=app.academic_year_id,
     ).order_by("-revision").first()
+    detailed_policy = review.get("detailed_policy")
+    if detailed_policy is not None and (plan is None or plan.pk != detailed_policy.plan_id):
+        raise SubmissionContractError("submission_review_changed")
     snapshot = SyntheticFinalSubmission(
         application=app, action_id=action_id, actor_user_id=grant.user_id, consent=consent,
         settlement_id=payment.receipt_id, questionnaire=review["snapshot"],

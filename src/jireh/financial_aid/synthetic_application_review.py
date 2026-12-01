@@ -20,7 +20,8 @@ from .models import (
     SyntheticQuestionnaireDraft, SYNTHETIC_REVIEW_VERSION,
 )
 from .synthetic_document_views import _ALLOWED_FIXTURES, _backend
-from .synthetic_questionnaire_storage import _guard, _locked_draft, _decrypt
+from .questionnaire_validation import QuestionnaireValidationError
+from .synthetic_questionnaire_storage import _guard, _locked_draft, _decode_snapshot, detailed_submission_basis
 
 _SECTIONS = ("income", "assets", "liabilities", "expenses")
 
@@ -62,7 +63,7 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
     draft = _locked_draft(user, school_id, household_id, academic_year_id)
     grant = HouseholdAccess.objects.get(household_id=draft.household_id, user=user, is_active=True)
     snapshot = SyntheticQuestionnaireDraft.objects.filter(application=draft).first()
-    answers = _decrypt(snapshot, draft, key) if snapshot else {}
+    answers, binding = _decode_snapshot(snapshot, draft, key) if snapshot else ({}, None)
     sections = _financial_sections(answers)
     school_questions = school_questions_for_draft(draft, answers.get("school_questions", []))
     history = list(AidApplicationStudent.objects.for_school(draft.school_id).filter(
@@ -82,8 +83,14 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         if read_synthetic_document(**scope, document_id=row.pk, backend=_backend()) not in _ALLOWED_FIXTURES:
             raise FictionalReviewError("review_document_unverified")
     reasons = []
+    detailed_policy = None
     if "financial_profile" in answers:
-        reasons.append("The detailed financial profile is a rehearsal only. Assessment and submission require an approved financial treatment policy.")
+        try:
+            detailed_policy = detailed_submission_basis(
+                draft, answers, binding, [str(row.household_student_id) for row in selections],
+                current=True)
+        except QuestionnaireValidationError:
+            reasons.append("The detailed financial profile is incomplete, or its staged financial policy is unavailable. Complete the household declarations, applicable sections and policy review before continuing.")
     if not children:
         reasons.append("Select at least one child for this rehearsal.")
     if "financial_profile" not in answers and any(not section["rows"] for section in sections):
@@ -105,6 +112,9 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
     removals = [[str(row.pk), row.removed_at.isoformat()] for row in history if row.removed_at is not None]
     if removals:
         identity.append(removals)
+    if detailed_policy is not None:
+        identity.append(["detailed-policy-v3", str(detailed_policy.pk), detailed_policy.policy_sha256,
+                         str(detailed_policy.plan_id)])
     digest = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode("utf-8")).hexdigest()
     confirmation = None
     if snapshot and not reasons:
@@ -121,6 +131,7 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         "children": children, "sections": sections, "documents": active,
         "detailed_profile": detailed_profile_readback(answers["financial_profile"]) if "financial_profile" in answers else [],
         "detailed_profile_present": "financial_profile" in answers,
+        "detailed_policy": detailed_policy,
         "detailed_document_checklist": illustrative_document_checklist(answers["financial_profile"]) if "financial_profile" in answers else [],
         "household_members": household_declaration_rows(answers),
         "school_questions": [
