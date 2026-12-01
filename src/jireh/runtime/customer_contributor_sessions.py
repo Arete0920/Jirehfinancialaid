@@ -19,7 +19,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods, require_safe
 
-from jireh.financial_aid.models import AidApplication, SyntheticQuestionnaireDraft
+from jireh.financial_aid.models import AidApplication, SyntheticContributorEvidence, SyntheticQuestionnaireDraft
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
 from jireh.financial_aid.submitted_aid import SubmittedAidError
 from jireh.financial_aid.synthetic_questionnaire_storage import (
@@ -88,11 +88,14 @@ def _session_binding(grant):
 def independent_contributor_review_required(draft):
     """Unresolved configured contributors must never be silently omitted.
 
-    This is a disposable fixture hold, not durable assignment history. Do
-    not clear configured grants to authorize a submission or infer amounts.
+    Private evidence is never automatically reconciled or disclosed. Retain
+    the hold even when a fixture grant expires or is removed from the registry.
     """
-    if (restricted_profile_requested()
-            or not financial_scope_allowed(draft.school_id, draft.household_id, draft.academic_year_id)):
+    if restricted_profile_requested():
+        return False
+    if SyntheticContributorEvidence.objects.filter(application=draft).exists():
+        return True
+    if not financial_scope_allowed(draft.school_id, draft.household_id, draft.academic_year_id):
         return False
     try:
         grants = _configured_grants()

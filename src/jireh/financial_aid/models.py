@@ -1435,3 +1435,38 @@ class SyntheticStudentAidDecisionAudit(_SyntheticSubmittedAidRecord):
             from .submitted_aid import validate_decision_audit_record
 
             validate_decision_audit_record(self)
+
+
+class SyntheticContributorEvidence(UUIDStampedModel):
+    """Append-only private evidence for a pre-authorized disposable contributor."""
+
+    application = models.ForeignKey(AidApplication, on_delete=models.PROTECT)
+    actor_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    grant_id = models.UUIDField()
+    member_id = models.UUIDField()
+    action_id = models.UUIDField(unique=True)
+    questionnaire_revision = models.PositiveIntegerField()
+    revision = models.PositiveIntegerField()
+    grant_sha256 = models.CharField(max_length=64)
+    policy_sha256 = models.CharField(max_length=64)
+    reporting_year = models.PositiveIntegerField()
+    balance_date = models.CharField(max_length=10)
+    ciphertext = models.BinaryField(max_length=32796, editable=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["grant_id", "revision"], name="jireh_private_contributor_revision"),
+            models.CheckConstraint(condition=Q(revision__gt=0, questionnaire_revision__gt=0),
+                                   name="jireh_private_contributor_positive"),
+        ]
+
+    def save(self, *args, **kwargs):
+        raise ValidationError("Use the authorized private contributor evidence service.")
+
+    def _append(self):
+        if not self._state.adding:
+            raise ValidationError("Private contributor evidence is immutable.")
+        return super().save(force_insert=True)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Private contributor evidence is immutable.")
