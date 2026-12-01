@@ -34,6 +34,7 @@ from jireh.financial_aid.services import _require_existing_application
 from jireh.financial_aid.submission_contract import SubmissionContractError
 from .customer_workspace import _page
 from .models import HouseholdStudent
+from .workspace_financial_profile import DetailedProfileForms, profile_enabled
 
 _SECTIONS = (
     ("income", "Income"),
@@ -379,13 +380,17 @@ def _rows(groups):
     return answers
 
 
-def _render(request, draft, groups, revision_form, revision, *, school_form, household_formset, policy, error="", status=200):
+def _render(request, draft, groups, revision_form, revision, *, school_form, household_formset, policy, profile_forms=None, error="", status=200):
     response = _page(
         request, "questionnaire", household=draft.household, year=draft.academic_year,
         questionnaire_groups=groups, revision_form=revision_form, saved_revision=revision,
         school_question_form=school_form, household_formset=household_formset,
         questionnaire_error=error, max_questionnaire_rows=_MAX_ROWS,
         reporting_year=policy.reporting_year,
+        profile_groups=profile_forms.groups if profile_forms is not None else (),
+        detailed_profile_saved=bool(profile_forms is not None and profile_forms.saved),
+        profile_default_mode=("legacy" if profile_forms is not None and not profile_forms.saved
+                              and any(group["count"] for group in groups) else "detailed"),
     )
     response.status_code = status
     # Native same-origin form POSTs need an Origin/Referer accepted by CSRF.
@@ -462,11 +467,13 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
             return _unavailable()
     except (QuestionnaireValidationError, OSError, UnicodeError, json.JSONDecodeError):
         return _unavailable()
+    profile_forms = DetailedProfileForms(saved, policy) if profile_enabled(policy) else None
     if request.method != "POST":
         return _render(request, draft, _formsets(saved, contributors, policy=policy),
                        RevisionForm(initial={"revision": revision, "policy_sha256": fingerprint}), revision,
                        school_form=SchoolQuestionForm(questions),
-                       household_formset=_household_formset(saved, policy.member_ids, draft), policy=policy)
+                       household_formset=_household_formset(saved, policy.member_ids, draft), policy=policy,
+                       profile_forms=profile_forms)
     if request.content_type != "application/x-www-form-urlencoded":
         return HttpResponse("Invalid fictional form.", status=400)
     revision_form = RevisionForm(request.POST)
@@ -486,8 +493,12 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
     school_form = SchoolQuestionForm(questions)
     expected_school_fields = {school_form.add_prefix(name) for name in school_form.fields}
     posted_fields = set(request.POST)
+    profile_posted = any(name.startswith("profile_") for name in posted_fields)
+    if profile_posted and profile_forms is not None:
+        profile_forms = DetailedProfileForms(saved, policy, request.POST)
+    profile_fields = profile_forms.field_names() if profile_forms is not None else set()
     allowed_fields = (set(revision_form.fields) | {"csrfmiddlewaretoken"} | expected_school_fields
-                      | _financial_field_names(groups) | household_fields)
+                      | _financial_field_names(groups) | household_fields | profile_fields)
     if posted_fields - allowed_fields or any(len(request.POST.getlist(name)) != 1 for name in posted_fields):
         return HttpResponse("Invalid fictional form.", status=400)
     school_fields = posted_fields & expected_school_fields
@@ -508,9 +519,13 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
     ):
         return _render(request, draft, groups, revision_form, revision,
                        school_form=school_form, household_formset=household_formset, policy=policy,
-                       error="Correct the highlighted fictional rows.", status=400)
+                       profile_forms=profile_forms, error="Correct the highlighted fictional rows.", status=400)
     try:
         answers = _rows(groups)
+        if profile_posted and profile_forms is not None:
+            profile = profile_forms.clean()
+            if profile is not None:
+                answers["financial_profile"] = profile
         if posted_household_fields and household_formset.declaration_rows is not None:
             answers["household"] = {"members": household_formset.declaration_rows}
         if school_fields:
@@ -526,10 +541,12 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
         if code == "consent_collection_required":
             return HttpResponse("Record fictional collection consent on the annual application before saving answers.", status=409)
         error = "Fictional rows do not satisfy the reviewed test policy."
+        if code == "detailed_profile_invalid":
+            error = "Check detailed entries: choose housing or vehicle status, use the correct fields, and supply dates for balances."
         if code == "school_question_binding_invalid":
             error = "School question versions do not match. Reload the questionnaire and try again."
         return _render(request, draft, groups, revision_form, revision,
                        school_form=school_form, household_formset=household_formset,
-                       policy=policy, error=error, status=400)
+                       policy=policy, profile_forms=profile_forms, error=error, status=400)
     # Never render uncommitted form input as success. GET reloads encrypted DB state.
     return redirect("jireh_workspace_questionnaire", school_id, household_id, academic_year_id)

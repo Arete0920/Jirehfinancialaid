@@ -15,7 +15,11 @@ button,.button{background:var(--jireh-evergreen);color:white;border:0;border-rad
 button.secondary{background:var(--jireh-sage);color:var(--jireh-evergreen)}button:disabled{opacity:.6;cursor:not-allowed}header button{background:transparent;color:white;border:1px solid var(--jireh-border)}
 label{display:block;font-weight:650;margin-top:12px}input,select,textarea{font:inherit;border:1px solid var(--jireh-control-border);border-radius:6px;padding:10px;width:100%;margin:5px 0 14px}input[type=checkbox]{width:auto;margin:0 8px}.financial-row{padding:12px 0;border-bottom:1px solid var(--jireh-border)}.errorlist{color:var(--jireh-error)}
 .household-member{min-width:0}.member-reference{overflow-wrap:anywhere}
-#questionnaire-navigation[hidden],#questionnaire-actions[hidden],[data-questionnaire-step][hidden]{display:none}
+#questionnaire-navigation[hidden],#questionnaire-actions[hidden],#questionnaire-mode[hidden],[data-questionnaire-step][hidden]{display:none}
+#questionnaire-mode button[aria-pressed="true"]{background:var(--jireh-evergreen);color:white}
+.profile-readback{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:8px 20px}
+.profile-readback div{overflow-wrap:anywhere;border-bottom:1px solid var(--jireh-border);padding:8px 0}
+.profile-readback dt{font-size:14px;color:var(--jireh-muted)}.profile-readback dd{margin:4px 0;font-weight:650}
 #questionnaire-navigation{background:white;border:1px solid var(--jireh-border);border-radius:12px;padding:16px;margin:16px 0}
 .questionnaire-steps,.questionnaire-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .questionnaire-steps button{background:var(--jireh-sage);color:var(--jireh-evergreen);text-align:left;font-size:14px}
@@ -207,7 +211,13 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <h3>Children included</h3>{% for child in review.children %}<p>{{ child.first_name }} {{ child.last_name }}</p>{% empty %}<p>None selected.</p>{% endfor %}
 <h3>Household members and financial contributors</h3>
 {% for member in review.household_members %}<h4>{{ member.label }}</h4><p>{{ member.role }} · {{ member.relationship }}</p><p>Resides in this household: {{ member.resides_in_household }} · Financial contributor: {{ member.financial_contributor }}</p><p class="member-reference">{% if member.student_link_id %}Saved student link: {{ member.student_link_id }}{% else %}No linked student.{% endif %}</p>{% empty %}<p>No household declarations were recorded.</p>{% endfor %}
+{% if review.detailed_profile_present %}
+<h3>Saved detailed financial answers — not assessed</h3><p class="muted">These are the reported amounts, with their original time basis. Blank answers are not interpreted as zero. No financial need or award is calculated from this profile.</p>
+{% for group in review.detailed_profile %}<h4>{{ group.title }}</h4>{% for record in group.records %}<dl class="profile-readback">{% for entry in record %}<div><dt>{{ entry.label }}</dt><dd>{{ entry.value }}</dd></div>{% endfor %}</dl>{% endfor %}{% empty %}<p>No detailed amounts recorded.</p>{% endfor %}
+<details><summary>Original rehearsal entries (separate, not part of detailed intake)</summary>
+{% endif %}
 {% for section in review.sections %}<h3>{{ section.name }}</h3>{% for row in section.rows %}<p>{{ row.category }} · ${{ row.amount }} · {{ row.period }}{% if row.member %} · {{ row.member }}{% endif %}</p>{% empty %}<p>No saved rows.</p>{% endfor %}{% endfor %}
+{% if review.detailed_profile_present %}</details>{% endif %}
 {% if review.school_questions %}
 <h3>Fictional school questions</h3>
 {% for question in review.school_questions %}<p>{{ question.label }} · {{ question.value }} · {{ question.version }}</p>{% endfor %}
@@ -367,8 +377,17 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p>Work through the financial questions one section at a time. Have your income information, account balances and household expenses nearby.</p>
 <p class="muted">Fictional reporting year {{ reporting_year }}. Use fictional information only. This is a partial rehearsal, not approved financial policy or verified financial information.</p>
 {% if not amendment_editor %}<p id="questionnaire-revision" class="tag">Saved revision: {{ saved_revision }}</p>{% endif %}
+{% if detailed_profile_saved %}<p class="notice">Detailed intake saved. Assessment and submission unavailable until financial treatment is approved.</p>{% endif %}
 {% if questionnaire_error %}<p class="notice" role="alert">{{ questionnaire_error }}</p>{% endif %}
 <form method="post" id="questionnaire-form">{% csrf_token %}{% if amendment_editor %}{{ correction_form.as_p }}{% else %}{{ revision_form.revision }}{{ revision_form.policy_sha256 }}{% endif %}
+{% if profile_groups %}
+<div id="questionnaire-mode" class="panel" data-default-mode="{{ profile_default_mode }}" hidden>
+<h2>Choose your rehearsal</h2><p>Use the detailed financial questions for the expanded family intake. The original assessment rehearsal is separate; you do not need to complete both sets of financial questions.</p>
+<div class="questionnaire-controls"><button type="button" class="secondary" id="questionnaire-detailed-mode" aria-pressed="false">Detailed financial questions</button><button type="button" class="secondary" id="questionnaire-legacy-mode" aria-pressed="false">Original assessment rehearsal</button></div>
+<p class="muted">If detailed answers have been saved, the application cannot proceed to assessment or submission. Changing the view does not delete saved answers.</p>
+</div>
+<noscript><p class="notice">Both question sets are visible because scripts are disabled. Complete one set only.</p></noscript>
+{% endif %}
 <nav id="questionnaire-navigation" aria-label="Financial questionnaire sections" hidden>
 <p id="questionnaire-progress" role="status" aria-live="polite"></p>
 <div class="questionnaire-steps" id="questionnaire-steps"></div>
@@ -383,7 +402,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% for form in household_formset %}<fieldset class="household-member"><legend>Household member {{ forloop.counter }}</legend>{{ form.as_p }}</fieldset>{% endfor %}
 </section>
 {% for group in questionnaire_groups %}
-<section class="panel" data-financial-section="{{ group.section }}" data-questionnaire-step="{{ group.section }}" data-step-label="{% if group.section == 'assets' %}Savings and property{% elif group.section == 'liabilities' %}Debts{% elif group.section == 'expenses' %}Living expenses{% else %}Income{% endif %}">
+<section class="panel" data-financial-section="{{ group.section }}" data-questionnaire-mode="legacy" data-questionnaire-step="{{ group.section }}" data-step-label="{% if group.section == 'assets' %}Savings and property{% elif group.section == 'liabilities' %}Debts{% elif group.section == 'expenses' %}Living expenses{% else %}Income{% endif %}">
 <h2 tabindex="-1">{% if group.section == 'income' %}What money comes into your household?{% elif group.section == 'assets' %}What savings or property do you have?{% elif group.section == 'liabilities' %}What money do you owe?{% else %}What does your household spend?{% endif %}</h2>
 {% if group.section == 'income' %}<p>Include wages, support and other listed sources. Enter the total received during the dates you select.</p>
 {% elif group.section == 'assets' %}<p>Enter the value of applicable savings, accounts or property on the date you report.</p>
@@ -400,6 +419,21 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </div>
 <template data-empty-row><div class="financial-row">{{ group.formset.empty_form.as_p }}</div></template>
 <button type="button" class="secondary" data-add-row>Add {{ group.title|lower }} row</button>
+</section>
+{% endfor %}
+{% for detail in profile_groups %}
+<section class="panel" data-questionnaire-mode="detailed" data-questionnaire-step="{{ detail.prefix }}" data-step-label="{{ detail.title }}"{% if detail.formset %} data-financial-section="{{ detail.prefix }}"{% endif %}>
+<h2 tabindex="-1">{{ detail.title }}</h2>
+<p class="notice">Detailed intake rehearsal — optional fictional answers. They are not included in an assessment. Saving them suspends review and submission until financial treatment is approved.</p>
+{% if detail.key == 'housing' %}<p>Select your housing arrangement. For a mortgage, indicate whether tax and insurance are included. Clear any amounts that no longer apply before changing housing status.</p>{% elif detail.key == 'vehicles' %}<p>Add each owned, financed or leased vehicle once. For leased vehicles, do not report the vehicle as an owned asset. Enter a date for reported balances.</p>{% elif detail.key == 'properties' %}<p>Add each property other than your primary residence once. Do not repeat the family home here.</p>{% elif detail.key == 'expenses' %}<p>Enter annual household-paid amounts. Do not repeat mortgage or vehicle loan payments, insurance or utilities already included elsewhere. Leave unknown amounts empty; enter zero only for a known zero.</p>{% elif detail.key == 'income' %}<p>Enter annual totals for reporting year {{ reporting_year }}. Do not count one source twice.</p>{% elif detail.key == 'education' %}<p>Add each dependent with education costs or savings once. Enter annual tuition, scholarships, and contributions separately. Do not repeat these costs or savings in other sections.</p>{% elif detail.key == 'circumstances' %}<p>Tell us what applies to your household. Yes or No answers distinguish a known absence from an unanswered question. Expected income and unusual expenses are informational only.</p>{% else %}<p>Enter balances once, using the date shown on your statements. Do not repeat real estate or vehicles.</p>{% endif %}
+{% if detail.formset %}
+{{ detail.formset.management_form }}{{ detail.formset.non_form_errors }}
+<div data-financial-rows>{% for form in detail.formset %}<div class="financial-row">{{ form.as_p }}</div>{% endfor %}</div>
+<template data-empty-row><div class="financial-row">{{ detail.formset.empty_form.as_p }}</div></template>
+<button type="button" class="secondary" data-add-row>{% if detail.key == 'vehicles' %}Add vehicle{% elif detail.key == 'education' %}Add dependent{% else %}Add property{% endif %}</button>
+{% else %}
+{{ detail.form.as_p }}
+{% endif %}
 </section>
 {% endfor %}
 {% if school_question_form.fields %}
@@ -751,6 +785,19 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <script nonce="{{ csp_nonce }}">
 "use strict";
 const message = document.getElementById("message");
+function syncProfileConditions(root) {
+  for (const field of root.querySelectorAll("[data-profile-conditional]")) {
+    const [suffix, allowed] = field.dataset.profileConditional.split(":");
+    const section = field.closest(".financial-row") || field.closest("[data-questionnaire-step]");
+    const selector = section && section.querySelector('select[name$="-' + suffix + '"]');
+    const wrapper = field.closest("p");
+    if (!selector || !wrapper) continue;
+    const tenure = field.dataset.profileTenure;
+    const housing = document.getElementById("id_profile_housing-tenure");
+    const tenureMatches = !tenure || (housing && housing.value === tenure);
+    wrapper.hidden = (!allowed.split(",").includes(selector.value) || !tenureMatches) && field.value === "";
+  }
+}
 for (const section of document.querySelectorAll("[data-financial-section]")) {
   const prefix = section.dataset.financialSection;
   const total = section.querySelector('input[name="' + prefix + '-TOTAL_FORMS"]');
@@ -778,14 +825,35 @@ for (const section of document.querySelectorAll("[data-financial-section]")) {
     if (!Number.isSafeInteger(index) || index < 0 || index >= limit) return;
     const row = section.querySelector("[data-empty-row]").innerHTML.replaceAll("__prefix__", String(index));
     section.querySelector("[data-financial-rows]").insertAdjacentHTML("beforeend", row);
-    addDateShortcut(section.querySelector("[data-financial-rows]").lastElementChild);
+    const added = section.querySelector("[data-financial-rows]").lastElementChild;
+    addDateShortcut(added);
+    syncProfileConditions(added);
     total.value = String(index + 1);
     add.disabled = index + 1 >= limit;
   });
 }
+const tenure = document.getElementById("id_profile_housing-tenure");
+if (tenure) {
+  const fields = Array.from(document.querySelectorAll("[data-profile-tenure]"));
+  const syncHousing = () => {
+    for (const field of fields) {
+      const wrapper = field.closest("p");
+      if (wrapper) wrapper.hidden = field.dataset.profileTenure !== tenure.value && field.value === "";
+    }
+  };
+  tenure.addEventListener("change", syncHousing);
+  for (const field of fields) field.addEventListener("change", syncHousing);
+  syncHousing();
+}
 const questionnaire = document.getElementById("questionnaire-form");
 if (questionnaire) {
-  const sections = Array.from(questionnaire.querySelectorAll("[data-questionnaire-step]"));
+  const allSections = Array.from(questionnaire.querySelectorAll("[data-questionnaire-step]"));
+  let sections = allSections;
+  const modePicker = document.getElementById("questionnaire-mode");
+  const detailedMode = document.getElementById("questionnaire-detailed-mode");
+  const legacyMode = document.getElementById("questionnaire-legacy-mode");
+  let mode = modePicker ? modePicker.dataset.defaultMode : "legacy";
+  let buttons = [];
   const navigation = document.getElementById("questionnaire-navigation");
   const actions = document.getElementById("questionnaire-actions");
   const progress = document.getElementById("questionnaire-progress");
@@ -807,19 +875,30 @@ if (questionnaire) {
     if (dirty) window.addEventListener("beforeunload", warning);
     else window.removeEventListener("beforeunload", warning);
   };
-  const buttons = sections.map((section, index) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.dataset.questionnaireGo = section.dataset.questionnaireStep;
-    button.textContent = (index + 1) + ". " + section.dataset.stepLabel;
-    button.addEventListener("click", () => show(index, false, true));
-    stepList.append(button);
-    return button;
-  });
+  function setMode(value) {
+    mode = value;
+    sections = allSections.filter(section => !modePicker || !section.dataset.questionnaireMode ||
+      section.dataset.questionnaireMode === mode);
+    stepList.replaceChildren();
+    buttons = sections.map((section, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.questionnaireGo = section.dataset.questionnaireStep;
+      button.textContent = (index + 1) + ". " + section.dataset.stepLabel;
+      button.addEventListener("click", () => show(index, false, true));
+      stepList.append(button);
+      return button;
+    });
+    if (modePicker) {
+      detailedMode.setAttribute("aria-pressed", String(mode === "detailed"));
+      legacyMode.setAttribute("aria-pressed", String(mode === "legacy"));
+    }
+    show(0, false, false);
+  }
   function show(index, expanded, focus) {
     active = index;
     all = expanded;
-    sections.forEach((section, i) => { section.hidden = !all && i !== active; });
+    allSections.forEach(section => { const i = sections.indexOf(section); section.hidden = i < 0 || (!all && i !== active); });
     buttons.forEach((button, i) => {
       if (!all && i === active) button.setAttribute("aria-current", "step");
       else button.removeAttribute("aria-current");
@@ -836,13 +915,15 @@ if (questionnaire) {
   next.addEventListener("click", () => show(active + 1, false, true));
   reviewAll.addEventListener("click", () => show(active, !all, false));
   questionnaire.addEventListener("input", () => setDirty(true));
-  questionnaire.addEventListener("change", () => setDirty(true));
+  questionnaire.addEventListener("change", () => { syncProfileConditions(questionnaire); setDirty(true); });
   questionnaire.addEventListener("click", event => {
     if (event.target.closest("[data-add-row]")) setDirty(true);
   });
   questionnaire.addEventListener("invalid", event => {
     if (firstInvalid) return;
-    const index = sections.indexOf(event.target.closest("[data-questionnaire-step]"));
+    const section = event.target.closest("[data-questionnaire-step]");
+    if (section && !sections.includes(section) && modePicker) setMode(section.dataset.questionnaireMode);
+    const index = sections.indexOf(section);
     if (index !== -1) show(index, false, false);
     firstInvalid = true;
     window.setTimeout(() => { firstInvalid = false; }, 0);
@@ -858,7 +939,15 @@ if (questionnaire) {
   }, true);
   const error = questionnaire.previousElementSibling;
   const hasError = Boolean(error && error.getAttribute("role") === "alert");
-  const errorIndex = sections.findIndex(section => section.querySelector(".errorlist"));
+  const errorSection = allSections.find(section => section.querySelector(".errorlist"));
+  if (modePicker) {
+    modePicker.hidden = false;
+    detailedMode.addEventListener("click", () => setMode("detailed"));
+    legacyMode.addEventListener("click", () => setMode("legacy"));
+  }
+  setMode(errorSection && errorSection.dataset.questionnaireMode || mode);
+  syncProfileConditions(questionnaire);
+  const errorIndex = sections.indexOf(errorSection);
   navigation.hidden = false;
   actions.hidden = false;
   show(errorIndex >= 0 ? errorIndex : 0, hasError && errorIndex < 0, false);

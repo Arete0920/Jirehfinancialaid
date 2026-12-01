@@ -10,6 +10,7 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 
 from jireh.schools.models import HouseholdAccess
+from .detailed_financial_profile import detailed_profile_readback
 from .document_lifecycle import read_synthetic_document
 from .fees import quote_application_submission_fee
 from .fictional_school_questions import fictional_question_label, school_questions_for_draft
@@ -81,9 +82,11 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         if read_synthetic_document(**scope, document_id=row.pk, backend=_backend()) not in _ALLOWED_FIXTURES:
             raise FictionalReviewError("review_document_unverified")
     reasons = []
+    if "financial_profile" in answers:
+        reasons.append("The detailed financial profile is a rehearsal only. Assessment and submission require an approved financial treatment policy.")
     if not children:
         reasons.append("Select at least one child for this rehearsal.")
-    if any(not section["rows"] for section in sections):
+    if "financial_profile" not in answers and any(not section["rows"] for section in sections):
         reasons.append("Save at least one fictional row in each of the four financial sections.")
     if not active:
         reasons.append("Save at least one fictional supporting PDF.")
@@ -116,6 +119,8 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         "draft": draft, "snapshot": snapshot, "digest": digest,
         "revision": snapshot.revision if snapshot else 0,
         "children": children, "sections": sections, "documents": active,
+        "detailed_profile": detailed_profile_readback(answers["financial_profile"]) if "financial_profile" in answers else [],
+        "detailed_profile_present": "financial_profile" in answers,
         "household_members": household_declaration_rows(answers),
         "school_questions": [
             {"label": fictional_question_label(answer.definition), "version": answer.definition.version,

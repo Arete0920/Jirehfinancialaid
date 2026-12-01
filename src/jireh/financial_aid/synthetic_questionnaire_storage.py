@@ -14,6 +14,7 @@ from django.db import transaction
 from django.http import Http404
 
 from jireh.schools.models import HouseholdAccess, HouseholdStudent, School
+from .detailed_financial_profile import validate_detailed_profile
 from .fictional_school_questions import school_questions_for_draft
 from .household_declarations import validate_household_declaration_shape, validate_household_declarations
 from .models import AidApplication, SyntheticQuestionnaireDraft, SyntheticQuestionnaireEvent
@@ -106,7 +107,7 @@ def _locked_draft(user, school_id, household_id, academic_year_id):
 def _encode(answers, catalog, policy, *, draft, previous):
     if type(policy) is not FictionalQuestionnairePolicy:
         raise QuestionnaireValidationError("questionnaire_policy_invalid")
-    if type(answers) is not dict or set(answers) - {*_SECTIONS, "school_questions", "household"}:
+    if type(answers) is not dict or set(answers) - {*_SECTIONS, "school_questions", "household", "financial_profile"}:
         raise QuestionnaireValidationError("questionnaire_sections_invalid")
     if type(policy.categories) is not tuple or len(policy.categories) != 4:
         raise QuestionnaireValidationError("questionnaire_policy_invalid")
@@ -114,7 +115,7 @@ def _encode(answers, catalog, policy, *, draft, previous):
     # Empty snapshots also require the frozen development catalog.
     validate_v1_field_catalog(catalog)
     for section, rows in answers.items():
-        if section in ("school_questions", "household"):
+        if section in ("school_questions", "household", "financial_profile"):
             continue
         if type(rows) is not list or len(rows) > 32:
             raise QuestionnaireValidationError("questionnaire_rows_invalid")
@@ -145,6 +146,17 @@ def _encode(answers, catalog, policy, *, draft, previous):
         question_rows = answers.get("school_questions", saved_questions)
         school_questions_for_draft(draft, saved_questions).validate(question_rows)
         answers = {**answers, "school_questions": question_rows}
+    if "financial_profile" in answers or "financial_profile" in previous:
+        from jireh.runtime.restricted_admission import restricted_profile_requested
+
+        if (restricted_profile_requested()
+                or getattr(settings, "JIREH_DETAILED_PROFILE_REHEARSAL", False) is not True
+                or settings.ROOT_URLCONF not in ("jireh.schools.demo_urls", "jireh.schools.customer_workspace_urls")
+                or policy.revision_id is not None):
+            raise QuestionnaireValidationError("detailed_profile_unavailable")
+        profile = answers.get("financial_profile", previous.get("financial_profile"))
+        answers = {**answers, "financial_profile": validate_detailed_profile(
+            profile, reporting_year=policy.reporting_year)}
     try:
         payload = json.dumps(
             answers, sort_keys=True, separators=(",", ":"), allow_nan=False,
@@ -228,22 +240,29 @@ def _decode_snapshot(row, draft, key):
             raise QuestionnaireValidationError("questionnaire_integrity_failed")
         return decoded, None
     schema = decoded["schema"]
-    declared = schema == "fictional-questionnaire-policy-v3"
+    profiled = schema == "fictional-questionnaire-policy-v4"
+    declared = schema == "fictional-questionnaire-policy-v3" or (profiled and "member_ids" in decoded)
     fields = {"schema", "answers", "policy_sha256"}
     if declared:
         fields.add("member_ids")
-    if schema == "fictional-questionnaire-policy-v2" or (declared and "policy_revision" in decoded):
+    if schema == "fictional-questionnaire-policy-v2" or ((declared or profiled) and "policy_revision" in decoded):
         fields.add("policy_revision")
     fingerprint = decoded.get("policy_sha256")
-    unbound = declared and fingerprint is None and "policy_revision" not in decoded
+    unbound = (declared or profiled) and fingerprint is None and "policy_revision" not in decoded
     if (schema not in ("fictional-questionnaire-policy-v1", "fictional-questionnaire-policy-v2",
-                       "fictional-questionnaire-policy-v3")
+                       "fictional-questionnaire-policy-v3", "fictional-questionnaire-policy-v4")
             or set(decoded) != fields
             or type(decoded["answers"]) is not dict
-            or set(decoded["answers"]) - {*_SECTIONS, "school_questions", *({"household"} if declared else set())}
+            or set(decoded["answers"]) - {*_SECTIONS, "school_questions", *({"household"} if declared else set()),
+                                         *({"financial_profile"} if profiled else set())}
             or (not unbound and (type(fingerprint) is not str or len(fingerprint) != 64
                                  or any(c not in "0123456789abcdef" for c in fingerprint)))):
         raise QuestionnaireValidationError("questionnaire_integrity_failed")
+    if profiled:
+        try:
+            validate_detailed_profile(decoded["answers"].get("financial_profile"))
+        except QuestionnaireValidationError:
+            raise QuestionnaireValidationError("questionnaire_integrity_failed") from None
     binding = _PolicyBinding(fingerprint)
     if declared:
         household = decoded["answers"].get("household")
@@ -343,7 +362,7 @@ def save_fictional_questionnaire(
     # Never retroactively assign a policy to legacy answers. New snapshots
     # authenticate their exact validation rules inside the existing AEAD scope.
     normalized = json.loads(payload)
-    if row is None or binding is not None or "household" in normalized:
+    if row is None or binding is not None or {"household", "financial_profile"} & normalized.keys():
         bound = row is None or (binding is not None and binding.fingerprint is not None)
         envelope = {"schema": "fictional-questionnaire-policy-v1", "answers": normalized,
                     "policy_sha256": _policy_fingerprint(policy) if bound else None}
@@ -353,6 +372,8 @@ def save_fictional_questionnaire(
                 "id": policy.revision_id, "sha256": policy.revision_sha256})
         if "household" in normalized:
             envelope.update(schema="fictional-questionnaire-policy-v3", member_ids=list(policy.member_ids))
+        if "financial_profile" in normalized:
+            envelope["schema"] = "fictional-questionnaire-policy-v4"
         payload = json.dumps(
             envelope,
             sort_keys=True, separators=(",", ":"), allow_nan=False,
