@@ -70,6 +70,43 @@ jobs:
           make install_sw
           LD_LIBRARY_PATH="$work/openssl/lib" "$work/openssl/bin/openssl" version -a > "$work/report/openssl-version.txt"
           grep -q '^OpenSSL 3\.5\.10 ' "$work/report/openssl-version.txt"
+      - name: Preflight the temporary TLS certificate before PostgreSQL compilation
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/jireh-libpq-evidence"
+          cd "$work"
+          export LD_LIBRARY_PATH="$work/openssl/lib"
+          export OPENSSL_CONF="$work/tls-fixture.cnf"
+          cat > "$OPENSSL_CONF" <<'EOF'
+          [req]
+          prompt = no
+          distinguished_name = fixture_dn
+          x509_extensions = fixture_tls
+          [fixture_dn]
+          CN = localhost
+          [fixture_tls]
+          subjectAltName = DNS:localhost
+          basicConstraints = critical,CA:FALSE
+          keyUsage = critical,digitalSignature,keyEncipherment
+          extendedKeyUsage = serverAuth
+          EOF
+          ssl="$work/openssl/bin/openssl"
+          "$ssl" req -x509 -newkey rsa:2048 -noenc -days 1 -config "$OPENSSL_CONF" \
+            -keyout "$work/fixture-server.key" -out "$work/fixture-server.crt" \
+            2> >(tee "$work/report/certificate-generation.log" >&2)
+          test -s "$work/fixture-server.key"
+          test -s "$work/fixture-server.crt"
+          "$ssl" verify -CAfile "$work/fixture-server.crt" -verify_hostname localhost \
+            -purpose sslserver "$work/fixture-server.crt" | tee "$work/report/certificate-verification.txt"
+          if "$ssl" verify -CAfile "$work/fixture-server.crt" -verify_hostname wrong.invalid \
+              -purpose sslserver "$work/fixture-server.crt"; then
+            echo "Incorrect hostname accepted"
+            exit 1
+          fi
+          "$ssl" x509 -in "$work/fixture-server.crt" -noout -subject -dates -ext subjectAltName \
+            >> "$work/report/certificate-verification.txt"
       - name: Build isolated PostgreSQL 16.16 and inspect native linkage
         shell: bash
         run: |
@@ -138,13 +175,15 @@ jobs:
           pathlib.Path("fixture-password").write_text(secrets.token_urlsafe(36) + "\n")
           PY
           "$work/pgsql/bin/initdb" -D "$work/data" --username=jireh_fixture --auth-local=trust --auth-host=scram-sha-256 --pwfile="$work/fixture-password" --no-locale -E UTF8
-          "$work/openssl/bin/openssl" req -x509 -newkey rsa:2048 -noenc -days 1 \
-            -subj /CN=localhost -addext subjectAltName=DNS:localhost \
-            -keyout "$work/data/server.key" -out "$work/data/server.crt" 2>/dev/null
-          chmod 600 "$work/data/server.key"
+          export OPENSSL_CONF="$work/tls-fixture.cnf"
+          install -m 600 "$work/fixture-server.key" "$work/data/server.key"
+          install -m 644 "$work/fixture-server.crt" "$work/data/server.crt"
           mkdir -m 700 "$work/socket"
           printf '%s\n' "local all all trust" "hostssl all all 127.0.0.1/32 scram-sha-256" "hostnossl all all 127.0.0.1/32 reject" > "$work/data/pg_hba.conf"
-          "$work/pgsql/bin/pg_ctl" -D "$work/data" -l "$work/postgresql.log" -o "-h 127.0.0.1 -p 55491 -k $work/socket -c ssl=on" -w start
+          "$work/pgsql/bin/pg_ctl" -D "$work/data" -l "$work/postgresql.log" -o "-h 127.0.0.1 -p 55491 -k $work/socket -c ssl=on" -w start || {
+            tail -n 60 "$work/postgresql.log" >&2 || true
+            exit 1
+          }
           trap '"$work/pgsql/bin/pg_ctl" -D "$work/data" -m immediate -w stop' EXIT
           "$work/probe-venv/bin/python" - <<'PY'
           import ctypes
