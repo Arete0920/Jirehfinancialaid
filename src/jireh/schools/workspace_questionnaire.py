@@ -387,6 +387,7 @@ def _render(request, draft, groups, revision_form, revision, *, school_form, hou
         school_question_form=school_form, household_formset=household_formset,
         questionnaire_error=error, max_questionnaire_rows=_MAX_ROWS,
         reporting_year=policy.reporting_year,
+        profile_policy_bound=policy.detailed_treatment_sha256 is not None,
         profile_groups=profile_forms.groups if profile_forms is not None else (),
         detailed_profile_saved=bool(profile_forms is not None and profile_forms.saved),
         profile_default_mode=("legacy" if profile_forms is not None and not profile_forms.saved
@@ -467,9 +468,13 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
             return _unavailable()
     except (QuestionnaireValidationError, OSError, UnicodeError, json.JSONDecodeError):
         return _unavailable()
-    profile_forms = DetailedProfileForms(saved, policy) if profile_enabled(policy) else None
+    detailed_only = policy.detailed_treatment_sha256 is not None
+    profile_forms = DetailedProfileForms(saved, policy) if profile_enabled(policy, draft=draft) else None
+    if detailed_only and profile_forms is None:
+        return _unavailable()
     if request.method != "POST":
-        return _render(request, draft, _formsets(saved, contributors, policy=policy),
+        groups = [] if detailed_only else _formsets(saved, contributors, policy=policy)
+        return _render(request, draft, groups,
                        RevisionForm(initial={"revision": revision, "policy_sha256": fingerprint}), revision,
                        school_form=SchoolQuestionForm(questions),
                        household_formset=_household_formset(saved, policy.member_ids, draft), policy=policy,
@@ -487,13 +492,15 @@ def workspace_questionnaire(request, school_id, household_id, academic_year_id):
     if ((policy.revision_id is not None or posted_policy)
             and not compare_digest(posted_policy, fingerprint)):
         return HttpResponse("School policy changed. Reload the questionnaire before saving.", status=409)
-    groups = _formsets(saved, contributors, request.POST, policy=policy)
+    groups = [] if detailed_only else _formsets(saved, contributors, request.POST, policy=policy)
     household_formset = _household_formset(saved, policy.member_ids, draft)
     household_fields = _household_field_names(household_formset)
     school_form = SchoolQuestionForm(questions)
     expected_school_fields = {school_form.add_prefix(name) for name in school_form.fields}
     posted_fields = set(request.POST)
     profile_posted = any(name.startswith("profile_") for name in posted_fields)
+    if detailed_only and not profile_posted:
+        return HttpResponse("Detailed financial answers are required.", status=400)
     if profile_posted and profile_forms is not None:
         profile_forms = DetailedProfileForms(saved, policy, request.POST)
     profile_fields = profile_forms.field_names() if profile_forms is not None else set()

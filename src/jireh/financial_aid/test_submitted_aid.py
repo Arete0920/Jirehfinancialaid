@@ -576,6 +576,98 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.assertEqual((revision, answers), (2, profile))
 
     @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True,
+                       JIREH_CUSTOMER_CORE_ACCEPTANCE=True, JIREH_CUSTOMER_FAMILY_SESSION_ACCEPTANCE=True,
+                       JIREH_OPERATOR_CREDENTIAL_RECOVERY_ENABLED=False,
+                       SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
+                       CSRF_COOKIE_SECURE=True, CSRF_COOKIE_HTTPONLY=True, SECURE_SSL_REDIRECT=True,
+                       SESSION_ENGINE="django.contrib.sessions.backends.db", DEBUG=False,
+                       TEMPLATES=[{"BACKEND": "django.template.backends.django.DjangoTemplates", "APP_DIRS": True}])
+    def test_published_detailed_policy_uses_authenticated_questionnaire_without_legacy_rows(self):
+        from urllib.parse import urlencode
+
+        from django.test import Client
+        from django.urls import reverse
+
+        from jireh.schools.models import Household
+        from .models import SyntheticQuestionnaireDraft
+        from .services import get_or_create_annual_draft
+        from .synthetic_consent import record_collection_consent
+        from .synthetic_questionnaire_storage import _decode_snapshot, read_fictional_questionnaire
+
+        record = self.next_policy(self.staged_detailed_payload())
+        password = "Fictional-Detailed-Portal-Password-01234!"
+        user = get_user_model().objects.create_user(username="fictional-detailed-portal-parent", password=password)
+        household = Household.objects.create(school_id=record.school_id, name="Fictional detailed portal")
+        HouseholdAccess.objects.create(household=household, user=user)
+        scope = {**self.scope, "user": user, "household_id": household.pk}
+        identifiers = tuple(scope[name] for name in ("school_id", "household_id", "academic_year_id"))
+        key = settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY
+        with self.settings(JIREH_FINANCIAL_FIXTURE_SCOPES=(*settings.JIREH_FINANCIAL_FIXTURE_SCOPES, identifiers)):
+            draft = get_or_create_annual_draft(**scope)
+            client = Client(enforce_csrf_checks=True)
+            url = reverse("jireh_workspace_questionnaire", args=identifiers)
+            login = reverse("jireh_customer_family_login")
+            csrf_url = reverse("jireh_customer_csrf")
+            origin = {"secure": True, "HTTP_ORIGIN": "https://testserver"}
+
+            def csrf():
+                return client.get(csrf_url, secure=True).json()["csrf_token"]
+
+            def post(payload, *, token=True):
+                headers = {"HTTP_X_CSRFTOKEN": csrf()} if token else {}
+                return client.post(url, urlencode(payload), content_type="application/x-www-form-urlencoded",
+                                   **origin, **headers)
+
+            self.assertEqual(client.get(url, secure=True).status_code, 403)
+            login_token = client.get(login, secure=True).json()["csrf_token"]
+            self.assertEqual(client.post(login, json.dumps({"username": user.username, "password": password}),
+                content_type="application/json", HTTP_X_CSRFTOKEN=login_token, **origin).status_code, 200)
+            with self.settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=False):
+                self.assertEqual(client.get(url, secure=True).status_code, 503)
+            page = client.get(url, secure=True)
+            self.assertContains(page, 'data-detailed-only="yes"')
+            self.assertNotContains(page, 'name="income-TOTAL_FORMS"')
+            self.assertNotContains(page, 'id="questionnaire-legacy-mode"')
+            self.assertTrue(page.context["profile_groups"])
+            payload = {"revision": 0, "policy_sha256": page.context["revision_form"]["policy_sha256"].value()}
+            for group in page.context["profile_groups"]:
+                if "form" in group:
+                    payload.update({field.html_name: "" for field in group["form"]})
+                else:
+                    prefix = group["prefix"]
+                    payload[f"{prefix}-TOTAL_FORMS"] = 0
+                    payload[f"{prefix}-INITIAL_FORMS"] = 0
+            self.assertEqual(post(payload, token=False).status_code, 403)
+            self.assertEqual(post(payload).status_code, 409)
+            self.assertFalse(SyntheticQuestionnaireDraft.objects.filter(application=draft).exists())
+            record_collection_consent(**scope, action_id=uuid4(), use_affirmed=True, use_version=USE_CONSENT_VERSION)
+            self.assertEqual(post(payload | {"policy_sha256": "0" * 64}).status_code, 409)
+            self.assertEqual(post(payload | {"income-TOTAL_FORMS": 0}).status_code, 400)
+            response = post(payload | {"resume_step": "profile_circumstances"})
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(response["Location"], url + "#questionnaire-resume-profile_circumstances")
+            revision, answers = read_fictional_questionnaire(**scope, key=key)
+            self.assertEqual(revision, 1)
+            self.assertEqual(set(answers), {"financial_profile"})
+            self.assertEqual(set(answers["financial_profile"]), {"version", "reporting_year"})
+            self.assertEqual(post(payload).status_code, 409)
+            changed = payload | {"revision": 1, "profile_income-wages": "12345.67",
+                                 "profile_housing-tenure": "RENT", "profile_housing-rent_monthly": "1750"}
+            self.assertEqual(post(changed).status_code, 302)
+            snapshot = SyntheticQuestionnaireDraft.objects.get(application=draft)
+            decoded, binding = _decode_snapshot(snapshot, draft, key)
+            self.assertEqual(binding.revision_id, str(record.pk))
+            self.assertEqual(binding.revision_sha256, record.policy_sha256)
+            self.assertEqual(decoded["financial_profile"]["income"]["wages"], 1234567)
+            self.assertNotIn(b"1234567", bytes(snapshot.ciphertext))
+            self.assertContains(client.get(url, secure=True), "12345.67")
+            self.assertEqual(post({"revision": 2, "policy_sha256": payload["policy_sha256"]}).status_code, 400)
+            self.assertEqual(read_fictional_questionnaire(**scope, key=key)[0], 2)
+            with self.settings(JIREH_FINANCIAL_FIXTURE_SCOPES=(tuple(self.scope[name] for name in
+                                                                     ("school_id", "household_id", "academic_year_id")),)):
+                self.assertEqual(client.get(url, secure=True).status_code, 404)
+
+    @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_DETAILED_AWARD_ACCEPTANCE=True)
     def test_detailed_household_consent_settlement_submission_and_historical_correction(self):

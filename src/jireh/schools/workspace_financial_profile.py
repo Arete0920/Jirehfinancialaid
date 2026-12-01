@@ -1,4 +1,4 @@
-"""Typed forms for the separate, non-assessed detailed intake rehearsal."""
+"""Typed forms for detailed intake in explicitly disposable acceptance scopes."""
 from decimal import Decimal
 
 from django import forms
@@ -14,10 +14,18 @@ from jireh.financial_aid.detailed_financial_profile import (
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
 
 
-def profile_enabled(policy):
+def profile_enabled(policy, *, draft=None):
+    if restricted_profile_requested():
+        return False
+    if policy.detailed_treatment_sha256 is not None:
+        from jireh.runtime.customer_financial_policy import financial_scope_allowed
+
+        return (draft is not None
+                and getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is True
+                and financial_scope_allowed(draft.school_id, draft.household_id, draft.academic_year_id))
     return (getattr(settings, "JIREH_DETAILED_PROFILE_REHEARSAL", False) is True
             and settings.ROOT_URLCONF in ("jireh.schools.demo_urls", "jireh.schools.customer_workspace_urls")
-            and policy.revision_id is None and not restricted_profile_requested())
+            and policy.revision_id is None)
 
 
 def _field(spec, year):
@@ -84,6 +92,7 @@ def _initial(row, specs):
 class DetailedProfileForms:
     def __init__(self, saved, policy, data=None):
         self.year = policy.reporting_year
+        self.detailed_only = policy.detailed_treatment_sha256 is not None
         self.saved = saved.get("financial_profile", {})
         self.groups = []
         self.data = data
@@ -145,6 +154,8 @@ class DetailedProfileForms:
                 profile[key] = rows
         if not valid:
             raise QuestionnaireValidationError("detailed_profile_invalid")
-        if len(profile) == 2 and not self.saved:
+        # A new published-policy draft may save its household section first.
+        # The empty profile binds the policy; review still requires completeness.
+        if len(profile) == 2 and not self.saved and not self.detailed_only:
             return None
         return validate_detailed_profile(profile, reporting_year=self.year)
