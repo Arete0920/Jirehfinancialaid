@@ -281,6 +281,7 @@ class WorkspaceQuestionnaireContributorTests(TestCase):
                 }).status_code, 400)
         self.assertFalse(SyntheticQuestionnaireDraft.objects.exists())
 
+    @override_settings(ROOT_URLCONF="jireh.runtime.customer_financial_portal_urls")
     def test_submitted_detailed_readback_preserves_reported_values_on_each_review_surface(self):
         from django.template.loader import render_to_string
         from jireh.financial_aid.detailed_financial_profile import PROFILE_VERSION
