@@ -113,7 +113,8 @@ EDUCATION_FIELDS = {
 CIRCUMSTANCE_FIELDS = {
     "has_properties": ("choice", "Do you own other real estate?", YES_NO),
     "has_vehicles": ("choice", "Do you own or lease any vehicles?", YES_NO),
-    "has_education_costs": ("choice", "Do you have dependent education costs or education savings?", YES_NO),
+    "has_education_costs": ("choice", "Do any dependents have education costs, savings, trusts or income?", YES_NO),
+    "sources_distinct": ("choice", "Have you reported each income source, asset and debt only once?", YES_NO),
     "income_changed": ("choice", "Has household income changed significantly?", YES_NO),
     "income_change": ("choice", "Type of income change", ("JOB_LOSS", "REDUCED_HOURS", "NEW_JOB", "BUSINESS_CHANGE", "OTHER")),
     "expected_income": ("money", "Expected annual household income (USD)"),
@@ -121,6 +122,14 @@ CIRCUMSTANCE_FIELDS = {
     "family_change": ("choice", "Significant household change?", YES_NO),
     "tuition_contribution": ("money", "Annual amount family expects to contribute to tuition (USD)"),
 }
+# An explicit Yes permits a reviewed treatment policy to distinguish a
+# confirmed non-applicable blank from an unfinished answer. It does not
+# verify the answers or make a financial policy decision.
+COVERAGE_GROUPS = frozenset(("income", "assets", "debts", "expenses"))
+for _fields, _label in ((INCOME_FIELDS, "income sources"), (ASSET_FIELDS, "financial assets"),
+                        (DEBT_FIELDS, "other debts"), (EXPENSE_FIELDS, "household expenses")):
+    _fields["complete"] = ("choice", f"Have you listed all applicable {_label}? Select Yes only if blanks do not apply.", YES_NO)
+
 GROUPS = {
     "circumstances": ("Household circumstances", CIRCUMSTANCE_FIELDS, False),
     "income": ("Income", INCOME_FIELDS, False),

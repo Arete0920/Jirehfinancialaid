@@ -425,7 +425,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <section class="panel" data-questionnaire-mode="detailed" data-questionnaire-step="{{ detail.prefix }}" data-step-label="{{ detail.title }}"{% if detail.formset %} data-financial-section="{{ detail.prefix }}"{% endif %}>
 <h2 tabindex="-1">{{ detail.title }}</h2>
 <p class="notice">Detailed intake rehearsal — optional fictional answers. They are not included in an assessment. Saving them suspends review and submission until financial treatment is approved.</p>
-{% if detail.key == 'housing' %}<p>Select your housing arrangement. For a mortgage, indicate whether tax and insurance are included. Clear any amounts that no longer apply before changing housing status.</p>{% elif detail.key == 'vehicles' %}<p>Add each owned, financed or leased vehicle once. For leased vehicles, do not report the vehicle as an owned asset. Enter a date for reported balances.</p>{% elif detail.key == 'properties' %}<p>Add each property other than your primary residence once. Do not repeat the family home here.</p>{% elif detail.key == 'expenses' %}<p>Enter annual household-paid amounts. Do not repeat mortgage or vehicle loan payments, insurance or utilities already included elsewhere. Leave unknown amounts empty; enter zero only for a known zero.</p>{% elif detail.key == 'income' %}<p>Enter annual totals for reporting year {{ reporting_year }}. Do not count one source twice.</p>{% elif detail.key == 'education' %}<p>Add each dependent with education costs or savings once. Enter annual tuition, scholarships, and contributions separately. Do not repeat these costs or savings in other sections.</p>{% elif detail.key == 'circumstances' %}<p>Tell us what applies to your household. Yes or No answers distinguish a known absence from an unanswered question. Expected income and unusual expenses are informational only.</p>{% else %}<p>Enter balances once, using the date shown on your statements. Do not repeat real estate or vehicles.</p>{% endif %}
+{% if detail.key == 'housing' %}<p>Select your housing arrangement. For a mortgage, indicate whether tax and insurance are included. Clear any amounts that no longer apply before changing housing status.</p>{% elif detail.key == 'vehicles' %}<p>Add each owned, financed or leased vehicle once. For leased vehicles, do not report the vehicle as an owned asset. Enter a date for reported balances.</p>{% elif detail.key == 'properties' %}<p>Add each property other than your primary residence once. Do not repeat the family home here.</p>{% elif detail.key == 'expenses' %}<p>Enter annual household-paid amounts. Do not repeat mortgage or vehicle loan payments, insurance or utilities already included elsewhere. Leave unknown amounts empty; enter zero only for a known zero.</p>{% elif detail.key == 'income' %}<p>Enter annual totals for reporting year {{ reporting_year }}. Exclude dependent income and tuition contributions recorded in the education section. Select Yes at the end only if you have listed every applicable source.</p>{% elif detail.key == 'education' %}<p>Add each dependent with education costs or savings once. Enter annual tuition, scholarships, and contributions separately. Do not repeat these costs or savings in other sections.</p>{% elif detail.key == 'circumstances' %}<p>Tell us what applies to your household. Yes or No answers distinguish a known absence from an unanswered question. Expected income and unusual expenses are informational only.</p>{% else %}<p>Enter balances once, using the date shown on your statements. Do not repeat real estate, vehicles or dependent education savings and trusts. Select Yes at the end only if you have listed every applicable balance.</p>{% endif %}
 {% if detail.formset %}
 {{ detail.formset.management_form }}{{ detail.formset.non_form_errors }}
 <div data-financial-rows>{% for form in detail.formset %}<div class="financial-row">{{ form.as_p }}</div>{% endfor %}</div>
@@ -665,6 +665,29 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p id="director-review-history">{% if rehearsal.metadata.has_confirmation_at_saved_revision %}Historical confirmation at saved revision{% elif rehearsal.metadata.has_historical_confirmation %}Historical confirmation at an earlier revision{% else %}No saved confirmation{% endif %}</p>
 <p class="muted">Metadata only. A historical confirmation is not current review verification, legal consent or payment.</p>
 </section>
+{% if rehearsal.detailed_need %}
+<section class="panel" aria-labelledby="detailed-need-heading" id="detailed-need-preview">
+<h2 id="detailed-need-heading">Detailed intake — fictional need candidate</h2>
+<p class="notice">Engineering example only. This is not an approved assessment, a verified application or a decision basis. The existing assessment and submission remain unavailable.</p>
+{% if rehearsal.detailed_need.status == "candidate" %}
+<p>Questionnaire revision {{ rehearsal.detailed_need.questionnaire_revision }} · school plan revision {{ rehearsal.detailed_need.plan_revision }} · {{ rehearsal.detailed_need.policy_version }}</p>
+<div class="grid">
+<div class="metric"><strong id="detailed-need-income">${{ rehearsal.detailed_need.income }}</strong>Candidate income basis</div>
+<div class="metric"><strong>${{ rehearsal.detailed_need.assets }}</strong>Candidate asset basis</div>
+<div class="metric"><strong>${{ rehearsal.detailed_need.liabilities }}</strong>Candidate deductible debt basis</div>
+<div class="metric"><strong>${{ rehearsal.detailed_need.allowance }}</strong>Regional living allowance</div>
+<div class="metric"><strong>${{ rehearsal.detailed_need.contribution }}</strong>Illustrative household contribution</div>
+<div class="metric"><strong id="detailed-need-unmet">${{ rehearsal.detailed_need.unmet }}</strong>Illustrative unmet tuition</div>
+</div>
+<p>Policy digest: <code class="member-reference">{{ rehearsal.detailed_need.policy_sha256 }}</code></p>
+<p class="muted">Uses the existing seeded residence, household size, tuition plan and regional example rates. Itemized living expenses are informational, not deducted twice. The example excludes retirement and education-restricted balances and caps secured debt at its corresponding asset value. No financial verification or policy approval has been established.</p>
+{% elif rehearsal.detailed_need.status == "held" %}
+<p>Candidate unavailable while private contributor review is pending.</p>
+{% else %}
+<p id="detailed-need-incomplete">Candidate unavailable. Complete applicable source declarations, ownership and presence questions, reporting dates and required amounts.</p>
+{% endif %}
+</section>
+{% endif %}
 {% if rehearsal.saved_need %}
 <section class="panel" aria-labelledby="saved-need-heading"><h2 id="saved-need-heading">Saved-evidence fictional tuition need</h2>
 <p>Uses the saved fictional household amounts and current school plan, with the seeded Pittsburgh residence, two adults, two children, elementary and middle grade bands, and pinned HUD FY 2027 example rules. Not verified residence, approved financial policy, legal consent or an award.</p>

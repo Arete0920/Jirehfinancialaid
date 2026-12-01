@@ -65,6 +65,11 @@ class DetailedProfileTests(unittest.TestCase):
         self.assertEqual(expenses["records"][0],
                          [{"label": "Unreimbursed medical, dental and vision expenses (annual USD)", "value": "$0.00"}])
 
+    def test_completion_is_explicit_and_does_not_supply_a_zero(self):
+        data = self.profile(income={"complete": "YES"}, assets={"complete": "NO"})
+        self.assertEqual(validate_detailed_profile(data), data)
+        self.assertNotIn("wages", data["income"])
+
     def test_rental_and_zero_are_not_missing(self):
         data = self.profile(housing={"tenure": "RENT", "rent_monthly": 0, "utilities_in_rent": "YES"})
         self.assertEqual(validate_detailed_profile(data), data)

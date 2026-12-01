@@ -36,3 +36,30 @@ customer runtime or production. Detailed questions are the default for a new
 local draft, with an explicit switch to the separately certified original
 assessment rehearsal. The family review displays the exact saved detailed
 values and keeps confirmation unavailable. Later phases must not be represented as complete.
+
+## Detailed treatment candidate and remaining owner decisions
+
+The detailed profile has a separate policy-bound arithmetic adapter, not an
+extension of the legacy signed assessment path. Every monetary field requires
+an explicit disposition; no legacy row is added to the detailed basis. Asset
+and liability amounts must share the configured valuation date. Secured
+liabilities require the corresponding included asset; policy selects a full
+balance or an asset-value cap. Missing selected amounts fail closed except
+where policy expressly permits a family to confirm all applicable items in
+a section and leave non-applicable items blank. The applicant's source
+distinctness assertion is not independent verification.
+
+The local read-only candidate demonstrates the existing pinned regional
+allowance and contribution rates with explicitly fictional field treatment.
+It excludes retirement and education-restricted balances, includes separately
+reported dependent income, and caps secured debt at the corresponding asset.
+The seeded model uses a zero asset contribution rate. This is not a
+recommendation to adopt those choices commercially. No review confirmation,
+submission, award, signed decision or payment is enabled by this candidate.
+
+Before real assessment integration, approve the school/year treatment of
+each income and asset source, retirement and education funds, home and vehicle
+equity, secured and unsecured debt, missing data, tax and extraordinary
+expense treatment, reporting dates, changed income, household/contributor
+verification and documentary evidence. Publish and bind the approved policy
+digest to the exact authorized submitted evidence before making decisions.

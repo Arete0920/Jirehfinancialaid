@@ -42,6 +42,7 @@ from .models import AcademicYear, FictionalContributorDecision, HouseholdAccess,
 from .views import household_students
 from .workspace_contributor_exception import can_read_contributor_review, contributor_review_pending
 from .saved_need_workspace import read_saved_need_preview
+from .workspace_detailed_need import read_detailed_need_candidate
 from .fictional_income_reviews import read_income_evidence, record_income_evidence
 from .enrollment_preview_workspace import read_fictional_enrollment_case
 from .fictional_need_decisions import (
@@ -303,6 +304,13 @@ def _director_rehearsal(user, school, year, application_id, case):
         user=user, school=school, year=year, application_id=application_id,
         questionnaire_revision=metadata.questionnaire_revision,
     )
+    detailed_need = read_detailed_need_candidate(
+        user=user, school=school, year=year, application_id=application_id,
+        questionnaire_revision=metadata.questionnaire_revision,
+    )
+    if detailed_need and detailed_need["status"] == "candidate":
+        for name in ("income", "assets", "liabilities", "allowance", "contribution", "unmet"):
+            detailed_need[name] = _dollars(detailed_need.pop(name + "_cents"))
     enrollment = read_fictional_enrollment_case(
         user=user, school=school, year=year, application_id=application_id,
         selected_student_ids=case["selected_student_ids"],
@@ -333,6 +341,7 @@ def _director_rehearsal(user, school, year, application_id, case):
     return {
         "metadata": metadata,
         "saved_need": saved_need,
+        "detailed_need": detailed_need,
         "enrollment": enrollment,
         "income_evidence": income_evidence,
         "decision_journal": journal,
