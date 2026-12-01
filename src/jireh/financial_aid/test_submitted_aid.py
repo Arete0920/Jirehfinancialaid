@@ -36,7 +36,8 @@ from .submitted_aid import (
 )
 from .submitted_aid_policy import (
     SubmittedAidBucketEvidence, SubmittedAidError, SubmittedAidFixture, SubmittedAidStudent, fixture_digest,
-    household_cost_supported, project_questionnaire_policy, validate_policy,
+    household_cost_supported, project_questionnaire_policy, validate_policy, validate_detailed_policy_attachment,
+    canonical, policy_digest,
 )
 from .synthetic_amendments import (
     record_amendment_collection_consent, request_correction, request_withdrawal, review_amendment_request,
@@ -312,6 +313,49 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             with self.subTest(change=changes.index(change)), self.assertRaises(SubmittedAidError):
                 self.next_policy(payload)
         self.assertEqual(SyntheticAidPolicyRevision.objects.count(), 1)
+
+    def test_detailed_attachment_binds_parent_school_year_and_valuation(self):
+        from .detailed_financial_treatment import (
+            DetailedFieldTreatment, DetailedFinancialTreatmentPolicy, detailed_treatment_digest,
+            detailed_treatment_paths, detailed_treatment_payload,
+        )
+
+        treatment = DetailedFinancialTreatmentPolicy(
+            str(self.scope["school_id"]), str(self.scope["academic_year_id"]),
+            "fictional-attachment-v1", 2026, date(2026, 6, 30),
+            "CAP_AT_ASSET_VALUE", "EXPLICIT_VALUES_ONLY",
+            tuple(DetailedFieldTreatment(path, "INCOME" if path == "income.wages" else "INFORMATIONAL")
+                  for path, _ in detailed_treatment_paths()),
+        )
+        payload = {"schema": "fictional-detailed-treatment-attachment-v1",
+                   "parent_policy_id": str(self.policy_record.pk),
+                   "parent_policy_sha256": policy_digest(self.payload),
+                   "treatment": detailed_treatment_payload(treatment),
+                   "treatment_sha256": detailed_treatment_digest(treatment)}
+        binding = dict(parent_policy_payload=self.payload, parent_policy_id=self.policy_record.pk,
+                       expected_parent_sha256=payload["parent_policy_sha256"],
+                       expected_attachment_sha256=sha256(canonical(payload)).hexdigest(),
+                       school_id=self.scope["school_id"], academic_year_id=self.scope["academic_year_id"])
+        self.assertEqual(validate_detailed_policy_attachment(payload, **binding), treatment)
+        for changed in (
+            {**binding, "parent_policy_id": uuid4()},
+            {**binding, "school_id": uuid4()},
+            {**binding, "academic_year_id": uuid4()},
+            {**binding, "expected_attachment_sha256": "0" * 64},
+            {**binding, "expected_parent_sha256": "0" * 64},
+        ):
+            with self.assertRaises(SubmittedAidError):
+                validate_detailed_policy_attachment(payload, **changed)
+        # Even a correctly hashed attachment cannot override the parent's
+        # valuation date. Publishing/activation remains deliberately absent.
+        from dataclasses import replace
+
+        changed_treatment = replace(treatment, balance_date=date(2026, 7, 1))
+        changed = {**payload, "treatment": detailed_treatment_payload(changed_treatment),
+                   "treatment_sha256": detailed_treatment_digest(changed_treatment)}
+        with self.assertRaises(SubmittedAidError):
+            validate_detailed_policy_attachment(changed, **(binding | {
+                "expected_attachment_sha256": sha256(canonical(changed)).hexdigest()}))
 
     def test_questionnaire_policy_projection_preserves_explicit_financial_rules(self):
         payload = deepcopy(self.payload)
