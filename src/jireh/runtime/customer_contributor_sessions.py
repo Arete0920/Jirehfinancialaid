@@ -6,6 +6,7 @@ invitations, disclose household evidence, or authorize live use.
 """
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from uuid import UUID
 
 from django.conf import settings
@@ -48,12 +49,9 @@ class ContributorFixtureGrant:
     expires_at: datetime
 
 
-def _registry():
+def _configured_grants():
     grants = getattr(settings, "JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS", ())
-    if (restricted_profile_requested() or not financial_profile_available()
-            or getattr(settings, "JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE", False) is not True
-            or getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is not True
-            or type(grants) is not tuple or len(grants) > 100):
+    if type(grants) is not tuple or len(grants) > 100:
         raise Http404()
     for grant in grants:
         if (type(grant) is not ContributorFixtureGrant
@@ -69,6 +67,38 @@ def _registry():
             or len({(grant.application_id, grant.user_id) for grant in grants}) != len(grants)):
         raise Http404()
     return grants
+
+
+def _registry():
+    if (restricted_profile_requested() or not financial_profile_available()
+            or getattr(settings, "JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE", False) is not True
+            or getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is not True):
+        raise Http404()
+    return _configured_grants()
+
+
+def _session_binding(grant):
+    values = (grant.grant_id, grant.user_id, grant.school_id, grant.household_id,
+              grant.academic_year_id, grant.application_id, grant.member_id,
+              grant.questionnaire_revision, grant.expires_at.isoformat())
+    digest = sha256("|".join(map(str, values)).encode("ascii")).hexdigest()
+    return {"grant_id": str(grant.grant_id), "binding": digest}
+
+
+def independent_contributor_review_required(draft):
+    """Unresolved configured contributors must never be silently omitted.
+
+    This is a disposable fixture hold, not durable assignment history. Do
+    not clear configured grants to authorize a submission or infer amounts.
+    """
+    if (restricted_profile_requested()
+            or not financial_scope_allowed(draft.school_id, draft.household_id, draft.academic_year_id)):
+        return False
+    try:
+        grants = _configured_grants()
+    except Http404:
+        return True
+    return any(grant.application_id == draft.pk for grant in grants)
 
 
 @transaction.atomic
@@ -136,7 +166,7 @@ def _eligible(user, grant_id):
 @require_http_methods(["GET", "POST"])
 @transaction.atomic
 def contributor_login(request, grant_id):
-    _registry()
+    grants = _registry()
     if request.GET:
         raise Http404()
     if request.method == "GET":
@@ -145,17 +175,22 @@ def contributor_login(request, grant_id):
     response = authenticate_session(request, eligible=lambda user: _eligible(user, grant_id),
                                     family_session_key=CONTRIBUTOR_SESSION_KEY)
     if response.status_code == 200:
-        request.session[CONTRIBUTOR_SESSION_KEY] = str(grant_id)
+        grant = next(row for row in grants if row.grant_id == grant_id)
+        request.session[CONTRIBUTOR_SESSION_KEY] = _session_binding(grant)
     return response
 
 
 @require_safe
 def contributor_status(request, grant_id):
-    if (not request.user.is_authenticated or request.session.get(CONTRIBUTOR_SESSION_KEY) != str(grant_id)
+    marker = request.session.get(CONTRIBUTOR_SESSION_KEY)
+    if (not request.user.is_authenticated or type(marker) is not dict
+            or marker.get("grant_id") != str(grant_id)
             or any(key in request.session for key in (FAMILY_SESSION_KEY, DIRECTOR_SESSION_KEY,
                                                       ONBOARDING_SESSION_KEY))):
         raise PermissionDenied()
     if request.GET:
         raise Http404()
-    require_contributor_fixture_access(request.user, grant_id=grant_id)
+    grant = require_contributor_fixture_access(request.user, grant_id=grant_id)
+    if marker != _session_binding(grant):
+        raise Http404()
     return JsonResponse({"authorized": True})

@@ -782,7 +782,9 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 self.assertEqual(sign_in(Client(enforce_csrf_checks=True), stranger).status_code, 401)
                 self.assertEqual(sign_in(Client(enforce_csrf_checks=True), parent).status_code, 401)
                 self.assertEqual(sign_in(client, contributor).status_code, 200)
-                self.assertEqual(client.session[CONTRIBUTOR_SESSION_KEY], str(grant.grant_id))
+                marker = client.session[CONTRIBUTOR_SESSION_KEY]
+                self.assertEqual(marker["grant_id"], str(grant.grant_id))
+                self.assertEqual(len(marker["binding"]), 64)
                 self.assertNotIn(FAMILY_SESSION_KEY, client.session)
                 self.assertEqual(client.get(status, secure=True).json(), {"authorized": True})
                 self.assertEqual(client.get(family_url, secure=True).status_code, 403)
@@ -793,11 +795,27 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 self.assertEqual(client.get(other_status, secure=True).status_code, 403)
                 for grants in ((), (replace(grant, expires_at=timezone.now() - timedelta(seconds=1)),),
                                (replace(grant, member_id=uuid4()),),
+                               (replace(grant, member_id=UUID(member_ids[0])),),
+                               (replace(grant, expires_at=grant.expires_at + timedelta(minutes=1)),),
                                (replace(grant, household_id=uuid4()),), (grant, grant)):
                     with self.subTest(grants=len(grants)), self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=grants):
                         self.assertEqual(client.get(status, secure=True).status_code, 404)
+                from .synthetic_application_review import (
+                    FictionalReviewError, confirm_fictional_application_review, read_fictional_application_review,
+                )
+
+                review_scope = dict(scope, key=key)
+                hold = "Independent contributor financial review is required before submission."
+                review = read_fictional_application_review(**review_scope)
+                self.assertIn(hold, review["reasons"])
+                self.assertIsNone(review["confirmation"])
+                with self.assertRaisesRegex(FictionalReviewError, "review_incomplete"):
+                    confirm_fictional_application_review(**review_scope, expected_digest=review["digest"], reviewed=True)
                 with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE=False):
                     self.assertEqual(client.get(status, secure=True).status_code, 404)
+                    self.assertIn(hold, read_fictional_application_review(**review_scope)["reasons"])
+                with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=()):
+                    self.assertNotIn(hold, read_fictional_application_review(**review_scope)["reasons"])
                 save_fictional_questionnaire(**save, expected_revision=1)
                 self.assertEqual(client.get(status, secure=True).status_code, 404)
 
