@@ -17,6 +17,7 @@ PATHS = (
     "scripts/run_local_browser_demo.py", "scripts/verify_local_browser_demo.py",
     "scripts/verify_authenticated_customer_portal.py",
     "scripts/rehearse_synthetic_demo.py",
+    "scripts/verify_native_security.py",
     "scripts/verify_restricted_runtime.py", "docs/RELEASE_ACCEPTANCE_PROCEDURES.md",
     "docs/RESTRICTED_ACCEPTANCE_RUNTIME.md",
     "docs/offline_fictional_fixture_worker.md",

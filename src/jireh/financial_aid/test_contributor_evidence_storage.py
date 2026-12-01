@@ -1,6 +1,7 @@
 """Private evidence persistence using an actual disposable contributor grant."""
 from dataclasses import replace
 from datetime import timedelta
+import json
 from uuid import uuid4
 
 from django.conf import settings
@@ -8,7 +9,8 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.http import Http404
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase, override_settings
+from django.urls import reverse
 from django.utils import timezone
 
 from jireh.runtime.customer_contributor_sessions import ContributorFixtureGrant, independent_contributor_review_required
@@ -115,3 +117,82 @@ class PrivateContributorStorageTests(fixtures.SubmittedAidFixtureMixin, TestCase
         with self.assertRaises(Http404):
             read_private_contributor_evidence(**self.access)
         self.assertTrue(independent_contributor_review_required(self.private_draft))
+
+    @override_settings(JIREH_CUSTOMER_CORE_ACCEPTANCE=True,
+                       JIREH_CUSTOMER_FAMILY_SESSION_ACCEPTANCE=True,
+                       JIREH_OPERATOR_CREDENTIAL_RECOVERY_ENABLED=False,
+                       SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
+                       CSRF_COOKIE_SECURE=True, CSRF_COOKIE_HTTPONLY=True,
+                       SECURE_SSL_REDIRECT=True, DEBUG=False,
+                       SESSION_ENGINE="django.contrib.sessions.backends.db")
+    def test_authenticated_private_collection_and_readback(self):
+        from jireh.runtime.customer_contributor_sessions import CONTRIBUTOR_SESSION_KEY
+        from jireh.runtime.customer_family_sessions import FAMILY_SESSION_KEY
+
+        password = "Fictional-Private-Evidence-Only!"
+        self.contributor.set_password(password)
+        self.contributor.save(update_fields=["password"])
+        grant_id = self.grant.grant_id
+        login = reverse("jireh_customer_contributor_login", args=(grant_id,))
+        url = reverse("jireh_customer_contributor_evidence", args=(grant_id,))
+        other = reverse("jireh_customer_contributor_evidence", args=(uuid4(),))
+        client = Client(enforce_csrf_checks=True)
+        origin = {"secure": True, "HTTP_ORIGIN": "https://testserver"}
+        self.assertEqual(client.get(url, secure=True).status_code, 403)
+        token = client.get(login, secure=True).json()["csrf_token"]
+        response = client.post(login, json.dumps({"username": self.contributor.username, "password": password}),
+            content_type="application/json", HTTP_X_CSRFTOKEN=token, **origin)
+        self.assertEqual(response.status_code, 200)
+        response = client.get(url, secure=True)
+        self.assertEqual(response.status_code, 200)
+        initial = response.json()
+        self.assertEqual((initial["revision"], initial["profile"], initial["fictional_only"]), (0, None, True))
+        self.assertNotIn("1234567", response.content.decode())
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+        token = initial["csrf_token"]
+        values = {k: v for k, v in self.args.items() if k not in ("user", "grant_id")}
+        values["action_id"] = str(values["action_id"])
+
+        def post(body, *, csrf=True):
+            if not isinstance(body, str):
+                body = json.dumps(body)
+            headers = {"HTTP_X_CSRFTOKEN": token} if csrf else {}
+            return client.post(url, body, content_type="application/json", **origin, **headers)
+
+        self.assertEqual(post(values, csrf=False).status_code, 403)
+        self.assertEqual(post(values | {"accuracy_affirmed": False}).status_code, 400)
+        self.assertEqual(post(values | {"household_id": str(self.private_draft.household_id)}).status_code, 400)
+        self.assertEqual(post(values | {"profile": {"income": {"wages": True}}}).status_code, 400)
+        self.assertEqual(post('{"profile":{"wages":1,"wages":2}}').status_code, 400)
+        self.assertEqual(post(' ' * 65537).status_code, 400)
+        self.assertFalse(SyntheticContributorEvidence.objects.filter(application=self.private_draft).exists())
+        saved = post(values)
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json(), {"revision": 1, "profile": self.profile})
+        self.assertEqual(post(values).json(), saved.json())
+        self.assertEqual(post(values | {"action_id": str(uuid4())}).status_code, 409)
+        self.assertEqual(client.get(url, secure=True).json()["profile"], self.profile)
+        self.assertEqual(client.get(other, secure=True).status_code, 403)
+        self.assertEqual(client.get(url + "?scope=other", secure=True).status_code, 404)
+        with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=(replace(self.grant, expires_at=self.grant.expires_at + timedelta(minutes=1)),)):
+            self.assertEqual(client.get(url, secure=True).status_code, 404)
+        family = Client()
+        family.force_login(self.private_scope["user"])
+        session = family.session
+        session[FAMILY_SESSION_KEY] = True
+        session.save()
+        self.assertEqual(family.get(url, secure=True).status_code, 403)
+        director = Client()
+        director.force_login(self.fixture["director_a"])
+        self.assertEqual(director.get(url, secure=True).status_code, 403)
+        review = read_fictional_application_review(**self.private_scope, key=settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+        self.assertNotIn("7654321", str(review["detailed_profile"]))
+        self.assertIn("Independent contributor financial review is required before submission.", review["reasons"])
+        self.assertIsNone(review["confirmation"])
+        marker = client.session
+        marker[FAMILY_SESSION_KEY] = True
+        marker.save()
+        self.assertEqual(client.get(url, secure=True).status_code, 403)
+        self.assertIn(CONTRIBUTOR_SESSION_KEY, client.session)
+        self.assertEqual(SyntheticContributorEvidence.objects.filter(application=self.private_draft).count(), 1)

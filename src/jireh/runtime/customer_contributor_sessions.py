@@ -183,8 +183,8 @@ def contributor_login(request, grant_id):
     return response
 
 
-@require_safe
-def contributor_status(request, grant_id):
+def require_contributor_session(request, grant_id):
+    """Revalidate the exact signed-in contributor scope on every private action."""
     marker = request.session.get(CONTRIBUTOR_SESSION_KEY)
     if (not request.user.is_authenticated or type(marker) is not dict
             or marker.get("grant_id") != str(grant_id)
@@ -196,4 +196,10 @@ def contributor_status(request, grant_id):
     grant = require_contributor_fixture_access(request.user, grant_id=grant_id)
     if marker != _session_binding(grant):
         raise Http404()
+    return grant
+
+
+@require_safe
+def contributor_status(request, grant_id):
+    require_contributor_session(request, grant_id)
     return JsonResponse({"authorized": True})
