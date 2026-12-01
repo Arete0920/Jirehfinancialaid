@@ -1,0 +1,132 @@
+name: Jireh isolated open source package assurance
+
+on:
+  push:
+    branches: ["evidence/jireh-open-source-assurance-20261201"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  package-assurance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+      - name: Verify static preparation contracts
+        run: python -m unittest discover -s tests -p test_prepare_offline_assurance.py -v
+      - name: Retrieve and verify exact historical offline package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/jireh-assurance"
+          mkdir -p "$work/report"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15503003214/zip" > "$work/bundle.zip"
+          python scripts/prepare_offline_assurance.py "$work/bundle.zip" \
+            --sha256 849bd4b815ff2bdece29795ac9419336b938539063794fa0cef0c6a3d77a1f40 \
+            --commit 9a297e37f420e5e2ea4573e408b71e68539669d1 \
+            --output "$work/wheels" > "$work/report/preparation.json"
+      - name: Acquire pinned assurance executables
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-assurance"
+          mkdir -p "$work/bin"
+          cd "$work"
+          for spec in \
+            'syft 1.57.2 ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b' \
+            'grype 0.122.1 f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538' \
+            'grant 0.8.0 d0e545dd4ce42566c1a0fc97c355777a4ad0375f67508359ade40d1d80a11074'
+          do
+            read -r name version digest <<< "$spec"
+            file="$name-$version.tar.gz"
+            asset="$(printf '%s_%s_linux_amd64.tar.gz' "$name" "$version")"
+            curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 180 \
+              "https://github.com/anchore/$name/releases/download/v$version/$asset" -o "$file"
+            printf '%s  %s\n' "$digest" "$file" | sha256sum --strict -c -
+            tar -xOzf "$file" "$name" > "bin/$name"
+            chmod 700 "bin/$name"
+            "bin/$name" version > "report/$name-version.txt"
+          done
+      - name: Inventory verified wheel contents with Syft
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-assurance"
+          cd "$work"
+          export SYFT_CHECK_FOR_APP_UPDATE=false
+          bin/syft "dir:$work/wheels" -o syft-json=sbom.syft.json -o cyclonedx-json=sbom.cdx.json > syft.log 2>&1
+          python - <<'PY'
+          import json, pathlib, re
+          def norm(n): return re.sub(r"[-_.]+", "-", n).lower()
+          expected = {(c["name"], c["version"]) for c in json.load(open("report/preparation.json"))["components"]}
+          data = json.load(open("sbom.syft.json"))
+          actual = {(norm(c["name"]), c["version"]) for c in data["artifacts"] if c.get("type") == "python"}
+          missing = expected - actual
+          report = {"expected_python_distributions": len(expected), "matched_python_distributions": len(expected & actual),
+                    "missing_python_distributions": len(missing), "catalogued_components": len(data["artifacts"]),
+                    "commercial_release_authorized": False}
+          pathlib.Path("report/syft-summary.json").write_text(json.dumps(report, indent=2) + "\n")
+          print(json.dumps(report))
+          assert not missing, "Incomplete Python component coverage"
+          assert json.load(open("sbom.cdx.json"))["bomFormat"] == "CycloneDX"
+          PY
+      - name: Evaluate vulnerability intelligence with Grype
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-assurance"
+          cd "$work"
+          export GRYPE_CHECK_FOR_APP_UPDATE=false GRYPE_DB_VALIDATE_AGE=true
+          bin/grype db update > grype-db.log 2>&1
+          bin/grype db status -o json > report/grype-db-status.json 2>&1
+          bin/grype sbom:sbom.syft.json -o json > vulnerabilities.json 2> grype.log
+          python - <<'PY'
+          import collections, json, pathlib
+          data = json.load(open("vulnerabilities.json"))
+          matches = data["matches"]
+          counts = collections.Counter(m["vulnerability"].get("severity", "Unknown") for m in matches)
+          report = {"match_records": len(matches), "severity_counts": dict(counts),
+                    "ignored_match_records": len(data.get("ignoredMatches", [])),
+                    "commercial_release_authorized": False,
+                    "interpretation": "Scanner matches require independent applicability and patch-provenance review."}
+          pathlib.Path("report/grype-summary.json").write_text(json.dumps(report, indent=2) + "\n")
+          print(json.dumps(report))
+          PY
+      - name: Evaluate declared licenses with Grant
+        if: success() || failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-assurance"
+          cd "$work"
+          test -s sbom.syft.json
+          bin/grant list sbom.syft.json -o json > licenses.json 2> grant.log
+          python - <<'PY'
+          import hashlib, json, pathlib
+          p = pathlib.Path("licenses.json")
+          data = json.loads(p.read_bytes())
+          assert isinstance(data, (dict, list))
+          report = {"license_report_generated": True, "report_sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+                    "top_level_record_count": len(data), "license_clearance_established": False,
+                    "commercial_release_authorized": False}
+          pathlib.Path("report/grant-summary.json").write_text(json.dumps(report, indent=2) + "\n")
+          print(json.dumps(report))
+          PY
+      - name: Retain aggregate evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: isolated-open-source-assurance-summary
+          path: ${{ runner.temp }}/jireh-assurance/report/
+          retention-days: 7
+          if-no-files-found: warn
