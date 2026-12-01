@@ -6,6 +6,7 @@ on:
     types: [opened, synchronize, reopened, edited, ready_for_review]
     paths:
       - ".github/workflows/browser-demo.yml"
+      - ".github/workflows/release-bundle.yml"
       - "scripts/run_local_browser_demo.py"
       - "scripts/verify_local_browser_demo.py"
       - "scripts/verify_authenticated_customer_portal.py"
@@ -19,6 +20,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/browser-demo.yml"
+      - ".github/workflows/release-bundle.yml"
       - "scripts/run_local_browser_demo.py"
       - "scripts/verify_local_browser_demo.py"
       - "scripts/verify_authenticated_customer_portal.py"

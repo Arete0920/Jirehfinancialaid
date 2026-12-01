@@ -41,6 +41,50 @@ class EngineeringAssuranceTests(unittest.TestCase):
                          ["PASS", "PENDING", "NOT PASSED", "NOT PASSED", "NOT OBSERVED"])
         self.assertFalse(result["all_listed_checks_pass"])
 
+    def test_bundle_admission_requires_six_independent_contexts(self):
+        indices = [index for index, (name, _, _) in enumerate(assurance.CONTEXTS)
+                   if name in assurance.BUNDLE_PREREQUISITES]
+        self.assertEqual(len(indices), 6)
+        runs = [self.check(index) for index in indices]
+        self.assertEqual(assurance.bundle_prerequisite_state(self.report(*runs)), "READY")
+        self.assertFalse(self.report(*runs)["all_listed_checks_pass"])
+        self.assertEqual(assurance.bundle_prerequisite_state(self.report(*runs[:-1])), "PENDING")
+        for conclusion in ("failure", "skipped", "cancelled"):
+            bad = self.check(indices[0], conclusion=conclusion)
+            self.assertEqual(assurance.bundle_prerequisite_state(self.report(bad, *runs[1:])), "HELD")
+        self.assertEqual(assurance.bundle_prerequisite_state(
+            self.report(self.check(indices[0], app={"id": 999}), *runs[1:])), "PENDING")
+        self.assertEqual(assurance.bundle_prerequisite_state(
+            self.report(*runs, self.check(indices[0], id=999))), "HELD")
+
+    def test_automatic_admission_waits_for_pending_and_fails_closed_on_timeout(self):
+        indices = [index for index, (name, _, _) in enumerate(assurance.CONTEXTS)
+                   if name in assurance.BUNDLE_PREREQUISITES]
+        passing = [self.check(index) for index in indices]
+        pending = [self.check(indices[0], status="in_progress", conclusion=None), *passing[1:]]
+        calls = []
+        clock = [0]
+
+        def fetch(repo, sha, token):
+            self.assertEqual((repo, sha, token), (self.repo, self.sha, "fixture"))
+            runs = pending if not calls else passing
+            calls.append(True)
+            return {"total_count": len(runs), "check_runs": runs}
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        state, _ = assurance.automatic_bundle_admission(
+            self.repo, self.sha, "fixture", wait_seconds=30, fetch=fetch,
+            sleep=sleep, monotonic=lambda: clock[0])
+        self.assertEqual(state, "READY")
+        self.assertEqual(len(calls), 2)
+        state, _ = assurance.automatic_bundle_admission(
+            self.repo, self.sha, "fixture", wait_seconds=0,
+            fetch=lambda *_: {"total_count": len(pending), "check_runs": pending},
+            sleep=sleep, monotonic=lambda: clock[0])
+        self.assertEqual(state, "PENDING")
+
     def test_wrong_app_does_not_satisfy_expected_context(self):
         result = self.report(self.check(app={"id": 999}))
         self.assertEqual(result["checks"][0]["state"], "NOT OBSERVED")
