@@ -280,3 +280,39 @@ class WorkspaceQuestionnaireContributorTests(TestCase):
                     "school-question-example-checklist-version": "v1",
                 }).status_code, 400)
         self.assertFalse(SyntheticQuestionnaireDraft.objects.exists())
+
+    def test_submitted_detailed_readback_preserves_reported_values_on_each_review_surface(self):
+        from django.template.loader import render_to_string
+        from jireh.financial_aid.detailed_financial_profile import PROFILE_VERSION
+        from .workspace_amendments import _proposal_sections
+
+        # Readback uses saved evidence only: do not resolve new financial values,
+        # infer missing expenses as zero, or multiply a monthly rent by twelve.
+        answers = {"financial_profile": {
+            "version": PROFILE_VERSION, "reporting_year": 2026,
+            "housing": {"tenure": "RENT", "rent_monthly": 175000},
+            "income": {"wages": 4000000, "interest_dividends": 0},
+            "expenses": {"medical": 12345},
+        }}
+        sections = _proposal_sections(answers, self.draft)
+        context = {"submitted": True, "household": self.draft.household,
+                   "year": self.draft.academic_year, "school": self.draft.school,
+                   "application_id": self.draft.pk}
+        cases = (
+            {"mode": "questionnaire", "submitted_sections": sections},
+            {"mode": "review", "review": {"sections": sections}},
+            {"mode": "amendment_proposal", "proposal_sections": sections},
+            {"mode": "amendment_request", "request_sections": sections},
+        )
+        for case in cases:
+            with self.subTest(mode=case["mode"]):
+                rendered = render_to_string("jireh/customer_workspace.html", context | case)
+                for expected in ("Monthly rent (USD)", "$1,750.00", "$40,000.00",
+                                 "$0.00", "$123.45"):
+                    self.assertIn(expected, rendered)
+                self.assertNotIn("$21,000.00", rendered)
+                self.assertNotIn("No saved rows.", rendered)
+        self.assertEqual(_proposal_sections({}, self.draft),
+                         [{"name": section, "rows": []}
+                          for section in ("Income", "Assets", "Liabilities", "Expenses")])
+
