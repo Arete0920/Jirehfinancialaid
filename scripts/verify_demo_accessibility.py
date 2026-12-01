@@ -17,6 +17,8 @@ from urllib.request import urlopen
 from verify_local_browser_demo import BASE, ROOT, wait_for_demo
 
 VERSION = "4.14.1"
+EXPECTED_INTEGRITY = "sha512-FHfa+lmNjQZfJz1q8wKqIDwC6DExcHt/pkjNQb09a3NPjCKg2rhu5qb2S4r76ASyFNNtuFooJpZe37OgudVGtQ=="
+EXPECTED_SCRIPT_SHA256 = "29348999450cdf2849a8e70b7912fc2da85a849da39c0d0d5394f51d4a9ed95c"
 REGISTRY = "https://registry.npmjs.org/axe-core"
 TARBALL = REGISTRY + "/-/axe-core-" + VERSION + ".tgz"
 LIMIT = 16 * 1024 * 1024
@@ -39,6 +41,7 @@ def acquire():
     dist = meta["dist"]
     assert dist["tarball"] == TARBALL
     assert re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", dist["integrity"])
+    assert dist["integrity"] == EXPECTED_INTEGRITY, "Previously verified scanner distribution changed"
     raw = fetch(TARBALL)
     assert hashlib.sha512(raw).digest() == base64.b64decode(dist["integrity"][7:], validate=True)
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
@@ -47,10 +50,11 @@ def acquire():
         with archive.extractfile(matches[0]) as stream:
             script = stream.read(LIMIT + 1)
         assert len(script) == matches[0].size
+    assert hashlib.sha256(script).hexdigest() == EXPECTED_SCRIPT_SHA256
     return script.decode("utf-8"), {
         "version": VERSION, "registry_integrity": dist["integrity"],
         "script_sha256": hashlib.sha256(script).hexdigest(),
-        "integrity_scope": "exact release and publisher registry metadata verified at execution; no independently pre-pinned digest"
+        "integrity_scope": "exact release and registry integrity pinned to verified prior evidence artifact"
     }
 
 
@@ -62,21 +66,33 @@ def local_only(route):
         route.abort()
 
 
-def scan(page, source, label, results):
+def scan(page, source, label, results, *, diagnostic=False):
     assert page.url.startswith(BASE + "/")
     for width in (1280, 390):
         page.set_viewport_size({"width": width, "height": 900})
         if page.evaluate("typeof window.axe === 'undefined'"):
             page.evaluate(source)
         assert page.evaluate("window.axe.version") == VERSION
-        data = page.evaluate("""async tags => {
+        data = page.evaluate("""async ({tags, diagnostic}) => {
           const r = await window.axe.run(document, {runOnly: {type: 'tag', values: tags}});
           const compact = rules => rules.map(x => ({
               rule: x.id, impact: x.impact, affected_nodes: x.nodes.length
           }));
+          const details = diagnostic ? r.violations.flatMap(rule => rule.nodes.map(node => ({
+              rule: rule.id,
+              target: node.target,
+              checks: [...node.any, ...node.all, ...node.none].map(check => ({
+                  id: check.id,
+                  foreground: check.data?.fgColor ?? null,
+                  background: check.data?.bgColor ?? null,
+                  contrast_ratio: check.data?.contrastRatio ?? null,
+                  expected_ratio: check.data?.expectedContrastRatio ?? null
+              }))
+          }))) : [];
           return {passes: r.passes.length, violations: compact(r.violations),
-                  manual_review: compact(r.incomplete), inapplicable: r.inapplicable.length};
-        }""", TAGS)
+                  manual_review: compact(r.incomplete), inapplicable: r.inapplicable.length,
+                  contrast_details: details};
+        }""", {"tags": TAGS, "diagnostic": diagnostic})
         assert data["passes"] or data["violations"], "No applicable rules evaluated"
         results.append({"state": label, "width": width, **data})
         print(json.dumps({"state": label, "width": width,
@@ -85,7 +101,7 @@ def scan(page, source, label, results):
     page.set_viewport_size({"width": 1280, "height": 900})
 
 
-def survey(source, results):
+def survey(source, results, *, presenter_only=False):
     from playwright.sync_api import sync_playwright, expect
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 8765))
@@ -111,7 +127,11 @@ def survey(source, results):
 
             response = page.goto(BASE + "/local-demo/")
             assert response is not None and response.status == 200
-            audit("presenter-guide")
+            scan(page, source, "presenter-guide", results, diagnostic=True)
+            if presenter_only:
+                context.close()
+                browser.close()
+                return
             response = page.goto(BASE + "/workspace/")
             assert response is not None and response.status == 200
             expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
@@ -180,12 +200,14 @@ def survey(source, results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--presenter-only", action="store_true",
+                        help="Investigate the initial static fictional presenter screen only.")
     args = parser.parse_args()
     source, provenance = acquire()
     results = []
     complete = False
     try:
-        survey(source, results)
+        survey(source, results, presenter_only=args.presenter_only)
         complete = True
     finally:
         args.report.parent.mkdir(parents=True, exist_ok=True)
@@ -195,6 +217,7 @@ def main():
             "violation_rule_occurrences": sum(len(x["violations"]) for x in results),
             "manual_review_rule_occurrences": sum(len(x["manual_review"]) for x in results),
             "scope": "fictional loopback demo; no live data or paid submission",
+            "presenter_only": args.presenter_only,
             "accessibility_conformance_established": False,
             "commercial_release_authorized": False
         }, indent=2) + "\n")

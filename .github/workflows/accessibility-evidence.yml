@@ -23,13 +23,13 @@ jobs:
           python -m pip install --only-binary=:all: --require-hashes -r requirements.txt -r requirements-webauthn-ci.txt
           python -m pip install --only-binary=:all: "playwright==1.65.2"
           python -m playwright install --with-deps chromium
-      - name: Survey fictional family and director screens
+      - name: Investigate known presenter contrast finding
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/accessibility-evidence"
           git rev-parse HEAD > "$RUNNER_TEMP/accessibility-evidence/source-sha.txt"
-          python scripts/verify_demo_accessibility.py --report "$RUNNER_TEMP/accessibility-evidence/axe-summary.json"
+          python scripts/verify_demo_accessibility.py --presenter-only --report "$RUNNER_TEMP/accessibility-evidence/axe-summary.json"
       - name: Retain aggregate diagnostic evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
