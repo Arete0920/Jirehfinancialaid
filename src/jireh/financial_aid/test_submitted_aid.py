@@ -37,7 +37,8 @@ from .submitted_aid import (
 from .submitted_aid_policy import (
     SubmittedAidBucketEvidence, SubmittedAidError, SubmittedAidFixture, SubmittedAidStudent, fixture_digest,
     household_cost_supported, project_questionnaire_policy, validate_policy, validate_detailed_policy_attachment,
-    canonical, policy_digest,
+    canonical, policy_digest, detailed_candidate_source_digest, evaluate_detailed_submitted_candidate,
+    evaluate_fixture,
 )
 from .synthetic_amendments import (
     record_amendment_collection_consent, request_correction, request_withdrawal, review_amendment_request,
@@ -313,6 +314,89 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             with self.subTest(change=changes.index(change)), self.assertRaises(SubmittedAidError):
                 self.next_policy(payload)
         self.assertEqual(SyntheticAidPolicyRevision.objects.count(), 1)
+
+    def test_detailed_candidate_reuses_all_five_buckets_without_award_authority(self):
+        from .detailed_financial_profile import PROFILE_VERSION
+        from .detailed_financial_treatment import (
+            DetailedFieldTreatment, DetailedFinancialTreatmentPolicy, detailed_treatment_digest,
+            detailed_treatment_paths, detailed_treatment_payload,
+        )
+        from .synthetic_final_submission import snapshot_evidence
+
+        # Construct detailed fictional evidence for an isolated evaluator.
+        # The persisted original remains a legacy submission; do not mutate it
+        # or mistake this candidate for an accepted submitted assessment.
+        evidence = snapshot_evidence(self.original, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+        evidence["answers"] = {"financial_profile": {
+            "version": PROFILE_VERSION, "reporting_year": 2026,
+            "circumstances": {"income_changed": "NO", "sources_distinct": "YES"},
+            "income": {"wages": 4567890},
+            "expenses": {"electricity": 120000},
+        }}
+        treatment = DetailedFinancialTreatmentPolicy(
+            str(self.scope["school_id"]), str(self.scope["academic_year_id"]),
+            "fictional-bucket-candidate-v1", 2026, date(2026, 6, 30),
+            "CAP_AT_ASSET_VALUE", "EXPLICIT_VALUES_ONLY",
+            tuple(DetailedFieldTreatment(path, "INCOME" if path == "income.wages" else "INFORMATIONAL")
+                  for path, _ in detailed_treatment_paths()),
+        )
+        attachment = {"schema": "fictional-detailed-treatment-attachment-v1",
+                      "parent_policy_id": str(self.policy_record.pk),
+                      "parent_policy_sha256": policy_digest(self.payload),
+                      "treatment": detailed_treatment_payload(treatment),
+                      "treatment_sha256": detailed_treatment_digest(treatment)}
+        attachment_digest = sha256(canonical(attachment)).hexdigest()
+        source = detailed_candidate_source_digest(
+            fixture=self.aid_fixture, evidence=evidence, attachment_sha256=attachment_digest)
+        students = tuple(replace(student, buckets=tuple(
+            replace(row, source_sha256=source) if row.bucket == "need" else row
+            for row in student.buckets)) for student in self.aid_fixture.students)
+        fixture = replace(self.aid_fixture, students=students)
+        arguments = dict(payload=self.payload, attachment=attachment,
+                         expected_policy_sha256=attachment["parent_policy_sha256"],
+                         expected_attachment_sha256=attachment_digest,
+                         fixture=fixture, expected_fixture_sha256=fixture_digest(fixture),
+                         expected_source_sha256=source, evidence=evidence,
+                         plan=self.plan.as_plan(), at=timezone.now(), catalog=self.catalog)
+        candidate = evaluate_detailed_submitted_candidate(**arguments)
+        self.assertTrue(candidate.requires_school_authorization)
+        self.assertEqual(candidate.result["schema"], "fictional-detailed-submitted-candidate-v1")
+        self.assertTrue(candidate.result["ready"])
+        self.assertEqual([row["recommendation_cents"] for row in candidate.result["students"][0]["buckets"]],
+                         [100000, 10000, 0, 15000, 20000])
+        self.assertEqual(candidate.derived["financial_totals"],
+                         {"income": 4567890, "assets": 0, "liabilities": 0, "expenses": 0})
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+        self.assertNotIn("financial_profile", snapshot_evidence(
+            self.original, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)["answers"])
+        # Legacy submitted evaluator refuses the expanded profile.
+        with self.assertRaises(SubmittedAidError):
+            evaluate_fixture(**{name: arguments[name] for name in ("payload", "fixture", "evidence",
+                                                                  "plan", "at", "catalog")})
+        for invalid in ({"expected_attachment_sha256": "0" * 64}, {"expected_source_sha256": "0" * 64},
+                        {"expected_fixture_sha256": "0" * 64}):
+            with self.assertRaises(SubmittedAidError):
+                evaluate_detailed_submitted_candidate(**(arguments | invalid))
+        changed = deepcopy(evidence)
+        changed["answers"]["financial_profile"]["income"]["wages"] += 100
+        with self.assertRaises(SubmittedAidError):
+            evaluate_detailed_submitted_candidate(**(arguments | {"evidence": changed}))
+        # Even a refreshed source digest cannot reuse the old verified need assertion.
+        refreshed = detailed_candidate_source_digest(
+            fixture=fixture, evidence=changed, attachment_sha256=attachment_digest)
+        with self.assertRaises(SubmittedAidError):
+            evaluate_detailed_submitted_candidate(**(arguments | {
+                "evidence": changed, "expected_source_sha256": refreshed}))
+        # Withholding a need verification must withhold every award recommendation.
+        withheld = replace(fixture, students=tuple(replace(student, buckets=tuple(
+            replace(row, state="unverified", verified_at=None, verified_by_user_id=None)
+            if row.bucket == "need" else row for row in student.buckets)) for student in fixture.students))
+        unavailable = evaluate_detailed_submitted_candidate(**(arguments | {
+            "fixture": withheld, "expected_fixture_sha256": fixture_digest(withheld)}))
+        self.assertFalse(unavailable.result["ready"])
+        self.assertTrue(all(row["recommendation_cents"] is None
+                            for row in unavailable.result["students"][0]["buckets"]))
 
     def test_detailed_attachment_binds_parent_school_year_and_valuation(self):
         from .detailed_financial_treatment import (

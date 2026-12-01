@@ -3,6 +3,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, fields
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
+from hmac import compare_digest
 import json
 from re import fullmatch
 from types import SimpleNamespace
@@ -422,7 +423,111 @@ def evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog):
         raise SubmittedAidError("submitted_aid_calculation_unavailable") from None
 
 
-def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog):
+def detailed_candidate_source_digest(*, fixture, evidence, attachment_sha256):
+    """Content identity for authorized fictional source evidence, not a signature.
+
+    This value is for a private verification fixture, not a public API or
+    a substitute for independently verified evidence and staff authority.
+    """
+    if type(fixture) is not SubmittedAidFixture:
+        fail("fixture_invalid")
+    digest_value(attachment_sha256)
+    if type(evidence) is not dict or any(name not in evidence for name in (
+            "answers", "children", "documents", "school_questions")):
+        fail("detailed_candidate_source_invalid")
+    answers = evidence["answers"]
+    if (type(answers) is not dict or "financial_profile" not in answers
+            or any(answers.get(section) for section in _SECTIONS)
+            or set(answers) - {*_SECTIONS, "financial_profile", "household", "school_questions"}):
+        fail("detailed_candidate_source_invalid")
+    for name in ("children", "documents", "school_questions"):
+        if type(evidence[name]) is not list:
+            fail("detailed_candidate_source_invalid")
+    scope = {name: str(uuid_value(getattr(fixture, name))) for name in (
+        "school_id", "academic_year_id", "household_id", "application_id",
+        "submission_id", "policy_id", "plan_id",
+    )}
+    return sha256(canonical({
+        "schema": "fictional-detailed-candidate-source-v1",
+        "scope": scope, "source_version": integer(fixture.source_version, 1),
+        "attachment_sha256": attachment_sha256,
+        "evidence": {name: evidence[name] for name in (
+            "answers", "children", "documents", "school_questions")},
+    })).hexdigest()
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class DetailedSubmittedCandidate:
+    result: dict
+    valid_until: datetime
+    derived: dict
+    requires_school_authorization: bool = True
+
+
+def evaluate_detailed_submitted_candidate(*, payload, attachment, expected_policy_sha256,
+                                         expected_attachment_sha256, fixture,
+                                         expected_fixture_sha256, expected_source_sha256,
+                                         evidence, plan, at, catalog):
+    """Reuse the five-bucket evaluator for an isolated detailed candidate.
+
+    The caller must supply independently established digests, exact frozen
+    evidence, scoped verified fixtures and the plan. No application or award
+    record is written, no authority is granted, and the candidate's schema
+    cannot be used as a published submitted-assessment result.
+    """
+    from .detailed_financial_treatment import project_detailed_finances
+
+    try:
+        digest_value(expected_fixture_sha256)
+        digest_value(expected_source_sha256)
+        if not compare_digest(fixture_digest(fixture), expected_fixture_sha256):
+            fail("fixture_changed")
+        treatment = validate_detailed_policy_attachment(
+            attachment, parent_policy_payload=payload, parent_policy_id=fixture.policy_id,
+            expected_parent_sha256=expected_policy_sha256,
+            expected_attachment_sha256=expected_attachment_sha256,
+            school_id=fixture.school_id, academic_year_id=fixture.academic_year_id,
+        )
+        source_digest = detailed_candidate_source_digest(
+            fixture=fixture, evidence=evidence, attachment_sha256=expected_attachment_sha256)
+        if not compare_digest(source_digest, expected_source_sha256):
+            fail("detailed_candidate_source_changed")
+        # A ready current need-evidence assertion must identify these exact
+        # answers, documents, source version and treatment. Older assertions
+        # remain stale under the existing evaluator, never a current basis.
+        for student in fixture.students:
+            if type(student) is not SubmittedAidStudent or type(student.buckets) is not tuple:
+                fail("evidence_invalid")
+            for row in student.buckets:
+                if type(row) is not SubmittedAidBucketEvidence:
+                    fail("evidence_invalid")
+                if (row.bucket == "need" and row.state in ("ready", "ineligible")
+                        and row.bound_submission_version == fixture.source_version
+                        and row.source_sha256 != source_digest):
+                    fail("detailed_candidate_source_changed")
+        profile = evidence["answers"]["financial_profile"]
+        totals = project_detailed_finances(
+            profile=profile, policy=treatment,
+            expected_policy_sha256=attachment["treatment_sha256"],
+            school_id=str(fixture.school_id), academic_year_id=str(fixture.academic_year_id),
+            sources_distinct=profile.get("circumstances", {}).get("sources_distinct") == "YES",
+        )
+        result, valid_until, derived = _evaluate_fixture(
+            payload=payload, fixture=fixture, evidence=evidence, plan=plan, at=at,
+            catalog=catalog, detailed_totals=totals,
+        )
+    except (CandidateAssessmentError, QuestionnaireValidationError, AnnualSchoolPlanError,
+            TypeError, KeyError, AttributeError):
+        raise SubmittedAidError("submitted_aid_detailed_candidate_unavailable") from None
+    result = {**result, "schema": "fictional-detailed-submitted-candidate-v1"}
+    return DetailedSubmittedCandidate(result, valid_until, {
+        **derived, "source_sha256": source_digest,
+        "attachment_sha256": expected_attachment_sha256,
+        "treatment_sha256": attachment["treatment_sha256"],
+    })
+
+
+def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog, detailed_totals=None):
     """Recompute exact recommendations from submitted answers and explicit allocations."""
     from .saved_fictional_need import _financial_totals
 
@@ -467,8 +572,14 @@ def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog):
     if sum(row.allocated_sibling_discount_cents for row in students) != cost.discount_cents:
         fail("discount_allocation_invalid")
     policy, balance_date = project_questionnaire_policy(payload, member_ids=fixture.authorized_member_ids)
-    totals = _financial_totals(evidence["answers"], catalog=catalog,
-        context=SimpleNamespace(questionnaire_policy=policy, balance_date=balance_date))
+    if detailed_totals is None:
+        totals = _financial_totals(evidence["answers"], catalog=catalog,
+            context=SimpleNamespace(questionnaire_policy=policy, balance_date=balance_date))
+    else:
+        # Private path reached only through the candidate's validated
+        # projection. Never combine legacy rows with detailed balances.
+        totals = {"income": detailed_totals.income_cents, "assets": detailed_totals.assets_cents,
+                  "liabilities": detailed_totals.deductible_liabilities_cents, "expenses": 0}
     need_policy = payload["need"]
     region = resolve_fictional_hud_area(geography=fixture.geography, crosswalk=fixture.crosswalk,
         expected_hud_fiscal_year=need_policy["dataset_year"], expected_crosswalk_sha256=need_policy["crosswalk_sha256"])
