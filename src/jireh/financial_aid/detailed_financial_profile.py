@@ -1,0 +1,190 @@
+"""Versioned fictional detailed intake. No assessment or deduction rules."""
+from datetime import date
+
+from .questionnaire_validation import QuestionnaireValidationError
+
+PROFILE_VERSION = "fictional-financial-detail-v1"
+MAX_ROWS = 32
+MAX_CENTS = 100_000_000
+YES_NO = ("YES", "NO")
+PROPERTY_FIELDS = {
+    "property_type": ("choice", "Property type", ("RENTAL", "VACATION", "LAND", "OTHER")),
+    "purchase_year": ("year", "Year purchased"),
+    "purchase_price": ("money", "Purchase price (USD)"),
+    "market_value": ("balance", "Current market value (USD)"),
+    "mortgage_balance": ("balance", "Remaining mortgage principal (USD)"),
+    "equity_loan_balance": ("balance", "Home equity loan balance (USD)"),
+    "balance_date": ("date", "Date of property and loan balances"),
+    "mortgage_monthly": ("money", "Monthly mortgage payment (USD)"),
+    "mortgage_interest_annual": ("money", "Annual mortgage interest (USD)"),
+    "property_tax_annual": ("money", "Annual property taxes (USD)"),
+    "insurance_annual": ("money", "Annual property insurance (USD)"),
+    "tax_in_mortgage": ("choice", "Are property taxes included in the mortgage?", YES_NO),
+    "insurance_in_mortgage": ("choice", "Is insurance included in the mortgage?", YES_NO),
+    "hoa_monthly": ("money", "Monthly HOA or association dues (USD)"),
+    "refinanced": ("choice", "Has this property been refinanced?", YES_NO),
+    "refinance_year": ("year", "Year refinanced"),
+    "refinance_amount": ("money", "Refinanced amount (USD)"),
+}
+HOUSING_FIELDS = {
+    "tenure": ("choice", "Do you own or rent your home?", ("OWN", "RENT", "SHARED", "OTHER")),
+    **{key: val for key, val in PROPERTY_FIELDS.items() if key != "property_type"},
+    "rent_monthly": ("money", "Monthly rent (USD)"),
+    "renters_insurance_annual": ("money", "Annual renters insurance (USD)"),
+    "utilities_in_rent": ("choice", "Are utilities included in rent?", YES_NO),
+    "housing_assistance_monthly": ("money", "Monthly housing assistance (USD)"),
+}
+OWNER_FIELDS = frozenset(PROPERTY_FIELDS) - {"property_type"}
+RENTER_FIELDS = frozenset(("rent_monthly", "renters_insurance_annual", "utilities_in_rent"))
+VEHICLE_FIELDS = {
+    "ownership": ("choice", "How is this vehicle held?", ("OWNED", "FINANCED", "LEASED")),
+    "make_model": ("text", "Make and model (fictional only)"),
+    "model_year": ("year", "Model year"),
+    "market_value": ("balance", "Estimated vehicle value (USD)"),
+    "loan_balance": ("balance", "Remaining vehicle loan (USD)"),
+    "balance_date": ("date", "Date of vehicle and loan balances"),
+    "payment_monthly": ("money", "Monthly loan or lease payment (USD)"),
+}
+
+
+def annual_fields(labels):
+    return {key: ("money", label + " (annual USD)") for key, label in labels.items()}
+
+
+def balance_fields(labels):
+    return {key: ("balance", label + " (USD)") for key, label in labels.items()}
+
+
+EXPENSE_FIELDS = annual_fields({
+    "electricity": "Electricity", "heating": "Heating fuel or gas",
+    "water_sewer": "Water and sewer", "trash": "Waste collection",
+    "phone_internet": "Telephone and internet",
+    "auto_insurance": "Automobile insurance", "fuel": "Vehicle fuel",
+    "vehicle_maintenance": "Vehicle maintenance and registration",
+    "public_transport": "Public transportation",
+    "groceries": "Groceries and household necessities", "clothing": "Clothing",
+    "life_insurance": "Life insurance", "health_insurance": "Health insurance paid by household",
+    "medical": "Unreimbursed medical, dental and vision expenses",
+    "childcare": "Childcare", "eldercare": "Eldercare",
+    "dependent_support": "Support for other dependents",
+    "child_support_paid": "Child support paid", "alimony_paid": "Alimony paid",
+    "federal_taxes": "Federal income taxes", "state_local_taxes": "State and local income taxes",
+    "retirement_contributions": "Retirement contributions",
+    "tuition": "Education and tuition expenses for other dependents",
+    "charitable_giving": "Charity and church giving",
+    "other_loan_payments": "Other loan payments", "other": "Other household expenses",
+})
+INCOME_FIELDS = annual_fields({
+    "wages": "Gross wages and salaries", "business": "Business or self-employment income",
+    "interest_dividends": "Interest and dividends", "capital_gains": "Capital gains",
+    "rental": "Rental income", "trust": "Trust and inheritance distributions",
+    "retirement": "Retirement income", "social_security": "Social Security benefits",
+    "disability": "Disability benefits", "unemployment": "Unemployment benefits",
+    "child_support": "Child support received", "alimony": "Alimony received",
+    "gifts": "Gifts and third-party support", "other": "Other income",
+})
+ASSET_FIELDS = {
+    "balance_date": ("date", "Date of account balances"),
+    **balance_fields({
+        "checking": "Checking accounts", "savings": "Savings and money market accounts",
+        "cds": "Certificates of deposit", "investments": "Stocks, bonds and securities",
+        "trusts": "Trusts and inheritance assets", "retirement": "Retirement accounts",
+        "education_savings": "Education savings including 529 accounts",
+        "business": "Business assets", "other": "Other assets (exclude real estate and vehicles)",
+    }),
+}
+DEBT_FIELDS = {
+    "balance_date": ("date", "Date of debt balances"),
+    **balance_fields({
+        "credit_cards": "Credit card balances", "personal_loans": "Personal loans",
+        "student_loans": "Education loans", "other": "Other debt (exclude mortgages and vehicle loans)",
+    }),
+}
+GROUPS = {
+    "housing": ("Housing", HOUSING_FIELDS, False),
+    "properties": ("Other real estate", PROPERTY_FIELDS, True),
+    "vehicles": ("Vehicles", VEHICLE_FIELDS, True),
+    "expenses": ("Household expenses", EXPENSE_FIELDS, False),
+    "income": ("Income details", INCOME_FIELDS, False),
+    "assets": ("Savings and investments", ASSET_FIELDS, False),
+    "debts": ("Other debts", DEBT_FIELDS, False),
+}
+
+
+def _invalid():
+    raise QuestionnaireValidationError("detailed_profile_invalid")
+
+
+def _validate_row(row, fields, year):
+    if type(row) is not dict or not row or set(row) - set(fields):
+        _invalid()
+    for key, value in row.items():
+        kind = fields[key][0]
+        if kind in ("money", "balance"):
+            if type(value) is not int or not 0 <= value <= MAX_CENTS:
+                _invalid()
+        elif kind == "choice":
+            if type(value) is not str or value not in fields[key][2]:
+                _invalid()
+        elif kind == "year":
+            if type(value) is not int or not 1900 <= value <= year + 1:
+                _invalid()
+        elif kind == "text":
+            if type(value) is not str or not 1 <= len(value) <= 80 or value != value.strip() or not value.isprintable():
+                _invalid()
+        elif kind == "date":
+            try:
+                if type(value) is not str or date.fromisoformat(value).isoformat() != value:
+                    _invalid()
+            except (TypeError, ValueError):
+                _invalid()
+        else:
+            _invalid()
+    if any(fields[key][0] == "balance" for key in row) and "balance_date" not in row:
+        _invalid()
+
+
+def _property_rules(row):
+    if row.get("refinanced") != "YES" and {"refinance_year", "refinance_amount"} & row.keys():
+        _invalid()
+    if "purchase_year" in row and row.get("refinance_year", row["purchase_year"]) < row["purchase_year"]:
+        _invalid()
+
+
+def validate_detailed_profile(profile, *, reporting_year=None):
+    if type(profile) is not dict or set(profile) - {"version", "reporting_year", *GROUPS}:
+        _invalid()
+    year = profile.get("reporting_year")
+    if (profile.get("version") != PROFILE_VERSION or type(year) is not int
+            or not 1900 <= year <= 9998 or (reporting_year is not None and year != reporting_year)):
+        _invalid()
+    for key, (_, fields, repeat) in GROUPS.items():
+        if key not in profile:
+            continue
+        value = profile[key]
+        if repeat:
+            if type(value) is not list or not 1 <= len(value) <= MAX_ROWS:
+                _invalid()
+            rows = value
+        else:
+            rows = [value]
+        for row in rows:
+            _validate_row(row, fields, year)
+            if key == "housing":
+                tenure = row.get("tenure")
+                if (tenure is None or tenure != "OWN" and row.keys() & OWNER_FIELDS
+                        or tenure != "RENT" and row.keys() & RENTER_FIELDS):
+                    _invalid()
+                _property_rules(row)
+            elif key == "properties":
+                if "property_type" not in row:
+                    _invalid()
+                _property_rules(row)
+            elif key == "vehicles":
+                if not {"ownership", "make_model", "model_year"} <= row.keys():
+                    _invalid()
+                if row["ownership"] in ("OWNED", "LEASED") and row.get("loan_balance", 0) != 0:
+                    _invalid()
+                if row["ownership"] == "LEASED" and "market_value" in row:
+                    _invalid()
+    return profile

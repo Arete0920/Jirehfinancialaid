@@ -81,6 +81,8 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         if read_synthetic_document(**scope, document_id=row.pk, backend=_backend()) not in _ALLOWED_FIXTURES:
             raise FictionalReviewError("review_document_unverified")
     reasons = []
+    if "financial_profile" in answers:
+        reasons.append("The detailed financial profile is a rehearsal only. Assessment and submission require an approved financial treatment policy.")
     if not children:
         reasons.append("Select at least one child for this rehearsal.")
     if any(not section["rows"] for section in sections):

@@ -367,6 +367,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p>Work through the financial questions one section at a time. Have your income information, account balances and household expenses nearby.</p>
 <p class="muted">Fictional reporting year {{ reporting_year }}. Use fictional information only. This is a partial rehearsal, not approved financial policy or verified financial information.</p>
 {% if not amendment_editor %}<p id="questionnaire-revision" class="tag">Saved revision: {{ saved_revision }}</p>{% endif %}
+{% if detailed_profile_saved %}<p class="notice">Detailed intake saved. Assessment and submission unavailable until financial treatment is approved.</p>{% endif %}
 {% if questionnaire_error %}<p class="notice" role="alert">{{ questionnaire_error }}</p>{% endif %}
 <form method="post" id="questionnaire-form">{% csrf_token %}{% if amendment_editor %}{{ correction_form.as_p }}{% else %}{{ revision_form.revision }}{{ revision_form.policy_sha256 }}{% endif %}
 <nav id="questionnaire-navigation" aria-label="Financial questionnaire sections" hidden>
@@ -400,6 +401,21 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </div>
 <template data-empty-row><div class="financial-row">{{ group.formset.empty_form.as_p }}</div></template>
 <button type="button" class="secondary" data-add-row>Add {{ group.title|lower }} row</button>
+</section>
+{% endfor %}
+{% for detail in profile_groups %}
+<section class="panel" data-questionnaire-step="{{ detail.prefix }}" data-step-label="{{ detail.title }}"{% if detail.formset %} data-financial-section="{{ detail.prefix }}"{% endif %}>
+<h2 tabindex="-1">{{ detail.title }}</h2>
+<p class="notice">Detailed intake rehearsal — optional fictional answers. They are not included in an assessment. Saving them suspends review and submission until financial treatment is approved.</p>
+{% if detail.key == 'housing' %}<p>Select your housing arrangement. For a mortgage, indicate whether tax and insurance are included. Clear any amounts that no longer apply before changing housing status.</p>{% elif detail.key == 'vehicles' %}<p>Add each owned, financed or leased vehicle once. For leased vehicles, do not report the vehicle as an owned asset. Enter a date for reported balances.</p>{% elif detail.key == 'properties' %}<p>Add each property other than your primary residence once. Do not repeat the family home here.</p>{% elif detail.key == 'expenses' %}<p>Enter annual household-paid amounts. Do not repeat mortgage or vehicle loan payments, insurance or utilities already included elsewhere. Leave unknown amounts empty; enter zero only for a known zero.</p>{% elif detail.key == 'income' %}<p>Enter annual totals for reporting year {{ reporting_year }}. Do not count one source twice.</p>{% else %}<p>Enter balances once, using the date shown on your statements. Do not repeat real estate or vehicles.</p>{% endif %}
+{% if detail.formset %}
+{{ detail.formset.management_form }}{{ detail.formset.non_form_errors }}
+<div data-financial-rows>{% for form in detail.formset %}<div class="financial-row">{{ form.as_p }}</div>{% endfor %}</div>
+<template data-empty-row><div class="financial-row">{{ detail.formset.empty_form.as_p }}</div></template>
+<button type="button" class="secondary" data-add-row>{% if detail.key == 'vehicles' %}Add vehicle{% else %}Add property{% endif %}</button>
+{% else %}
+{{ detail.form.as_p }}
+{% endif %}
 </section>
 {% endfor %}
 {% if school_question_form.fields %}
@@ -782,6 +798,19 @@ for (const section of document.querySelectorAll("[data-financial-section]")) {
     total.value = String(index + 1);
     add.disabled = index + 1 >= limit;
   });
+}
+const tenure = document.getElementById("id_profile_housing-tenure");
+if (tenure) {
+  const fields = Array.from(document.querySelectorAll("[data-profile-tenure]"));
+  const syncHousing = () => {
+    for (const field of fields) {
+      const wrapper = field.closest("p");
+      if (wrapper) wrapper.hidden = field.dataset.profileTenure !== tenure.value && field.value === "";
+    }
+  };
+  tenure.addEventListener("change", syncHousing);
+  for (const field of fields) field.addEventListener("change", syncHousing);
+  syncHousing();
 }
 const questionnaire = document.getElementById("questionnaire-form");
 if (questionnaire) {

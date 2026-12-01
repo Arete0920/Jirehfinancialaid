@@ -96,6 +96,30 @@ class FictionalQuestionnaireStorageTests(TestCase):
         params.update(changes)
         return save_fictional_questionnaire(**params)
 
+    @override_settings(JIREH_DETAILED_PROFILE_REHEARSAL=True,
+                       ROOT_URLCONF="jireh.schools.customer_workspace_urls")
+    def test_detailed_profile_is_encrypted_versioned_and_preserved(self):
+        from .detailed_financial_profile import PROFILE_VERSION
+
+        profile = {"version": PROFILE_VERSION, "reporting_year": 2026,
+                   "housing": {"tenure": "RENT", "rent_monthly": 175000},
+                   "vehicles": [{"ownership": "OWNED", "make_model": "Sample fictional vehicle",
+                                 "model_year": 2021}],
+                   "expenses": {"electricity": 120000, "medical": 0}}
+        self.assertEqual(self.save(answers={**self.answers, "financial_profile": profile}), 1)
+        self.assertEqual(read_fictional_questionnaire(**self.scope())[1]["financial_profile"], profile)
+        row = SyntheticQuestionnaireDraft.objects.get(application=self.draft)
+        self.assertNotIn(b"Sample fictional vehicle", bytes(row.ciphertext))
+        self.assertEqual(self.save(revision=1), 2)
+        self.assertEqual(read_fictional_questionnaire(**self.scope())[1]["financial_profile"], profile)
+        with self.assertRaises(QuestionnaireValidationError):
+            self.save(revision=2, answers={**self.answers, "financial_profile": {
+                **profile, "housing": {"tenure": "RENT", "mortgage_monthly": 10000}}})
+        self.assertEqual(read_fictional_questionnaire(**self.scope())[0], 2)
+        with override_settings(JIREH_DETAILED_PROFILE_REHEARSAL=False):
+            with self.assertRaises(QuestionnaireValidationError):
+                self.save(revision=2)
+
     def test_save_resume_correct_clear_and_metadata_only_history(self):
         self.assertEqual(read_fictional_questionnaire(**self.scope()), (0, {}))
         self.assertEqual(self.save(), 1)
