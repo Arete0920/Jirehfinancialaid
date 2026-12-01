@@ -73,7 +73,7 @@ class DetailForm(forms.Form):
 
 
 def _initial(row, specs):
-    return {key: Decimal(value) / 100 if specs[key][0] in ("money", "balance") else value
+    return {key: (Decimal(value) / 100).quantize(Decimal("0.01")) if specs[key][0] in ("money", "balance") else value
             for key, value in row.items()}
 
 
