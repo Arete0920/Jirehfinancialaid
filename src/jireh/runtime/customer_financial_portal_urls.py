@@ -26,6 +26,7 @@ from jireh.schools.workspace_submitted_aid import (
     workspace_record_submitted_assessment, workspace_submitted_assessment, workspace_student_aid_decision,
 )
 from .customer_contributor_evidence import contributor_evidence
+from .customer_contributor_review import contributor_review
 from .customer_contributor_sessions import contributor_login, contributor_status
 from .customer_financial_policy import financial_profile_available, financial_scope_allowed
 from .customer_portal import _director_allowed, _family_allowed, portal_only
@@ -115,6 +116,8 @@ urlpatterns = [*portal_patterns,
          name="jireh_customer_contributor_status"),
     path("customer/contributor/<uuid:grant_id>/evidence/", portal_only(contributor_evidence),
          name="jireh_customer_contributor_evidence"),
+    path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/cases/<uuid:application_id>/private-evidence/<uuid:evidence_id>/",
+         signed_amendment_view(contributor_review), name="jireh_customer_contributor_review"),
     path(_SUBMITTED_AID + "assess/", signed_submitted_assessment(workspace_record_submitted_assessment),
          name="jireh_workspace_record_submitted_assessment"),
     path(_SUBMITTED_AID + "assessments/<uuid:assessment_id>/", signed_amendment_view(workspace_submitted_assessment),

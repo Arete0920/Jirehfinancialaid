@@ -16,6 +16,7 @@ from django.utils import timezone
 from jireh.runtime.customer_contributor_sessions import ContributorFixtureGrant, independent_contributor_review_required
 from jireh.schools.models import Household, HouseholdAccess
 from . import test_submitted_aid as fixtures
+from . import test_customer_director_sessions as sessions
 from .contributor_evidence_storage import read_private_contributor_evidence, save_private_contributor_evidence
 from .contributor_financial_evidence import ContributorEvidenceError
 from .detailed_financial_profile import PROFILE_VERSION
@@ -33,6 +34,14 @@ from .synthetic_questionnaire_storage import _policy_for_draft, save_fictional_q
 }))
 class PrivateContributorStorageTests(fixtures.SubmittedAidFixtureMixin, TestCase):
     staged_detailed_payload = fixtures.SubmittedAidTests.staged_detailed_payload
+    route = sessions.DirectorSessionTests.route
+    get = sessions.DirectorSessionTests.get
+    token = sessions.DirectorSessionTests.token
+    post = sessions.DirectorSessionTests.post
+    password = sessions.DirectorSessionTests.password
+    begin = sessions.DirectorSessionTests.begin
+    signed = sessions.DirectorSessionTests.signed
+    verified = sessions.DirectorSessionTests.verified
 
     def setUp(self):
         super().setUp()
@@ -196,3 +205,119 @@ class PrivateContributorStorageTests(fixtures.SubmittedAidFixtureMixin, TestCase
         self.assertEqual(client.get(url, secure=True).status_code, 403)
         self.assertIn(CONTRIBUTOR_SESSION_KEY, client.session)
         self.assertEqual(SyntheticContributorEvidence.objects.filter(application=self.private_draft).count(), 1)
+
+    def test_school_private_review_is_scoped_version_bound_and_does_not_clear_hold(self):
+        from django.contrib.auth.models import Permission
+
+        from .contributor_evidence_review import read_private_contributor_review, record_private_contributor_review
+        from .models import SyntheticContributorEvidenceReview
+
+        save_private_contributor_evidence(**self.args)
+        row = SyntheticContributorEvidence.objects.get(application=self.private_draft)
+        director = self.fixture["director_a"]
+        scope = self.director_scope | {"application_id": self.private_draft.pk, "evidence_id": row.pk}
+        permission = Permission.objects.get(content_type__app_label="financial_aid",
+            codename="review_private_contributor_evidence")
+        with self.assertRaises(Http404):
+            read_private_contributor_review(**scope)
+        director.user_permissions.add(permission)
+        self.fixture["director_b"].user_permissions.add(permission)
+        for change in ({"user": self.private_scope["user"]}, {"user": self.contributor},
+                       {"user": self.fixture["director_b"]}, {"academic_year_id": uuid4()},
+                       {"application_id": self.draft.pk}, {"evidence_id": uuid4()}):
+            with self.subTest(change=change), self.assertRaises(Http404):
+                read_private_contributor_review(**(scope | change))
+        readback = read_private_contributor_review(**scope)
+        self.assertEqual(readback["profile"], self.profile)
+        self.assertIsNone(readback["review"])
+        self.assertTrue(readback["reconciliation_required"])
+        args = dict(**scope, action_id=uuid4(), expected_digest=readback["evidence_sha256"],
+                    outcome="VERIFIED", confirmed=True)
+        for change in ({"expected_digest": "0" * 64}, {"confirmed": False}, {"outcome": "APPROVED"}):
+            with self.assertRaises(ContributorEvidenceError):
+                record_private_contributor_review(**(args | change))
+        saved = record_private_contributor_review(**args)
+        self.assertEqual(saved["review"]["outcome"], "VERIFIED")
+        self.assertEqual(record_private_contributor_review(**args), saved)
+        self.assertTrue(independent_contributor_review_required(self.private_draft))
+        with self.assertRaisesRegex(ContributorEvidenceError, "contributor_review_conflict"):
+            record_private_contributor_review(**(args | {"outcome": "NEEDS_CORRECTION"}))
+        receipt = SyntheticContributorEvidenceReview.objects.get(evidence=row)
+        self.assertEqual(receipt.reviewer_id, director.pk)
+        if connection.vendor == "postgresql":
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                SyntheticContributorEvidenceReview.objects.filter(pk=receipt.pk).update(outcome="NEEDS_CORRECTION")
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                SyntheticContributorEvidenceReview.objects.filter(pk=receipt.pk).delete()
+        save_private_contributor_evidence(**(self.args | {"action_id": uuid4(), "expected_revision": 1}))
+        with self.assertRaises(Http404):
+            read_private_contributor_review(**scope)
+        latest = SyntheticContributorEvidence.objects.get(application=self.private_draft, revision=2)
+        current = read_private_contributor_review(**(scope | {"evidence_id": latest.pk}))
+        self.assertIsNone(current["review"])
+        self.assertEqual(SyntheticContributorEvidenceReview.objects.count(), 1)
+        director.user_permissions.remove(permission)
+        with self.assertRaises(Http404):
+            read_private_contributor_review(**(scope | {"evidence_id": latest.pk}))
+        review = read_fictional_application_review(**self.private_scope, key=settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+        self.assertNotIn("7654321", str(review["detailed_profile"]))
+        self.assertIn("Independent contributor financial review is required before submission.", review["reasons"])
+
+    @override_settings(ALLOWED_HOSTS=[sessions.RP, "testserver"],
+                       JIREH_CUSTOMER_CORE_ACCEPTANCE=True, JIREH_CUSTOMER_DIRECTOR_SESSION_ACCEPTANCE=True,
+                       JIREH_DIRECTOR_WEBAUTHN_ACCEPTANCE=True, JIREH_DIRECTOR_WEBAUTHN_RP_ID=sessions.RP,
+                       JIREH_CUSTOMER_FAMILY_SESSION_ACCEPTANCE=True,
+                       JIREH_OPERATOR_CREDENTIAL_RECOVERY_ENABLED=False,
+                       SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
+                       CSRF_COOKIE_SECURE=True, CSRF_COOKIE_HTTPONLY=True,
+                       SECURE_SSL_REDIRECT=True, DEBUG=False,
+                       SESSION_ENGINE="django.contrib.sessions.backends.db")
+    def test_signed_school_review_requires_separate_permission_and_csrf(self):
+        from hashlib import sha256
+        from urllib.parse import urlencode
+
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from django.contrib.auth.models import Permission
+        from fido2.cose import ES256
+        from fido2.webauthn import AttestedCredentialData
+        from jireh.schools.models import DirectorWebAuthnCredential, SchoolStaffAccess
+
+        save_private_contributor_evidence(**self.args)
+        row = SyntheticContributorEvidence.objects.get(application=self.private_draft)
+        self.actor, self.school = self.fixture["director_a"], self.fixture["school_a"]
+        self.actor.set_password(sessions.PASSWORD)
+        self.actor.save(update_fields=["password"])
+        staff = SchoolStaffAccess.objects.get(user=self.actor, school=self.school, role="AID_DIRECTOR")
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.digest = sha256(sessions.CREDENTIAL_ID).hexdigest()
+        DirectorWebAuthnCredential.objects.create(grant=staff, credential_id_digest=self.digest,
+            rp_id=sessions.RP, enrollment_verified_at=timezone.now(), credential_data=bytes(
+                AttestedCredentialData.create(bytes(16), sessions.CREDENTIAL_ID, ES256.from_cryptography_key(self.key.public_key()))))
+        url = reverse("jireh_customer_contributor_review", args=(self.school.pk, self.private_draft.academic_year_id,
+                                                                  self.private_draft.pk, row.pk))
+        client = Client(enforce_csrf_checks=True)
+        self.assertEqual(self.get(client, url).status_code, 403)
+        client.force_login(self.actor)
+        self.assertEqual(self.get(client, url).status_code, 403)
+        client.logout()
+        self.verified(client)
+        self.assertEqual(self.get(client, url).status_code, 404)
+        permission = Permission.objects.get(content_type__app_label="financial_aid",
+            codename="review_private_contributor_evidence")
+        self.actor.user_permissions.add(permission)
+        response = self.get(client, url)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        self.assertEqual(response.json()["profile"], self.profile)
+        values = {"action_id": str(uuid4()), "expected_digest": response.json()["evidence_sha256"],
+                  "outcome": "NEEDS_CORRECTION", "confirmed": "yes"}
+        body = urlencode(values)
+        origin = {"secure": True, "HTTP_HOST": sessions.RP, "HTTP_ORIGIN": sessions.ORIGIN}
+        self.assertEqual(client.post(url, body, content_type="application/x-www-form-urlencoded", **origin).status_code, 403)
+        saved = client.post(url, body, content_type="application/x-www-form-urlencoded", **origin,
+                            HTTP_X_CSRFTOKEN=response.json()["csrf_token"])
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json()["review"]["outcome"], "NEEDS_CORRECTION")
+        self.assertTrue(saved.json()["reconciliation_required"])
+        self.actor.user_permissions.remove(permission)
+        self.assertEqual(self.get(client, url).status_code, 404)

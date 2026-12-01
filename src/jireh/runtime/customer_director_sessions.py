@@ -82,6 +82,15 @@ def _director_credentials(user, school_id):
             content_type__app_label="financial_aid", content_type__model="syntheticstudentaiddecision",
             codename="decide_synthetic_student_aid",
         )
+        from .restricted_admission import restricted_profile_requested
+
+        if (not restricted_profile_requested()
+                and getattr(settings, "JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE", False) is True
+                and getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is True):
+            permissions = permissions.exclude(
+                content_type__app_label="financial_aid", content_type__model="syntheticcontributorevidencereview",
+                codename="review_private_contributor_evidence",
+            )
     if permissions.exists():
         return DirectorWebAuthnCredential.objects.none()
     return DirectorWebAuthnCredential.objects.filter(
