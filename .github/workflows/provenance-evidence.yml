@@ -1,0 +1,112 @@
+name: Jireh signed experimental acceptance receipt
+on:
+  push:
+    branches: ["evidence/jireh-provenance-20261201"]
+permissions:
+  contents: read
+jobs:
+  sign-receipt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - name: Verify retained evidence and prepare receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_REPOSITORY" = "Arete0920/Jirehfinancialaid"
+          test "$GITHUB_REF" = "refs/heads/evidence/jireh-provenance-20261201"
+          mkdir -p "$RUNNER_TEMP/jireh-signing/report"
+          cd "$RUNNER_TEMP/jireh-signing"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/46738099336" > run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15537332662/zip" > evidence.zip
+          printf '%s  %s\n' c7ce12c459724a52112be346145f68b6fd43f45abb8014e5864d945800ce11b7 evidence.zip | sha256sum --strict -c -
+          python3 - <<'PY'
+          import hashlib, json, os, re, zipfile
+          from pathlib import Path
+          source = "9a297e37f420e5e2ea4573e408b71e68539669d1"
+          run = json.loads(Path("run.json").read_text())
+          assert run["id"] == 46738099336
+          assert run["head_sha"] == "735368cd6cff08e85acd55f4838b984670544445"
+          assert run["status"] == "completed" and run["conclusion"] == "success"
+          with zipfile.ZipFile("evidence.zip") as z:
+              assert len(z.namelist()) == len(set(z.namelist())) == 41
+              assert z.testzip() is None
+              def read(name):
+                  return z.read("jireh-libpq-evidence/report/" + name)
+              manifest_bytes = read("candidate-manifest.json")
+              manifest = json.loads(manifest_bytes)
+              offline = json.loads(read("offline-relocation-verification.json"))
+              assert manifest["source_commit"] == offline["source_commit"] == source
+              assert manifest["commercial_release_authorized"] is offline["commercial_release_authorized"] is False
+              assert offline["offline_install"] == offline["relocated_native_identity"] == "PASS"
+              assert offline["python_openssl"].startswith("OpenSSL 3.5.10 ")
+              assert offline["cryptography_openssl"].startswith("OpenSSL 4.0.4 ")
+              assert len(manifest["wheel_components"]) == 11 and len(manifest["native_sha256"]) == 3
+              assert re.search(r"(?m)^Ran 949 tests in .+\n\nOK$", read("combined-postgresql-tests.txt").decode())
+              assert re.search(r"(?m)^Ran 5 tests in .+\n\nOK$", read("offline-https-journey-results.txt").decode())
+              assert b"Browser demo passed." in read("offline-browser-results.txt")
+              candidate_digest = read("experimental-candidate-archive-sha256.txt").decode().split()[0]
+              assert candidate_digest == "cbcaf65a786a9a02d653b3b9549181afc5555a1baf302a428936537b10c43ad0"
+          receipt = {
+              "schema": "jireh-experimental-evidence-receipt-v1",
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "source_commit": source,
+              "acceptance_workflow_commit": run["head_sha"],
+              "acceptance_run_id": 46738099336,
+              "evidence_artifact_id": 15537332662,
+              "evidence_sha256": hashlib.sha256(Path("evidence.zip").read_bytes()).hexdigest(),
+              "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+              "historical_candidate_archive_sha256": candidate_digest,
+              "postgresql_tests_passed": 949,
+              "authenticated_browser_tests_passed": 5,
+              "candidate_binary_bytes_available": False,
+              "release_attestation": False,
+              "commercial_release_authorized": False,
+              "scope": "isolated fictional acceptance receipt only; not retained-binary provenance",
+              "receipt_workflow_commit": os.environ["GITHUB_SHA"],
+              "receipt_run_id": int(os.environ["GITHUB_RUN_ID"]),
+          }
+          Path("report/acceptance-receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+          PY
+      - name: Sign only the verified receipt
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/jireh-signing"
+          curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 180 https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64 -o cosign
+          printf '%s  %s\n' 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 cosign | sha256sum --strict -c -
+          chmod 700 cosign
+          ./cosign version > report/cosign-version.txt
+          ./cosign sign-blob --yes --bundle report/acceptance-receipt.sigstore.json report/acceptance-receipt.json
+      - name: Verify signature and exact identity and reject tampering
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/jireh-signing"
+          identity="https://github.com/Arete0920/Jirehfinancialaid/.github/workflows/provenance-evidence.yml@refs/heads/evidence/jireh-provenance-20261201"
+          issuer="https://token.actions.githubusercontent.com"
+          verify=(--bundle report/acceptance-receipt.sigstore.json --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" --certificate-github-workflow-sha "$GITHUB_SHA")
+          ./cosign verify-blob "${verify[@]}" report/acceptance-receipt.json
+          cp report/acceptance-receipt.json altered.json
+          printf '\n' >> altered.json
+          if ./cosign verify-blob "${verify[@]}" altered.json; then
+            echo "Altered receipt unexpectedly verified"
+            exit 1
+          fi
+          if ./cosign verify-blob --bundle report/acceptance-receipt.sigstore.json --certificate-identity "$identity.invalid" --certificate-oidc-issuer "$issuer" report/acceptance-receipt.json; then
+            echo "Wrong identity unexpectedly verified"
+            exit 1
+          fi
+          printf '%s\n' 'PASS: exact receipt and workload identity verified; altered receipt and wrong identity denied.' 'Experimental evidence only; not commercial release approval.' > report/signature-verification.txt
+          (cd report; sha256sum acceptance-receipt.json acceptance-receipt.sigstore.json cosign-version.txt signature-verification.txt > SHA256SUMS; sha256sum -c SHA256SUMS)
+      - name: Retain only successfully verified signed evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: signed-experimental-acceptance-receipt
+          path: ${{ runner.temp }}/jireh-signing/report/
+          retention-days: 7
+          if-no-files-found: error
