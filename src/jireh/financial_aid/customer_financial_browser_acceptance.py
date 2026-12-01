@@ -46,6 +46,40 @@ from .synthetic_document_views import _ALLOWED_FIXTURES
 from .synthetic_settlement import record_fictional_payment_event
 
 
+
+def _financial_browser(playwright, port, pin):
+    browser = playwright.chromium.launch(headless=True, args=[
+        "--no-proxy-server",
+        f"--host-resolver-rules=MAP {fixtures.RP}:443 127.0.0.1:{port}, MAP * ~NOTFOUND",
+        f"--ignore-certificate-errors-spki-list={pin}",
+    ])
+    try:
+        context = browser.new_context(service_workers="block")
+        context.route("**/*", lambda route: route.continue_()
+                      if route.request.url.startswith(fixtures.ORIGIN + "/") else route.abort())
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        return browser, context, page, errors
+    except BaseException:
+        browser.close()
+        raise
+
+
+def _prepare_unpaid_submission(page, expect):
+    """Use the same exact consent and unpaid assertions for both financial bases."""
+    page.get_by_role("checkbox", name="I reviewed this saved fictional application.").check()
+    page.get_by_role("button", name="Confirm fictional review").click()
+    page.get_by_role("checkbox", name="Reaffirm the use clause for this fictional review.").check()
+    page.get_by_role("checkbox", name="Attest to the accuracy of this fictional review.").check()
+    page.get_by_role("button", name="Record fictional review consent").click()
+    page.get_by_role("checkbox", name="Share this confirmed fictional draft with your school’s financial aid director.").check()
+    page.get_by_role("button", name="Hand off confirmed draft").click()
+    page.get_by_role("checkbox", name="Prepare this fictional $55 fee obligation without collecting payment.").check()
+    page.get_by_role("button", name="Prepare fictional payment readiness").click()
+    expect(page.locator("#submission-readiness-status")).to_have_text("Awaiting fictional settlement")
+    expect(page.get_by_role("button", name="Submit fictional application")).to_have_count(0)
+
 @override_settings(**financial.CustomerFinancialPortalTests._overridden_settings)
 class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
     """Use shared-memory test DB and real HTTPS sessions, not force_login."""
@@ -246,18 +280,8 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
             "jireh_workspace_director", args=(self.other_school.pk, self.other_year.pk),
         )
         with _https_server(fixtures.RP) as (port, pin, _), sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True, args=[
-                "--no-proxy-server",
-                f"--host-resolver-rules=MAP {fixtures.RP}:443 127.0.0.1:{port}, MAP * ~NOTFOUND",
-                f"--ignore-certificate-errors-spki-list={pin}",
-            ])
+            browser, context, page, errors = _financial_browser(playwright, port, pin)
             try:
-                context = browser.new_context(service_workers="block")
-                context.route("**/*", lambda route: route.continue_()
-                              if route.request.url.startswith(fixtures.ORIGIN + "/") else route.abort())
-                page = context.new_page()
-                errors = []
-                page.on("pageerror", lambda error: errors.append(str(error)))
                 self._review_family(page, expect, family_url, case_url)
                 self.assertTrue(page.evaluate("window.isSecureContext"))
                 self.assertEqual(_database_readback(lambda: SyntheticQuestionnaireDraft.objects.get(
@@ -351,17 +375,7 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
         expect(page.locator("#questionnaire-revision")).to_have_text("Saved revision: 2")
         page.get_by_role("link", name="Return to annual application").click()
         page.get_by_role("link", name="Review fictional application").click()
-        page.get_by_role("checkbox", name="I reviewed this saved fictional application.").check()
-        page.get_by_role("button", name="Confirm fictional review").click()
-        page.get_by_role("checkbox", name="Reaffirm the use clause for this fictional review.").check()
-        page.get_by_role("checkbox", name="Attest to the accuracy of this fictional review.").check()
-        page.get_by_role("button", name="Record fictional review consent").click()
-        page.get_by_role("checkbox", name="Share this confirmed fictional draft with your school’s financial aid director.").check()
-        page.get_by_role("button", name="Hand off confirmed draft").click()
-        page.get_by_role("checkbox", name="Prepare this fictional $55 fee obligation without collecting payment.").check()
-        page.get_by_role("button", name="Prepare fictional payment readiness").click()
-        expect(page.locator("#submission-readiness-status")).to_have_text("Awaiting fictional settlement")
-        expect(page.get_by_role("button", name="Submit fictional application")).to_have_count(0)
+        _prepare_unpaid_submission(page, expect)
 
         def settle_fixture():
             attempt = SyntheticPendingPayment.objects.get(application_id=self.draft.pk, invalidated_at__isnull=True)
@@ -657,18 +671,8 @@ class ThreeStudentSubmittedAidBrowserAcceptance(
         original_fingerprint = (tuple(self.original.selection_ids), sha256(bytes(self.original.questionnaire_ciphertext)).hexdigest())
         message = "Assessment is unavailable until the school records a cost policy covering every selected child."
         with _https_server(fixtures.RP) as (port, pin, _), sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True, args=[
-                "--no-proxy-server",
-                f"--host-resolver-rules=MAP {fixtures.RP}:443 127.0.0.1:{port}, MAP * ~NOTFOUND",
-                f"--ignore-certificate-errors-spki-list={pin}",
-            ])
+            browser, context, page, errors = _financial_browser(playwright, port, pin)
             try:
-                context = browser.new_context(service_workers="block")
-                context.route("**/*", lambda route: route.continue_()
-                              if route.request.url.startswith(fixtures.ORIGIN + "/") else route.abort())
-                page = context.new_page()
-                errors = []
-                page.on("pageerror", lambda error: errors.append(str(error)))
                 self._family_login(page, expect)
                 self.assertEqual(page.goto(family_url).status, 200)
                 expect(page.locator("#submitted-aid-policy-unavailable")).to_have_text(message)
@@ -796,7 +800,7 @@ class DetailedFinancialBrowserAcceptance(
         page.locator("#id_household-5-DELETE").check()
         page.get_by_role("button", name="Save and continue", exact=True).click()
         expect(page.locator("#questionnaire-revision")).to_have_text("Saved revision: 1")
-        expect(page.locator("#questionnaire-progress")).to_contain_text("Circumstances")
+        expect(page.locator("#questionnaire-progress")).to_contain_text("Household circumstances")
         for flag in ("has_businesses", "has_properties", "has_vehicles", "has_education_costs", "income_changed"):
             page.locator(f"#id_profile_circumstances-{flag}").select_option("NO")
         page.locator("#id_profile_circumstances-sources_distinct").select_option("YES")
@@ -857,18 +861,8 @@ class DetailedFinancialBrowserAcceptance(
         case_url = fixtures.ORIGIN + self.case_url()
         case_page = fixtures.ORIGIN + self.case_url(page=True)
         with _https_server(fixtures.RP) as (port, pin, _), sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True, args=[
-                "--no-proxy-server",
-                f"--host-resolver-rules=MAP {fixtures.RP}:443 127.0.0.1:{port}, MAP * ~NOTFOUND",
-                f"--ignore-certificate-errors-spki-list={pin}",
-            ])
+            browser, context, page, errors = _financial_browser(playwright, port, pin)
             try:
-                context = browser.new_context(service_workers="block")
-                context.route("**/*", lambda route: route.continue_()
-                              if route.request.url.startswith(fixtures.ORIGIN + "/") else route.abort())
-                page = context.new_page()
-                errors = []
-                page.on("pageerror", lambda error: errors.append(str(error)))
                 self._family_login(page, expect)
                 self.assertEqual(page.goto(family_url).status, 200)
                 page.locator("#student-select-all").check()
@@ -891,17 +885,7 @@ class DetailedFinancialBrowserAcceptance(
                 page.get_by_role("link", name="Review fictional application").click()
                 expect(page.locator("#review-status")).to_have_text("Review required")
                 expect(page.get_by_text("$40,000.00", exact=True)).to_be_visible()
-                page.get_by_role("checkbox", name="I reviewed this saved fictional application.").check()
-                page.get_by_role("button", name="Confirm fictional review").click()
-                page.get_by_role("checkbox", name="Reaffirm the use clause for this fictional review.").check()
-                page.get_by_role("checkbox", name="Attest to the accuracy of this fictional review.").check()
-                page.get_by_role("button", name="Record fictional review consent").click()
-                page.get_by_role("checkbox", name="Share this confirmed fictional draft with your school’s financial aid director.").check()
-                page.get_by_role("button", name="Hand off confirmed draft").click()
-                page.get_by_role("checkbox", name="Prepare this fictional $55 fee obligation without collecting payment.").check()
-                page.get_by_role("button", name="Prepare fictional payment readiness").click()
-                expect(page.locator("#submission-readiness-status")).to_have_text("Awaiting fictional settlement")
-                expect(page.get_by_role("button", name="Submit fictional application")).to_have_count(0)
+                _prepare_unpaid_submission(page, expect)
 
                 def settle():
                     attempt = SyntheticPendingPayment.objects.get(application=self.draft, invalidated_at__isnull=True)
