@@ -20,7 +20,7 @@ from .models import (
     AidApplicationStudent, FinancialDocument, SyntheticApplicationReview,
     SyntheticQuestionnaireDraft, SYNTHETIC_REVIEW_VERSION,
 )
-from .synthetic_document_views import _ALLOWED_FIXTURES, _backend
+from .synthetic_document_views import RESIDENCE_FIXTURE_CATEGORY, _ALLOWED_FIXTURES, _RESIDENCE_FIXTURE, _backend
 from .questionnaire_validation import QuestionnaireValidationError
 from .synthetic_questionnaire_storage import _guard, _locked_draft, _decode_snapshot, detailed_submission_basis
 
@@ -80,8 +80,9 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
     # A saved metadata row is not proof that encrypted content is retrievable.
     scope = dict(user=user, school_id=school_id, household_id=household_id,
                  academic_year_id=academic_year_id)
+    fixtures = {"FICTIONAL_TAX": _ALLOWED_FIXTURES, RESIDENCE_FIXTURE_CATEGORY: (_RESIDENCE_FIXTURE,)}
     for row in active:
-        if read_synthetic_document(**scope, document_id=row.pk, backend=_backend()) not in _ALLOWED_FIXTURES:
+        if read_synthetic_document(**scope, document_id=row.pk, backend=_backend()) not in fixtures.get(row.category, ()):
             raise FictionalReviewError("review_document_unverified")
     reasons = []
     from jireh.runtime.customer_contributor_sessions import independent_contributor_review_required
@@ -100,8 +101,8 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         reasons.append("Select at least one child for this rehearsal.")
     if "financial_profile" not in answers and any(not section["rows"] for section in sections):
         reasons.append("Save at least one fictional row in each of the four financial sections.")
-    if not active:
-        reasons.append("Save at least one fictional supporting PDF.")
+    if not any(row.category == "FICTIONAL_TAX" for row in active):
+        reasons.append("Save a fictional tax sample PDF." if active else "Save at least one fictional supporting PDF.")
     if pending:
         reasons.append("Resolve pending document removal before confirming.")
     # Digest covers only metadata, not income or document contents. Include

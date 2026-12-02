@@ -38,7 +38,7 @@ from .school_plan_revisions import record_fictional_school_plan
 from .buckets import AidBucket
 from .fictional_planning_need import fictional_planning_context
 from .saved_fictional_need import SavedFictionalNeedContext, calculate_saved_fictional_need
-from .submitted_aid import record_synthetic_aid_policy
+from .submitted_aid import read_submitted_residence_review, record_synthetic_aid_policy
 from .submitted_aid_policy import SubmittedAidBucketEvidence, SubmittedAidFixture, SubmittedAidStudent, canonical, fixture_json
 from .synthetic_amendments import read_effective_director_submission
 from jireh.schools.workspace_questionnaire import fictional_questionnaire_policy
@@ -881,6 +881,13 @@ class DetailedFinancialBrowserAcceptance(
                 page.locator("#document-file").set_input_files(str(path))
                 page.get_by_role("button", name="Save fictional document").click()
                 expect(page.locator("#document-count")).to_have_text("1 listed")
+                with page.expect_download() as residence_sample:
+                    page.get_by_role("link", name="Fictional Monroeville residence PDF").click()
+                residence_path = residence_sample.value.path()
+                self.assertIn(b"ZIP 15146", residence_path.read_bytes())
+                page.locator("#document-file").set_input_files(str(residence_path))
+                page.get_by_role("button", name="Save fictional document").click()
+                expect(page.locator("#document-count")).to_have_text("2 listed")
                 page.get_by_role("link", name="Return to annual application").click()
                 page.get_by_role("link", name="Review fictional application").click()
                 expect(page.locator("#review-status")).to_have_text("Review required")
@@ -938,6 +945,8 @@ class DetailedFinancialBrowserAcceptance(
                 page.get_by_role("button", name="Affirm collection for corrections").click()
                 page.locator('[data-questionnaire-go="profile_income"]').click()
                 page.locator("#id_profile_income-wages").fill("39000.00")
+                page.locator('[data-questionnaire-go="profile_housing"]').click()
+                page.get_by_label("Residential ZIP code").fill("15146")
                 page.get_by_role("button", name="Save correction proposal").click()
                 expect(page.get_by_text("$39,000.00", exact=True)).to_be_visible()
                 page.get_by_label("Reason for this correction request (fictional only)").fill("Correct the fictional wage amount.")
@@ -959,6 +968,23 @@ class DetailedFinancialBrowserAcceptance(
                 page.get_by_role("checkbox", name="I reviewed the exact request and confirm this decision.").check()
                 page.get_by_role("button", name="Record amendment review").click()
                 expect(page.get_by_text("Applied version 2", exact=True)).to_be_visible()
+                self.assertEqual(page.goto(case_page).status, 200)
+                expect(page.get_by_text("ZIP 15146 · Applicant-reported", exact=True)).to_be_visible()
+                with page.expect_download() as director_document:
+                    page.get_by_role("link", name="Download the submitted fictional residence PDF").click()
+                self.assertEqual(director_document.value.path().read_bytes(), residence_path.read_bytes())
+                page.get_by_role("checkbox", name="I confirm the submitted fictional residence PDF supports this ZIP.").check()
+                page.get_by_role("button", name="Record fictional residence review").click()
+                page.reload()
+                expect(page.get_by_text("ZIP 15146 · Supported by the fictional residence document", exact=True)).to_be_visible()
+                expect(page.locator("#submitted-aid-policy-unavailable")).to_contain_text("approved geographic")
+                expect(page.get_by_role("button", name="Record submitted assessment")).to_have_count(0)
+                for width in (390, 1280):
+                    page.set_viewport_size({"width": width, "height": 900})
+                    self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+                    evidence_dir = Path("artifacts/synthetic-demo")
+                    if evidence_dir.is_dir():
+                        page.screenshot(path=evidence_dir / f"submitted-residence-review-{width}.png", full_page=True)
                 page.goto(fixtures.ORIGIN + "/customer/")
                 page.get_by_role("button", name="Sign out").click()
                 expect(page.get_by_role("heading", name="Family sign-in")).to_be_visible(timeout=15000)
@@ -980,4 +1006,8 @@ class DetailedFinancialBrowserAcceptance(
                          "synthetic-submitted-assessment-v3")
         self.assertEqual(SyntheticStudentAidDecision.objects.filter(submission=original).count(), 1)
         self.assertEqual(SyntheticAmendmentDecision.objects.filter(request__submission=original).count(), 1)
-        print("PASS: detailed signed family to director, one fictional fee, V3 assessment, award and approved correction", flush=True)
+        review = read_submitted_residence_review(user=self.actor, school_id=self.school.pk,
+            academic_year_id=self.year.pk, application_id=self.draft.pk, source_version=2)
+        self.assertEqual(review.submission_id, original.pk)
+        self.assertEqual(review.amendment.applied_version, 2)
+        print("PASS: detailed signed family to director, one fictional fee, V3 assessment and award, approved correction and scoped residence review", flush=True)

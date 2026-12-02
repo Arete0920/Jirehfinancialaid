@@ -1,6 +1,6 @@
 """Disposable, exact-fixture file selection and encrypted document readback.
 
-Only the two generated fictional PDFs can be stored. Never route this adapter
+Only generated fictional PDFs can be stored. Never route this adapter
 in the standalone runtime, or substitute its fixture scanner for antivirus.
 """
 from uuid import UUID, uuid4
@@ -18,7 +18,8 @@ from jireh.financial_aid.document_lifecycle import (
 )
 from jireh.financial_aid.models import FinancialDocument
 from jireh.financial_aid.synthetic_document_views import (
-    _ALLOWED_FIXTURES, _POLICY, _backend, _error, PrivateDocumentStorageError,
+    _ALLOWED_FIXTURES, _POLICY, _RESIDENCE_FIXTURE, _backend, _error, PrivateDocumentStorageError,
+    create_synthetic_residence_document, synthetic_residence_document_allowed,
 )
 from .customer_workspace import _page
 from jireh.runtime.customer_financial_policy import financial_scope_allowed
@@ -58,7 +59,7 @@ def _key(request):
     return value
 
 
-def _selected_bytes(request):
+def _selected_bytes(request, *, residence_allowed=False):
     # Raw PDF bytes avoid multipart parsing, temporary upload files and
     # retention of client-supplied names. Never trust declared MIME alone.
     length = request.META.get("CONTENT_LENGTH", "")
@@ -70,7 +71,7 @@ def _selected_bytes(request):
     if not 0 < count <= _POLICY.maximum_bytes:
         raise ValueError("invalid_body")
     data = request.read(count + 1)
-    if len(data) != count or data not in _ALLOWED_FIXTURES:
+    if len(data) != count or (data not in _ALLOWED_FIXTURES and not (residence_allowed and data == _RESIDENCE_FIXTURE)):
         raise ValueError("invalid_body")
     return data
 
@@ -86,7 +87,7 @@ def workspace_documents(request, school_id, household_id, academic_year_id):
                 rows = list(FinancialDocument.objects.for_school(draft.school_id).filter(
                     application=draft, household_id=draft.household_id,
                     state__in=(FinancialDocument.STATE_ACTIVE, FinancialDocument.STATE_DELETE_PENDING),
-                ).order_by("-version").values("id", "version", "byte_count", "state")[:51])
+                ).order_by("-version").values("id", "version", "byte_count", "category", "state")[:51])
             else:
                 rows = [{**document, "state": FinancialDocument.STATE_ACTIVE}
                         for document in reversed(evidence["documents"])]
@@ -98,6 +99,7 @@ def workspace_documents(request, school_id, household_id, academic_year_id):
         submitted=evidence is not None,
         effective_version=evidence["version"] if evidence is not None else None,
         submission_withdrawn=evidence["withdrawn"] if evidence is not None else False,
+        residence_sample=synthetic_residence_document_allowed(school_id, household_id, academic_year_id),
         document_request_key=str(uuid4()), document_max_bytes=_POLICY.maximum_bytes,
     )
 
@@ -107,6 +109,8 @@ def workspace_document_sample(request, school_id, household_id, academic_year_id
     try:
         scope = _scope(request, school_id, household_id, academic_year_id)
         _authorized_draft(**scope, lock=False)
+        if variant == "residence" and synthetic_residence_document_allowed(school_id, household_id, academic_year_id):
+            return _pdf(_RESIDENCE_FIXTURE)
         if variant not in ("original", "corrected"):
             raise Http404("Fictional document not found.")
     except (PermissionDenied, Http404, ValueError) as exc:
@@ -124,14 +128,18 @@ def workspace_document_upload(request, school_id, household_id, academic_year_id
         return _error(exc)
     try:
         key = _key(request)
-        data = _selected_bytes(request)
+        data = _selected_bytes(request, residence_allowed=synthetic_residence_document_allowed(
+            school_id, household_id, academic_year_id))
     except (ValueError, OSError):
         return JsonResponse({"detail": "Only the exact fictional sample PDFs are accepted."}, status=400)
     try:
-        row = create_synthetic_document(
-            **scope, request_key=key, category="FICTIONAL_TAX",
-            data=data, policy=_POLICY, backend=_backend(),
-        )
+        if data == _RESIDENCE_FIXTURE:
+            row = create_synthetic_residence_document(**scope, request_key=key)
+        else:
+            row = create_synthetic_document(
+                **scope, request_key=key, category="FICTIONAL_TAX",
+                data=data, policy=_POLICY, backend=_backend(),
+            )
     except (PermissionDenied, Http404, ValidationError, IntegrityError, DocumentLifecycleError,
             PrivateDocumentStorageError, OSError) as exc:
         if isinstance(exc, DocumentLifecycleError) and str(exc) == "consent_collection_required":

@@ -9,6 +9,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.http import Http404, HttpResponse
 from django.shortcuts import redirect
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_POST, require_http_methods, require_safe
 
@@ -99,6 +100,7 @@ def aid_readback(projection):
                          "student_id": str(source["student_id"]), "buckets": buckets})
     names = {row["selection_id"]: f'{row["first_name"]} {row["last_name"]}' for row in students}
     current_assessments = {str(view["assessment"].pk): view["current"] for view in projection["assessments"]}
+    residence_source = projection["residence_review_source"]
     history = [{**_decision(entry["decision"]), "kind": entry["kind"],
                 "student_name": names[str(entry["decision"].selection_id)],
                 "source_version": entry["source_version"], "policy_version": entry["policy_version"],
@@ -107,6 +109,7 @@ def aid_readback(projection):
     return {"application_id": str(original.application_id), "submission_id": str(original.pk),
             "source_version": projection["source_version"], "withdrawn": projection["withdrawn"],
             "geographic_summary": projection["geographic_summary"],
+            "residence_review": {**residence_source, "action_id": str(uuid4())} if residence_source else None,
             "current_policy": _policy(projection["current_policy"]), "can_assess": projection["can_assess"],
             "assessment_unavailable_reason": projection["assessment_unavailable_reason"],
             "assessment_unavailable_message": _ASSESSMENT_MESSAGES.get(projection["assessment_unavailable_reason"]),
@@ -160,6 +163,53 @@ def _fixture_choice(value):
     if not fixture_id.int or str(fixture_id) != identifier:
         raise ValueError("Invalid fixture choice.")
     return fixture_id, int(revision), digest
+
+
+class _ResidenceReviewForm(forms.Form):
+    action_id = forms.UUIDField()
+    source_version = forms.IntegerField(min_value=1)
+    source_digest = forms.RegexField(r"[0-9a-f]{64}", min_length=64, max_length=64)
+    document_id = forms.UUIDField()
+    confirmed = forms.BooleanField()
+
+
+@csrf_protect
+@require_POST
+def workspace_review_submitted_residence(request, school_id, academic_year_id, application_id):
+    form = _ResidenceReviewForm(request.POST)
+    if not _valid_post(request, form):
+        return HttpResponse("Confirm the residence document for this exact submitted version.", status=400)
+    service = _service()
+    try:
+        service.record_submitted_residence_review(
+            **_scope(request, school_id, academic_year_id, application_id), **form.cleaned_data)
+    except (service.SubmittedAidError, SubmissionContractError, QuestionnaireValidationError,
+            ValidationError, IntegrityError, OSError) as exc:
+        return _failure(exc)
+    return redirect("jireh_workspace_case", school_id, academic_year_id, application_id)
+
+
+@never_cache
+@require_safe
+def workspace_submitted_residence_document(request, school_id, academic_year_id, application_id,
+                                           source_version, document_id):
+    if request.GET:
+        return HttpResponse("Query parameters are not accepted.", status=400)
+    service = _service()
+    try:
+        data = service.read_submitted_residence_document(
+            **_scope(request, school_id, academic_year_id, application_id),
+            source_version=source_version, document_id=document_id,
+        )
+    except (service.SubmittedAidError, SubmissionContractError, QuestionnaireValidationError) as exc:
+        if str(exc) in {"submitted_aid_residence_source_changed", "submitted_aid_residence_review_held",
+                        "submitted_aid_residence_document_required"}:
+            raise Http404() from None
+        return _failure(exc, reading=True)
+    response = HttpResponse(data, content_type="application/pdf")
+    response["Content-Disposition"] = 'attachment; filename="fictional-residence.pdf"'
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 class _AssessmentForm(forms.Form):

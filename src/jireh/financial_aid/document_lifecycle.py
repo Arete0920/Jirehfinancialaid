@@ -248,6 +248,10 @@ def read_synthetic_document(
         if row is None:
             raise Http404("Document not found.")
         object_key, byte_count, sha256 = row.object_key, row.byte_count, row.sha256
+    return _verified_document_content(backend, object_key, byte_count, sha256)
+
+
+def _verified_document_content(backend, object_key, byte_count, sha256):
     try:
         data = backend.get(str(object_key))
     except Exception:

@@ -1303,6 +1303,37 @@ class _SyntheticSubmittedAidRecord(UUIDStampedModel):
         raise ValidationError("Submitted aid history is immutable.")
 
 
+class SyntheticResidenceReview(_SyntheticSubmittedAidRecord):
+    """Director review of one document in an immutable fictional source version."""
+
+    submission = models.ForeignKey(SyntheticFinalSubmission, on_delete=models.PROTECT)
+    amendment = models.ForeignKey(SyntheticAmendmentDecision, on_delete=models.PROTECT, null=True, blank=True)
+    document = models.ForeignKey(FinancialDocument, on_delete=models.PROTECT)
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    reviewer_grant = models.ForeignKey("schools.SchoolStaffAccess", on_delete=models.PROTECT)
+    source_version = models.PositiveIntegerField()
+    source_digest = models.CharField(max_length=64)
+    document_sha256 = models.CharField(max_length=64)
+    evidence_authenticator = models.CharField(max_length=64, editable=False)
+    evidence_method = models.CharField(max_length=64)
+    effective_on = models.DateField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["submission", "source_version"], name="jireh_residence_source_unique"),
+            models.CheckConstraint(
+                condition=Q(source_version=1, amendment__isnull=True) | Q(source_version__gt=1, amendment__isnull=False),
+                name="jireh_residence_source_shape",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        raise ValidationError("Use the authorized submitted residence review service.")
+
+    def _append(self):
+        return super().save(force_insert=True)
+
+
 class SyntheticAidPolicyRevision(_SyntheticSubmittedAidRecord):
     """Explicit school/year rules; no commercial policy is supplied by default."""
 

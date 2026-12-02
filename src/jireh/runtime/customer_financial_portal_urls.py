@@ -23,7 +23,8 @@ from jireh.schools.workspace_amendments import (
     workspace_amendment_requests, workspace_amendment_request, workspace_amendment_collection_withdrawal,
 )
 from jireh.schools.workspace_submitted_aid import (
-    workspace_record_submitted_assessment, workspace_submitted_assessment, workspace_student_aid_decision,
+    workspace_record_submitted_assessment, workspace_review_submitted_residence,
+    workspace_submitted_assessment, workspace_submitted_residence_document, workspace_student_aid_decision,
 )
 from .customer_contributor_evidence import contributor_evidence
 from .customer_contributor_review import contributor_review
@@ -120,6 +121,10 @@ urlpatterns = [*portal_patterns,
          signed_amendment_view(contributor_review), name="jireh_customer_contributor_review"),
     path(_SUBMITTED_AID + "assess/", signed_submitted_assessment(workspace_record_submitted_assessment),
          name="jireh_workspace_record_submitted_assessment"),
+    path(_SUBMITTED_AID + "residence-review/", signed_submitted_assessment(workspace_review_submitted_residence),
+         name="jireh_workspace_review_submitted_residence"),
+    path(_SUBMITTED_AID + "residence-review/<int:source_version>/document/<uuid:document_id>/",
+         signed_amendment_view(workspace_submitted_residence_document), name="jireh_workspace_submitted_residence_document"),
     path(_SUBMITTED_AID + "assessments/<uuid:assessment_id>/", signed_amendment_view(workspace_submitted_assessment),
          name="jireh_workspace_submitted_assessment"),
     path(_SUBMITTED_AID + "assessments/<uuid:assessment_id>/students/<uuid:selection_id>/<slug:bucket>/decision/",
