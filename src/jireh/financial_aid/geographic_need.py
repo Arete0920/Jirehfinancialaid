@@ -1,12 +1,14 @@
 """Versioned arithmetic for a geographic need candidate using approved inputs."""
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import date
 from enum import StrEnum
 from hashlib import sha256
 from hmac import compare_digest
 import json
 
-from .assessment_contract import _ROUNDING, _cents, _reject, _rounded_nonnegative, _uuid
+from .assessment_contract import (
+    _ROUNDING, _cents, _reject, _rounded_nonnegative, _uuid, CandidateAssessmentError,
+)
 from .regional_need import (
     _BASIS_POINTS, _SHA256, _marginal_income_lines, _valid_household, _valid_identifier, _valid_rate,
     FictionalGraduatedNeedPolicy, FictionalLivingAllowanceTable, FictionalRegionalNeedCalculation,
@@ -103,8 +105,12 @@ class GeographicNeedCalculation:
     regional: FictionalRegionalNeedCalculation
 
 
-def _digest(payload):
-    return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")).hexdigest()
+def _digest(payload, *, error):
+    try:
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+    except ValueError:
+        raise CandidateAssessmentError(error) from None
+    return sha256(canonical).hexdigest()
 
 
 def _is_digest(value):
@@ -155,7 +161,9 @@ def _breakdown_index(breakdowns):
         rows, covered = _allowance_rows(item.allowances)
         index[key] = (rows, covered)
         canonical_rows.append([*key, rows])
-    return _digest(["geographic-allowance-breakdown-v1", sorted(canonical_rows)]), index
+    digest = _digest(["geographic-allowance-breakdown-v1", sorted(canonical_rows)],
+                     error="geographic_need_allowance_invalid")
+    return digest, index
 
 
 def allowance_breakdown_digest(breakdowns):
@@ -185,23 +193,41 @@ def geographic_policy_payload(policy):
     if taxes - _TAX_CATEGORIES or additional & _TAX_CATEGORIES:
         _reject(code)
     _marginal_income_lines(0, regional)
-    data = asdict(policy)
-    data["regional"]["brackets"] = [asdict(bracket) for bracket in regional.brackets]
-    data.update(schema="fictional-geographic-policy-v1", effective_from=policy.effective_from.isoformat(),
-                effective_until=policy.effective_until.isoformat(),
-                tax_categories=sorted(category.value for category in taxes),
-                additional_categories=sorted(category.value for category in additional))
-    return data
+    return {
+        "schema": "fictional-geographic-policy-v1",
+        "school_id": policy.school_id,
+        "academic_year_id": policy.academic_year_id,
+        "version": policy.version,
+        "effective_from": policy.effective_from.isoformat(),
+        "effective_until": policy.effective_until.isoformat(),
+        "asset_protection_cents": policy.asset_protection_cents,
+        "allowance_breakdown_sha256": policy.allowance_breakdown_sha256,
+        "tax_categories": sorted(category.value for category in taxes),
+        "additional_categories": sorted(category.value for category in additional),
+        "regional": {
+            "dataset_version": regional.dataset_version,
+            "dataset_year": regional.dataset_year,
+            "dataset_sha256": regional.dataset_sha256,
+            "asset_contribution_bps": regional.asset_contribution_bps,
+            "rounding": regional.rounding,
+            "schedule_version": regional.schedule_version,
+            "brackets": [{"lower_cents": bracket.lower_cents, "upper_cents": bracket.upper_cents,
+                          "rate_bps": bracket.rate_bps} for bracket in regional.brackets],
+        },
+    }
 
 
 def geographic_policy_digest(policy):
-    return _digest(geographic_policy_payload(policy))
+    return _digest(geographic_policy_payload(policy), error="geographic_need_policy_invalid")
 
 
 def _pinned_policy_digest(policy, school_id, academic_year_id, expected_sha256):
+    scope_error = "geographic_need_policy_scope_mismatch"
+    _uuid(school_id, error_code=scope_error)
+    _uuid(academic_year_id, error_code=scope_error)
     digest = geographic_policy_digest(policy)
     if (school_id, academic_year_id) != (policy.school_id, policy.academic_year_id):
-        _reject("geographic_need_policy_scope_mismatch")
+        _reject(scope_error)
     if not _is_digest(expected_sha256) or not compare_digest(digest, expected_sha256):
         _reject("geographic_need_policy_digest_mismatch")
     return digest
@@ -213,18 +239,26 @@ def geographic_policy_from_payload(payload, *, school_id, academic_year_id, expe
     try:
         if type(payload) is not dict or payload.get("schema") != "fictional-geographic-policy-v1":
             _reject(code)
-        data = dict(payload)
-        del data["schema"]
-        regional = dict(data["regional"])
-        regional["brackets"] = tuple(IncomeContributionBracket(**row) for row in regional["brackets"])
-        data["regional"] = FictionalGraduatedNeedPolicy(**regional)
-        for field in ("effective_from", "effective_until"):
-            data[field] = date.fromisoformat(data[field])
-        for field in ("tax_categories", "additional_categories"):
-            data[field] = tuple(ExpenseCategory(value) for value in data[field])
-        policy = GeographicNeedPolicy(**data)
+        source = payload["regional"]
+        regional = FictionalGraduatedNeedPolicy(
+            dataset_version=source["dataset_version"], dataset_year=source["dataset_year"],
+            dataset_sha256=source["dataset_sha256"], asset_contribution_bps=source["asset_contribution_bps"],
+            rounding=source["rounding"], schedule_version=source["schedule_version"],
+            brackets=tuple(IncomeContributionBracket(
+                lower_cents=row["lower_cents"], upper_cents=row["upper_cents"], rate_bps=row["rate_bps"],
+            ) for row in source["brackets"]),
+        )
+        policy = GeographicNeedPolicy(
+            school_id=payload["school_id"], academic_year_id=payload["academic_year_id"], version=payload["version"],
+            effective_from=date.fromisoformat(payload["effective_from"]),
+            effective_until=date.fromisoformat(payload["effective_until"]),
+            regional=regional, asset_protection_cents=payload["asset_protection_cents"],
+            allowance_breakdown_sha256=payload["allowance_breakdown_sha256"],
+            tax_categories=tuple(ExpenseCategory(value) for value in payload["tax_categories"]),
+            additional_categories=tuple(ExpenseCategory(value) for value in payload["additional_categories"]),
+        )
     except (TypeError, KeyError, ValueError):
-        _reject(code)
+        raise CandidateAssessmentError(code) from None
     _pinned_policy_digest(policy, school_id, academic_year_id, expected_sha256)
     if payload != geographic_policy_payload(policy):
         _reject(code)

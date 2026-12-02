@@ -2,6 +2,7 @@ from dataclasses import replace
 from datetime import date
 from hashlib import sha256
 import json
+import traceback
 from unittest import TestCase
 
 from jireh.financial_aid.assessment_contract import CandidateAssessmentError
@@ -55,10 +56,37 @@ class GeographicNeedTests(TestCase):
         } | changes))
 
     def test_policy_payload_replays_only_with_pinned_digest_and_scope(self):
-        expected = geographic_policy_digest(self.policy)
-        stored = json.loads(json.dumps(geographic_policy_payload(self.policy)))
+        expected = "985f8a5741f84428710aa2bccd8127144004bfb411980dada1add4006d3bb14a"
+        stored = json.loads("""
+            {
+              "academic_year_id": "54bb3d0e-3e5d-430b-b47c-ab30b2c607cd",
+              "additional_categories": ["basic_utilities", "medical_out_of_pocket"],
+              "allowance_breakdown_sha256": "cd8a84b1ccd2ceda0eb65e2c3d9eb80933f008063a1cb81be005376360bb3cf3",
+              "asset_protection_cents": 100000,
+              "effective_from": "2026-10-01",
+              "effective_until": "2027-10-01",
+              "regional": {
+                "asset_contribution_bps": 1000,
+                "brackets": [
+                  {"lower_cents": 0, "rate_bps": 1000, "upper_cents": 1000000},
+                  {"lower_cents": 1000000, "rate_bps": 2000, "upper_cents": null}
+                ],
+                "dataset_sha256": "b15f17220163bb06aa40d262d58fd72f1aae5eaf2fdf4bd4e37f4325208034f9",
+                "dataset_version": "synthetic-allowance-v1",
+                "dataset_year": 2027,
+                "rounding": "HALF_UP",
+                "schedule_version": "synthetic-slices-v1"
+              },
+              "schema": "fictional-geographic-policy-v1",
+              "school_id": "9e3897ec-cffa-41b8-b351-1fcb558ad3c7",
+              "tax_categories": ["employee_payroll_tax"],
+              "version": "synthetic-geographic-test-v1"
+            }
+        """)
         restored = geographic_policy_from_payload(stored, expected_sha256=expected, **self.scope)
         self.assertEqual(geographic_policy_payload(restored), stored)
+        result = self.calculate(policy=restored, expected_policy_sha256=expected)
+        self.assertEqual(result.unmet_tuition_cents, 1_793_000)
         for altered in (stored | {"asset_protection_cents": 0}, stored | {"effective_until": "2027-10-02"},
                         stored | {"schema": "unrecognized"}):
             with self.subTest(altered=altered), self.assertRaises(CandidateAssessmentError):
@@ -66,6 +94,26 @@ class GeographicNeedTests(TestCase):
         with self.assertRaisesRegex(CandidateAssessmentError, "geographic_need_policy_scope_mismatch"):
             geographic_policy_from_payload(stored, expected_sha256=expected,
                                            **(self.scope | {"school_id": self.scope["academic_year_id"]}))
+
+    def test_caller_scope_cannot_override_canonical_identity_validation(self):
+        class EqualToAnything:
+            def __eq__(self, other):
+                return True
+
+        with self.assertRaisesRegex(CandidateAssessmentError, "geographic_need_policy_scope_mismatch"):
+            self.calculate(school_id=EqualToAnything())
+
+    def test_invalid_category_is_redacted_and_oversized_pins_raise_stable_errors(self):
+        payload = geographic_policy_payload(self.policy)
+        with self.assertRaisesRegex(CandidateAssessmentError, "^geographic_need_policy_invalid$") as raised:
+            geographic_policy_from_payload(payload | {"tax_categories": ["private-probe-marker"]},
+                                           expected_sha256=geographic_policy_digest(self.policy), **self.scope)
+        self.assertNotIn("private-probe-marker", "".join(traceback.format_exception(raised.exception)))
+        with self.assertRaisesRegex(CandidateAssessmentError, "^geographic_need_policy_invalid$"):
+            geographic_policy_digest(replace(self.policy, asset_protection_cents=10**5000))
+        enormous = replace(self.allowances[0], annual_cents=10**5000)
+        with self.assertRaisesRegex(CandidateAssessmentError, "^geographic_need_allowance_invalid$"):
+            allowance_breakdown_digest((replace(self.breakdown, allowances=(enormous,)),))
 
     def test_exact_breakdown_and_reconciled_contribution(self):
         result = self.calculate()
