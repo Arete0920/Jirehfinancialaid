@@ -624,6 +624,8 @@ def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog, detailed
     detailed = payload["schema"] == DETAILED_POLICY_SCHEMA
     if detailed and detailed_totals is None:
         fail("detailed_policy_assessment_held")
+    if detailed_totals is not None and "residential_zip5" in evidence["answers"]["financial_profile"].get("housing", {}):
+        fail("regional_need_residential_policy_unavailable")
     instant(at)
     if type(fixture) is not SubmittedAidFixture:
         fail("fixture_invalid")

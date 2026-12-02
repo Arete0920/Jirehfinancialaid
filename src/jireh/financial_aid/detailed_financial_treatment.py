@@ -330,6 +330,8 @@ def calculate_detailed_need_candidate(*, profile, treatment, expected_treatment_
         profile=profile, policy=treatment, expected_policy_sha256=expected_treatment_sha256,
         school_id=school_id, academic_year_id=academic_year_id, sources_distinct=sources_distinct,
     )
+    if "residential_zip5" in profile.get("housing", {}):
+        _fail("regional_need_residential_policy_unavailable")
     need = calculate_fictional_regional_need(
         inputs=FictionalRegionalNeedInput(
             region_code, adults, children, address_verified,

@@ -2,6 +2,7 @@
 from datetime import date
 from decimal import Decimal
 
+from .hud_safmr import valid_zip5
 from .questionnaire_validation import QuestionnaireValidationError
 
 PROFILE_VERSION = "fictional-financial-detail-v1"
@@ -28,6 +29,7 @@ PROPERTY_FIELDS = {
     "refinance_amount": ("money", "Refinanced amount (USD)"),
 }
 HOUSING_FIELDS = {
+    "residential_zip5": ("zip5", "Residential ZIP code"),
     "tenure": ("choice", "Do you own or rent your home?", ("OWN", "RENT", "SHARED", "OTHER")),
     **{key: val for key, val in PROPERTY_FIELDS.items() if key != "property_type"},
     "rent_monthly": ("money", "Monthly rent (USD)"),
@@ -185,6 +187,9 @@ def _validate_row(row, fields, year):
         elif kind == "year":
             if type(value) is not int or not 1900 <= value <= year + 1:
                 _invalid()
+        elif kind == "zip5":
+            if not valid_zip5(value):
+                _invalid()
         elif kind == "text":
             if type(value) is not str or not 1 <= len(value) <= 80 or value != value.strip() or not value.isprintable():
                 _invalid()
@@ -228,7 +233,8 @@ def validate_detailed_profile(profile, *, reporting_year=None):
             _validate_row(row, fields, year)
             if key == "housing":
                 tenure = row.get("tenure")
-                if (tenure is None or tenure != "OWN" and row.keys() & OWNER_FIELDS
+                if ((tenure is None and row.keys() - {"residential_zip5"})
+                        or tenure != "OWN" and row.keys() & OWNER_FIELDS
                         or tenure != "RENT" and row.keys() & RENTER_FIELDS):
                     _invalid()
                 _property_rules(row)

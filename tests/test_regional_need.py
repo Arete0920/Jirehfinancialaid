@@ -6,6 +6,8 @@ from unittest import TestCase
 from jireh.financial_aid.assessment_contract import CandidateAssessmentError, calculate_candidate_assessment
 from jireh.financial_aid.buckets import AidBucket
 from jireh.financial_aid.regional_need import (
+    FictionalGraduatedNeedPolicy,
+    IncomeContributionBracket,
     FictionalLivingAllowance,
     FictionalLivingAllowanceTable,
     FictionalRegionalNeedInput,
@@ -138,3 +140,43 @@ class FictionalRegionalNeedTests(TestCase):
         for flag in (1, None, "yes"):
             with self.subTest(flag=flag), self.assertRaisesRegex(CandidateAssessmentError, "regional_need_policy_invalid$"):
                 self.calculate(inputs=inputs, allow_zero_tuition=flag)
+
+    def test_graduated_schedule_uses_marginal_slices_and_keeps_the_flat_version_stable(self):
+        rules = FictionalGraduatedNeedPolicy(
+            self.rules.dataset_version, self.rules.dataset_year, self.rules.dataset_sha256,
+            asset_contribution_bps=2500, rounding="HALF_UP", schedule_version="synthetic-marginal-v1",
+            brackets=(IncomeContributionBracket(0, 10_000, 1_000),
+                      IncomeContributionBracket(10_000, 30_000, 2_000),
+                      IncomeContributionBracket(30_000, None, 3_000)),
+        )
+        result = self.calculate(policy=rules)
+        self.assertEqual(result.calculation_version, "fictional-regional-need-v3")
+        self.assertEqual(result.income_schedule_version, "synthetic-marginal-v1")
+        self.assertEqual(tuple(line.basis_cents for line in result.income_bracket_lines), (10_000, 20_000, 60_000))
+        self.assertEqual(result.expected_contribution_cents, 27_000)
+        self.assertEqual(result.unmet_tuition_cents, 58_000)
+        self.assertEqual(self.calculate().expected_contribution_cents, 49_000)
+        for boundary in (10_000, 30_000):
+            for cents in range(boundary - 4, boundary + 5):
+                inputs = replace(self.inputs, eligible_income_cents=10_000 + cents, assets_cents=0)
+                result = self.calculate(inputs=inputs, policy=rules)
+                # The two boundaries, respectively, have $10 and $50 of contribution.
+                base, lower_rate, upper_rate = (1000, 1, 2) if boundary == 10_000 else (5000, 2, 3)
+                rate = lower_rate if cents < boundary else upper_rate
+                self.assertEqual(result.expected_contribution_cents, (10 * base + (cents - boundary) * rate + 5) // 10)
+
+    def test_invalid_marginal_policy_fails_closed(self):
+        whole = IncomeContributionBracket(0, None, 1_000)
+        rules = FictionalGraduatedNeedPolicy(
+            self.rules.dataset_version, self.rules.dataset_year, self.rules.dataset_sha256,
+            0, "FLOOR", "synthetic-marginal-v1", (whole,),
+        )
+        first = replace(whole, upper_cents=10_000)
+        for brackets in ((), (first,), (whole, whole), (replace(whole, rate_bps=True),),
+                         (replace(whole, rate_bps=-1),), (replace(whole, rate_bps=10_001),),
+                         (first, replace(whole, lower_cents=9_999)),
+                         (first, replace(whole, lower_cents=10_001)),
+                         (replace(whole, lower_cents=1),)):
+            with self.subTest(brackets=brackets), self.assertRaisesRegex(
+                    CandidateAssessmentError, "regional_need_income_schedule_invalid"):
+                self.calculate(policy=replace(rules, brackets=brackets))

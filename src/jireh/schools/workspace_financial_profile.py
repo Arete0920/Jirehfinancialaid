@@ -39,6 +39,13 @@ def _field(spec, year):
     if kind == "choice":
         return forms.ChoiceField(choices=(("", "Choose an answer"), *((v, v.replace("_", " ").title())
                                       for v in choices[0])), **common)
+    if kind == "zip5":
+        return forms.RegexField(
+            r"^[0-9]{5}\Z", strip=False, max_length=5,
+            help_text="Enter the five-digit ZIP for where the household lives. It helps identify local housing costs.",
+            widget=forms.TextInput(attrs={"inputmode": "numeric", "autocomplete": "postal-code"}),
+            **common,
+        )
     if kind == "year":
         return forms.IntegerField(min_value=1900, max_value=year + 1, **common)
     if kind == "date":

@@ -1,0 +1,152 @@
+# Geographic assessment evidence and decision register
+
+Issue [#46](https://github.com/Arete0920/Jirehfinancialaid/issues/46) governs
+acceptance. Issue [#48](https://github.com/Arete0920/Jirehfinancialaid/issues/48)
+governs deployment certification.
+
+## FY2027 housing dataset
+
+| Field | Evidence |
+| --- | --- |
+| Publisher and source | U.S. Department of Housing and Urban Development, [official Small Area FMR release page](https://www.huduser.gov/portal/datasets/fmr/smallarea/index.html) and [FY27_safmrs.xlsx](https://www.huduser.gov/portal/datasets/fmr/fmr2027/FY27_safmrs.xlsx) |
+| Release and period | September 1, 2026 notice, FY2027 from October 1, 2026 through September 30, 2027, subject to a HUD revision or geographic reevaluation. [Federal Register notice](https://www.federalregister.gov/d/2026-17891) |
+| Dataset and schema | `hud-fy2027-safmr`, normalized schema `hud-fy2027-safmr-zip-area-cents-v1` |
+| Original SHA-256 | `532d862a0a95ebb6ef7ff35a9a12924d2451a5fc985ca57a83fc334f229f0a8a` |
+| Full normalized SHA-256 | `b624f5ec7601890b26e5c3fcc4357b77b216ff56be49f1705ab0eef563a492ac` |
+| Validation | One SAFMR worksheet, 51,871 populated rows, 38,601 distinct ZIPs, 2,600 HUD areas, 10,093 ZIPs with multiple HUD-area rows and no duplicate ZIP/area pairs. One empty trailing record is omitted. Populated rows require every selected column. |
+| Units and coverage | Published monthly gross rents for zero through four bedrooms, in integer cents. Columns for 90% and 110% payment standards are excluded. Gross rent includes major utilities and excludes telephone, television service and internet. [HUD gross rent overview](https://www.huduser.gov/portal/sites/default/files/pdf/fmr-overviewFY25.pdf) |
+| Geographic resolution | Select a unique ZIP5 match or require a separately established HUD area when the ZIP maps to multiple rows. Outside coverage return unavailable. A HUD row establishes table coverage only. The workbook supplies no street address, residence verification, county or municipal tax jurisdiction. |
+| Use disposition | Local validation of the publicly published source and an attributed, single-row factual extract for fictional rehearsal. Full-workbook and full-derived-table redistribution remain subject to approval of applicable terms. |
+
+Worksheet row 19156 is the sole match for ZIP **15146**, area
+`METRO38300M38300`, Pittsburgh, PA HUD Metro FMR Area. Its published gross
+monthly rents from studio through four bedrooms are **$1,180, $1,250, $1,520,
+$1,940 and $2,110**. The two-bedroom amount annualizes to $18,240.
+The bounded reference extract uses an explicit December 2, 2026 as-of date.
+The historic area-wide $1,389 monthly engineering fixture retains its own
+version and behavior.
+
+Run the importer against the original workbook to reproduce the row and full
+normalized digest. It writes a new local file and validates that the 15146
+extract matches the workbook before writing.
+
+```sh
+PYTHONPATH=src python scripts/normalize_hud_fy2027_safmr.py FY27_safmrs.xlsx fy2027-safmr.json
+```
+
+## Calculation and evidence boundary
+
+The existing fictional detailed application saves an optional ZIP5 inside the
+encrypted profile for its exact school, household, year and application. The
+scoped director rehearsal displays the published housing reference for ZIP
+15146 after the existing contributor-hold check. A reported ZIP leaves the
+geographic need calculation unavailable under legacy policies. The reference
+displays all bedroom levels because bedroom eligibility remains a policy
+decision. The full workbook stays outside the runtime.
+
+Regional calculation version `fictional-regional-need-v3` accepts an explicit,
+versioned marginal schedule. The first lower bound is zero. Each following
+lower bound equals the preceding upper bound and the final upper bound is open.
+For available income `D`, each bracket uses the nonnegative intersection of its
+interval with `[0, D]`. The exact numerator for that slice is its cents times
+its rate in basis points. The calculator adds income and asset numerators and
+rounds once using the explicit policy rule. Need floors at zero after
+subtracting contribution from net eligible tuition. Current published policy
+schemas continue to use their existing flat formulas. The marginal rates in
+regression tests are synthetic.
+
+A future school/year policy revision must pin the exact residence evidence,
+datasets, income and deduction treatments, budget and tuition context. The
+proposed calculation is `D=max(0,I-T-L-E)`, where eligible income `I` is
+reduced by admitted taxes and mandatory deductions `T`, nonoverlapping normal
+living allowances `L` and verified exceptions `E`. The income schedule and
+eligible net asset contribution produce the expected household contribution.
+The existing tuition, allocation, five-category eligibility and award
+authorization controls govern subsequent steps. An approved immutable policy
+and snapshot format remain prerequisites for those steps.
+
+## Candidate nonhousing sources
+
+| Source | Intended evaluation and limits |
+| --- | --- |
+| BLS Consumer Expenditure Surveys, 2025 | Retrieved the before-tax-income, consumer-unit-size, composition and one-year regional XLSX tables. Evaluate apparel, basic household supplies and essential transportation categories against household-size and region samples. Estimates are population means. Exclude discretionary spending and categories assigned to food, housing, taxes, healthcare or childcare. Treat suppressed estimates and the 2025 missing collection months explicitly. [BLS tables](https://www.bls.gov/cex/tables.htm), [2025 release](https://www.bls.gov/cex/notices/2026/annual-data-release-2025.htm) |
+| USDA food plans, October 2026 | Retrieved the Thrifty and Low-Cost/Moderate-Cost/Liberal monthly PDFs issued in November. Sum published individual monthly amounts by eligible age category, apply the household-size factor, then annualize. Evaluate the published adult age and sex groupings for a privacy-minimized mapping. The plans price meals prepared at home and distinguish the contiguous United States from separately published materials for Alaska and Hawaii. Exclude food from any BLS category used alongside USDA. [USDA food plans](https://www.fna.usda.gov/research/cnpp/usda-food-plans/cost-food-monthly-reports) |
+| AHRQ MEPS | Retrieved Research Findings #54, with MEPS Insurance Component estimates through 2024. Use employee-paid premiums and Household Component out-of-pocket estimates as separate benchmarks. Employer-paid amounts and deductions already counted elsewhere are excluded. Choose reporting periods and verify treatment of extraordinary costs before ingestion. [MEPS premiums](https://meps.ahrq.gov/data_files/publications/rf54/rf54.shtml), [MEPS Household Component](https://meps.ahrq.gov/mepsweb/survey_comp/household.jsp) |
+| U.S. Department of Labor NDCP | Retrieved the 2008–2022 county XLSX. Compare year, provider type and child age, including school-age coverage, to eligible care actually required. The updated state-level series is a separate geography and release. A part-time contributor does not imply a full-time care requirement. [NDCP](https://www.dol.gov/agencies/wb/topics/featured-childcare) |
+| Tax authorities | Prefer verified liability for the policy year and verified applicable payroll amounts. The fictional household lacks final liability evidence, filing and credit assumptions and verified municipal residence. Leave taxes unresolved for the fixture. A ZIP is insufficient to assign a Pennsylvania political subdivision. [IRS federal adjustments](https://www.irs.gov/newsroom/inflation-adjusted-tax-items-by-tax-year), [IRS payroll rates](https://www.irs.gov/taxtopics/tc751), [Pennsylvania income tax](https://www.pa.gov/agencies/revenue/resources/tax-types-and-information/personal-income-tax), [Pennsylvania local tax](https://dced.pa.gov/local-government/local-income-tax-information/) |
+| Living Wage Institute / MIT | Use the Allegheny County estimates for independent reasonableness checks. The published full-time scenarios do not represent the Monroeville fixture’s full-time/part-time employment mix without further work. Commercial embedding or redistribution requires a rights determination. [Allegheny County](https://livingwage.mit.edu/counties/42003), [Usage FAQ](https://livingwage.mit.edu/pages/faqs) |
+
+Original candidate file SHA-256 values recorded at retrieval follow. The
+BLS workbook names are relative to its
+[calendar-year mean and standard-error table directory](https://www.bls.gov/cex/tables.htm).
+
+| Original file | SHA-256 |
+| --- | --- |
+| BLS `cu-composition-2025.xlsx` | `e4f09fa5778596435643182c12783d1f0db01f95b2a14146878133abad32125b` |
+| BLS `cu-size-2025.xlsx` | `0680c2eae573523746d51b66cb6b961a2d6725e793e7855ddb1a72acf7939626` |
+| BLS `cu-income-before-taxes-2025.xlsx` | `31e4bab8b4edc87763d55edcc3d5303d961bfbfcb168b2df04b6decd942e1c94` |
+| BLS `cu-region-1-year-average-2025.xlsx` | `eeb656ae3c1d4b55be518c4896f4e02d763091703c752b1bf48eadff96441766` |
+| USDA `CostofFoodOct2026Thrifty.pdf` | `b4c20d33aae988b6aadfff441e1f0f4e26d5ab4f6a850305a334c98affcfd02d` |
+| USDA `CostofFoodOct2026LowModLib.pdf` | `3953ce67c9a1f47adc5d7fe18cf18fff04534cb3f00ba348b0cc08a4b804aff9` |
+| Department of Labor `NDCP2022.xlsx` | `6722a36474118c1ef3ec0313e610a476c57a880a35f380cb8599841a8d4cce62` |
+| AHRQ `rf54.pdf` | `2c398537d9a4bf37f76b914a0da236685e7255366254a22117057ae87cd25493` |
+
+None of the candidate nonhousing inputs has an approved normalization or
+commercial treatment. Preserve original and normalized checksums, effective
+period, coverage, suppression rules and documented use rights when approving
+each input.
+
+## Public methodology comparison
+
+- FACTS describes allocated household costs, reported capped core expenses,
+  separately evaluated discretionary costs, income and adjustable liquid-asset
+  contributions. Its published bands are 18.5%, 25%, 35% and 50%. The graphic
+  depicts income after core expenses multiplied by a contribution factor,
+  consistent with applying a selected rate to the whole balance. The PDF has
+  no bracket-by-bracket worked example to establish its implementation.
+  [Published assessment formula](https://resources.finalsite.net/images/v1753736384/whitefieldacademyorg/fpr8nscb9k5uidolbi7z/FGAA_Assessment_Formula_2.pdf)
+- FAST currently advertises school-configurable parameters. ISM's public
+  guidance describes the influence of local living costs and school philosophy
+  on allowances. Its historical product description explicitly references
+  local cost of living. Public material leaves current exact geographic
+  granularity, household-size rule and arithmetic undisclosed.
+  [FAST](https://isminc.com/edtech-solutions/fast),
+  [ISM methodology guidance](https://www.isminc.com/index.php/consulting/publications/communitycorner/breaking-down-financial-aid-formula-private-schools)
+- Clarity's published hypothetical adjusts after-tax net income. Dividing
+  $97,723 by a 1.20 COLA yields about $81,436, as shown in the example.
+  Clarity also describes configurable asset and expense treatment, verified
+  tax data, conditional mobile intake and tuition-paying dependents.
+  [COLA example](https://www.clarityschools.com/blog/making-fa-pop-why-cost-of-living-matters),
+  [Application and policy controls](https://www.clarityschools.com/blog/clarity-resolves-financial-aid-pain-points-for-schools),
+  [Tuition-paying children](https://www.clarityschools.com/blog/trust-but-verify-or-clarify)
+- The historical SSS methodology describes family-size income protection,
+  progressive assessment, student-owned asset contribution and multiple
+  tuition-paying children. Its 2026–27 guide confirms a multi-child,
+  multi-school application and a contribution estimate sent to schools.
+  Current rate tables and exact historical parity are unverified.
+  [Historical methodology](https://resources.finalsite.net/images/v1566562683/maorg/gu3kvlbydcefasxxjd2f/SSSMethodologyOverview.pdf),
+  [2026–27 guide](https://www.solutionsbysss.com/wp-content/uploads/2025/08/WF-Applying-for-Financial-Aid-2026-27-1.pdf)
+
+## Decisions for approval under Issue #46
+
+These recommendations are pending. Product and affected school policy owners
+approve methodology and numeric choices. Finance, privacy, legal or data
+reviewers sign off where listed.
+
+| Decision | Recommended starting option and evidence | Alternative and impact | Required approval |
+| --- | --- | --- | --- |
+| Food plan | Model USDA Low-Cost using published age groups and size adjustment. Quantify the distribution before selection. | Thrifty lowers allowances and generally raises contribution. Moderate-Cost has the opposite effect. Both use the same versioned interface. | Product, school and privacy review of demographics |
+| Bedroom rule | Model a household composition schedule with documented accommodation exceptions. Report all HUD bedroom levels today. | Fixed two-bedroom rules are simple but misrepresent larger and smaller households. Adopt a documented mapping and test composition boundaries. | Product, school and fairness review |
+| Housing treatment | Model standardized HUD gross rent. Handle verified exceptional housing separately with disjoint coverage. | Verified actual gross housing capped at HUD can lower allowances for households paying less and needs stronger evidence and review. | Product and school |
+| Nonhousing allowances | Use disjoint food, basic apparel and supplies, transportation, healthcare and eligible care modules. Examine BLS means as benchmarks. | One bundled schedule reduces complexity and makes geographic and overlap explanations harder. | Product, school and dataset reviewers |
+| Taxes and deductions | Use verified liability and separately attributed mandatory payroll deductions. Hold unresolved material items. | Pinned tax estimates can reduce review workload with error risk by filing status, credits and locality. Estimates need year-specific fixtures. | Product, finance and school |
+| Rates and thresholds | Choose nonnegative marginal percentages through sensitivity and differential-impact analysis. Use cents throughout and round once. | A flat rate is easier to explain but shifts contribution across incomes. A whole-balance step can introduce cliffs. | Product, school and finance |
+| Liquid asset protections and rates | Model a household-size protection amount and a separate explicit rate. Disallow use of unsecured debt against unrelated assets. | A uniform exemption is simpler. No exemption increases assessed contribution for cash-constrained households. | Product, school and finance |
+| Home equity and retirement | Model capped or excluded primary-residence equity and protection for qualified retirement balances. Keep other property and distributions separately attributed. | Counting full restricted balances can raise contribution without increasing funds available for current tuition. | Product, school and fairness review |
+| Business assets and income | Use documented household share, matched liabilities and explicit treatment of losses or transfers. Preserve distinct personal and business sources. | A summary-only basis reduces intake and makes overlap and liquidity harder to validate. | Product, finance and school |
+| Exceptional expenses | Admit documented exceptional medical, disability or care costs outside standardized coverage, with fixed authority and recorded reason. | Broader or uncapped deductions increase calculated need and review variability. | Product, school and authorized reviewer |
+| Multiple-school tuition | Require evidence of eligible net costs and allocate by net eligible cost with an exact cent reconciliation rule. | Equal allocation is simpler and may shift responsibility toward lower-cost students. | Product, school and finance |
+| Missing, disputed and changed evidence | Mark review required. Reassess on explicit authorization and retain prior versions. | Narrow explicit non-applicability can reduce reviews for genuinely irrelevant fields. Contributor holds still apply. | Product, school and privacy |
+| Geographic fallback | Hold unresolved or unsupported ZIPs. Model a separately approved area-level fallback with a provenance label and independent resolution. | An automatic fallback increases coverage at the cost of misclassification and can systematically shift need. | Product, school and dataset reviewers |
+| Refresh and licensing | Pin full manifests by school/year. Review annual HUD/BLS releases and USDA updates on a documented cadence. Confirm rights before distribution. | More frequent publication improves currency but requires more validation and policies. Already-bound decisions remain reproducible. | Product, school, legal and data review |
+| Scope of school configuration | Allow settings within approved ranges, require fairness review and publish immutable revisions. Keep verified eligibility for each category and separate award authority. | Broader defaults reduce onboarding effort while allowing more unexplained cross-school variation. | Product, school, legal and privacy |

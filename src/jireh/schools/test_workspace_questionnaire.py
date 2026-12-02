@@ -111,6 +111,7 @@ class WorkspaceQuestionnaireContributorTests(TestCase):
                 payload[f"{prefix}-TOTAL_FORMS"] = 0
                 payload[f"{prefix}-INITIAL_FORMS"] = 0
         payload.update({"profile_housing-tenure": "RENT", "profile_housing-rent_monthly": "1750",
+                        "profile_housing-residential_zip5": "01001",
                         "profile_income-wages": "40000", "profile_income-complete": "YES",
                         "profile_circumstances-has_vehicles": "NO",
                         "profile_circumstances-sources_distinct": "YES"})
@@ -124,6 +125,9 @@ class WorkspaceQuestionnaireContributorTests(TestCase):
         for bad_step in ("https://example.invalid/", "../", "income"):
             self.assertEqual(post({**payload, "resume_step": bad_step}).status_code, 400)
         self.assertEqual(self._read()[0], 0)
+        for invalid_zip in ("1001", "01001-1234", "٠١٠٠١", " 01001"):
+            self.assertEqual(post({**payload, "profile_housing-residential_zip5": invalid_zip}).status_code, 400)
+            self.assertEqual(self._read()[0], 0)
         response = post({**payload, "resume_step": "profile_income"})
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response["Location"], self.url + "#questionnaire-resume-profile_income")
@@ -132,6 +136,9 @@ class WorkspaceQuestionnaireContributorTests(TestCase):
         self.assertEqual(set(answers), {"financial_profile"})
         profile = answers["financial_profile"]
         self.assertEqual(profile["housing"]["rent_monthly"], 175000)
+        self.assertEqual(profile["housing"]["residential_zip5"], "01001")
+        resumed = self.client.get(self.url, secure=True)
+        self.assertContains(resumed, 'value="01001"')
         self.assertEqual(profile["income"]["wages"], 4000000)
         self.assertEqual(profile["income"]["complete"], "YES")
         self.assertNotIn("business", profile["income"])
