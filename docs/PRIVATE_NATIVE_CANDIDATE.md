@@ -31,7 +31,7 @@ jobs:
       source_sha: ${{ inputs.source_sha }}
 ```
 
-Dispatch only once the final source is protected main and exact-source required checks and browser acceptance have passed. The build validates caller privacy, ownership and protection using GitHub API responses, confirms source identity before and after acceptance, and uploads only the original archive bytes after native runtime, PostgreSQL, TLS and extracted browser tests succeed. If either protected main moves, do not relabel the archive as the newer candidate.
+Dispatch only once the final source is protected main and exact-source required checks and browser acceptance have passed. If path filtering omitted the browser check for a source-only tooling change, use the existing browser workflow's manual dispatch on that exact main commit; do not substitute an earlier run. The build validates caller privacy, ownership and protection using GitHub API responses, confirms source identity before and after acceptance, and uploads only the original archive bytes after native runtime, PostgreSQL, TLS and extracted browser tests succeed. If either protected main moves, do not relabel the archive as the newer candidate.
 
 Download the retained private artifact and evidence under authorized access. Verify the outer digest and preserve the archive, source commit/tree, workflow run and package evidence together. The archive remains a fictional acceptance candidate; no real-school provisioning, paid submission, hosted certification or commercial use.
 

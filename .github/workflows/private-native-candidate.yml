@@ -31,7 +31,7 @@ jobs:
           test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           gh api "repos/$GITHUB_REPOSITORY" | jq -e '.private == true and .owner.login == "Arete0920"'
-          gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e '.protected == true'
+          gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e --arg sha "$GITHUB_SHA" '.protected == true and .commit.sha == $sha'
           gh api repos/Arete0920/Jirehfinancialaid/branches/main | jq -e --arg sha "$SOURCE_SHA" '.protected == true and .commit.sha == $sha'
           gh api "repos/Arete0920/Jirehfinancialaid/commits/$SOURCE_SHA/check-runs?per_page=100" > "$RUNNER_TEMP/jireh-source-checks.json"
           python3 - <<'PY'
@@ -635,7 +635,7 @@ jobs:
           test "$GITHUB_REPOSITORY_OWNER" = "Arete0920"
           test "$GITHUB_REPOSITORY" != "Arete0920/Jirehfinancialaid"
           gh api "repos/$GITHUB_REPOSITORY" | jq -e '.private == true and .owner.login == "Arete0920"'
-          gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e '.protected == true'
+          gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e --arg sha "$GITHUB_SHA" '.protected == true and .commit.sha == $sha'
           gh api repos/Arete0920/Jirehfinancialaid/branches/main | jq -e --arg sha "$SOURCE_SHA" '.protected == true and .commit.sha == $sha'
           work="$RUNNER_TEMP/jireh-libpq-evidence"
           grep -qx "OK" "$work/report/offline-https-journey-results.txt"
