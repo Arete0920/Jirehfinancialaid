@@ -7,6 +7,13 @@ on:
         description: Exact protected Jireh main commit
         required: true
         type: string
+    outputs:
+      archive_sha256:
+        description: SHA-256 of the exact accepted retained archive
+        value: ${{ jobs.combined-native-evidence.outputs.archive_sha256 }}
+      artifact_id:
+        description: Immutable private archive artifact ID
+        value: ${{ jobs.combined-native-evidence.outputs.artifact_id }}
 
 permissions:
   contents: read
@@ -16,6 +23,9 @@ jobs:
   combined-native-evidence:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    outputs:
+      archive_sha256: ${{ steps.retain.outputs.archive_sha256 }}
+      artifact_id: ${{ steps.candidate_artifact.outputs.artifact-id }}
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
     steps:
@@ -627,6 +637,7 @@ jobs:
             --settings=jireh.schools.test_settings --noinput 2>&1 | tee "$work/report/offline-https-journey-results.txt"
           printf '%s\n' 'Offline installation, relocated library verification and extracted browser commands passed. Commercial authorization remains false.' > "$work/report/experimental-package-result.txt"
       - name: Recheck private destination and retained exact archive
+        id: retain
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -645,11 +656,16 @@ jobs:
           (cd "$work/retention"; sha256sum candidate.tar.gz > SHA256SUMS)
           test "$(sha256sum "$work/retention/candidate.tar.gz" | cut -d " " -f 1)" = "$(cut -d " " -f 1 "$work/report/experimental-candidate-archive-sha256.txt")"
           cp "$work/report/candidate-manifest.json" "$work/retention/"
+          digest="$(sha256sum "$work/retention/candidate.tar.gz" | cut -d " " -f 1)"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          printf 'archive_sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
       - name: Retain exact tested bytes only in the private caller repository
+        id: candidate_artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: jireh-native-candidate-${{ inputs.source_sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/jireh-libpq-evidence/retention/
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error
       - name: Retain private aggregate acceptance evidence
