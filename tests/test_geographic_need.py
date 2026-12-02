@@ -111,6 +111,13 @@ class GeographicNeedTests(TestCase):
         self.assertNotIn("private-probe-marker", "".join(traceback.format_exception(raised.exception)))
         with self.assertRaisesRegex(CandidateAssessmentError, "^geographic_need_policy_invalid$"):
             geographic_policy_digest(replace(self.policy, asset_protection_cents=10**5000))
+        too_large = 1 << 63
+        with self.assertRaisesRegex(CandidateAssessmentError, "^geographic_need_policy_invalid$"):
+            geographic_policy_digest(replace(self.policy, regional=replace(self.policy.regional, brackets=(
+                IncomeContributionBracket(0, too_large, 1000), IncomeContributionBracket(too_large, None, 2000),
+            ))))
+        with self.assertRaisesRegex(CandidateAssessmentError, "^regional_need_tuition_invalid$"):
+            self.calculate(inputs=replace(self.inputs, tuition_cents=too_large))
         enormous = replace(self.allowances[0], annual_cents=10**5000)
         with self.assertRaisesRegex(CandidateAssessmentError, "^geographic_need_allowance_invalid$"):
             allowance_breakdown_digest((replace(self.breakdown, allowances=(enormous,)),))

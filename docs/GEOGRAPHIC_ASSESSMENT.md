@@ -220,7 +220,8 @@ Every component carries a dataset version, digest, amount, and declared
 expense categories. A selected component total must reconcile to the
 independently pinned aggregate amount for the same household and region.
 
-The calculation uses integer cents. It subtracts permitted tax and additional
+The calculation uses integer cents bounded to the persisted signed 64-bit
+cent range. It subtracts permitted tax and additional
 deductions once, floors available income at zero, and applies asset protection
 to eligible net balances after admitted liabilities. A duplicate deduction
 source item or expense category fails validation across the deductions and

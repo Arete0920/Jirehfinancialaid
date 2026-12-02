@@ -34,6 +34,9 @@ class ExpenseCategory(StrEnum):
     LOCAL_INCOME_TAX = "local_income_tax"
 
 
+# Match the persisted submitted-aid cent range independently of JSON runtime settings.
+_MAX_WIRE_CENTS = (1 << 63) - 1
+
 _TAX_CATEGORIES = frozenset((
     ExpenseCategory.EMPLOYEE_PAYROLL_TAX, ExpenseCategory.FEDERAL_INCOME_TAX,
     ExpenseCategory.STATE_INCOME_TAX, ExpenseCategory.LOCAL_INCOME_TAX,
@@ -117,6 +120,17 @@ def _is_digest(value):
     return type(value) is str and _SHA256.fullmatch(value) is not None
 
 
+def _bounded_cents(value, *, error):
+    amount = _cents(value, error_code=error)
+    if amount > _MAX_WIRE_CENTS:
+        _reject(error)
+    return amount
+
+
+def _valid_geographic_household(adults, children):
+    return _valid_household(adults, children) and max(adults, children) <= _MAX_WIRE_CENTS
+
+
 def _categories(values, *, error):
     if type(values) is not tuple or any(type(value) is not ExpenseCategory for value in values):
         _reject(error)
@@ -142,8 +156,9 @@ def _allowance_rows(allowances):
             _reject("geographic_need_expense_overlap")
         covered.update(categories)
         rows.append([sorted(categories), line.dataset_version, line.dataset_sha256,
-                     _cents(line.annual_cents, error_code="geographic_need_allowance_invalid")])
-    return sorted(rows), covered
+                     _bounded_cents(line.annual_cents, error="geographic_need_allowance_invalid")])
+    subtotal = _bounded_cents(sum(row[3] for row in rows), error="geographic_need_allowance_invalid")
+    return sorted(rows), covered, subtotal
 
 
 def _breakdown_index(breakdowns):
@@ -153,13 +168,13 @@ def _breakdown_index(breakdowns):
     canonical_rows = []
     for item in breakdowns:
         if (type(item) is not GeographicAllowanceBreakdown or not _valid_identifier(item.region_code)
-                or not _valid_household(item.adults, item.children)):
+                or not _valid_geographic_household(item.adults, item.children)):
             _reject("geographic_need_allowance_invalid")
         key = (item.region_code, item.adults, item.children)
         if key in index:
             _reject("geographic_need_duplicate_household_allowance")
-        rows, covered = _allowance_rows(item.allowances)
-        index[key] = (rows, covered)
+        rows, covered, subtotal = _allowance_rows(item.allowances)
+        index[key] = (rows, covered, subtotal)
         canonical_rows.append([*key, rows])
     digest = _digest(["geographic-allowance-breakdown-v1", sorted(canonical_rows)],
                      error="geographic_need_allowance_invalid")
@@ -187,12 +202,16 @@ def geographic_policy_payload(policy):
             or not _is_digest(regional.dataset_sha256) or not _valid_rate(regional.asset_contribution_bps)
             or type(regional.rounding) is not str or regional.rounding not in _ROUNDING):
         _reject(code)
-    _cents(policy.asset_protection_cents, error_code=code)
+    _bounded_cents(policy.asset_protection_cents, error=code)
     taxes = _categories(policy.tax_categories, error=code)
     additional = _categories(policy.additional_categories, error=code)
     if taxes - _TAX_CATEGORIES or additional & _TAX_CATEGORIES:
         _reject(code)
     _marginal_income_lines(0, regional)
+    for bracket in regional.brackets:
+        _bounded_cents(bracket.lower_cents, error=code)
+        if bracket.upper_cents is not None:
+            _bounded_cents(bracket.upper_cents, error=code)
     return {
         "schema": "fictional-geographic-policy-v1",
         "school_id": policy.school_id,
@@ -284,8 +303,8 @@ def _deductions(taxes, additional, policy, covered):
                 _reject("geographic_need_expense_overlap")
             seen_items.add(line.source_item_id)
             covered.add(line.category)
-            subtotal += _cents(line.annual_cents, error_code="geographic_need_deduction_invalid")
-        totals.append(subtotal)
+            subtotal += _bounded_cents(line.annual_cents, error="geographic_need_deduction_invalid")
+        totals.append(_bounded_cents(subtotal, error="geographic_need_deduction_invalid"))
     return tuple(totals)
 
 
@@ -304,7 +323,7 @@ def calculate_geographic_need(
         _reject("regional_need_input_invalid")
     if inputs.address_verified is not True or not _valid_identifier(inputs.region_code):
         _reject("regional_need_location_unverified")
-    if not _valid_household(inputs.adults, inputs.children):
+    if not _valid_geographic_household(inputs.adults, inputs.children):
         _reject("regional_need_household_invalid")
 
     allowance_sha256, index = _breakdown_index(breakdowns)
@@ -313,14 +332,14 @@ def calculate_geographic_need(
     key = (inputs.region_code, inputs.adults, inputs.children)
     if key not in index:
         _reject("geographic_need_household_allowance_unavailable")
-    rows, covered = index[key]
-    living_allowance = sum(row[3] for row in rows)
+    rows, covered, living_allowance = index[key]
     allowances = tuple(GeographicAllowance(version, checksum, amount, tuple(categories))
                        for categories, version, checksum, amount in rows)
     tax_total, additional_total = _deductions(taxes, additional, policy, covered)
-    income = _cents(inputs.eligible_income_cents, error_code="regional_need_income_invalid")
-    assets = _cents(inputs.assets_cents, error_code="regional_need_assets_invalid")
-    liabilities = _cents(inputs.deductible_liabilities_cents, error_code="regional_need_liabilities_invalid")
+    income = _bounded_cents(inputs.eligible_income_cents, error="regional_need_income_invalid")
+    assets = _bounded_cents(inputs.assets_cents, error="regional_need_assets_invalid")
+    liabilities = _bounded_cents(inputs.deductible_liabilities_cents, error="regional_need_liabilities_invalid")
+    tuition = _bounded_cents(inputs.tuition_cents, error="regional_need_tuition_invalid")
     net_assets = max(assets - liabilities, 0)
     protection_applied = min(net_assets, policy.asset_protection_cents)
     eligible_assets = net_assets - protection_applied
@@ -332,6 +351,8 @@ def calculate_geographic_need(
     )
     if regional.allowance_cents != living_allowance:
         _reject("geographic_need_allowance_total_mismatch")
+    total_contribution = _bounded_cents(regional.expected_contribution_cents,
+                                        error="geographic_need_contribution_out_of_range")
     income_numerator = sum(line.contribution_numerator for line in regional.income_bracket_lines)
     income_contribution = _rounded_nonnegative(income_numerator, _BASIS_POINTS, regional.rounding)
     return GeographicNeedCalculation(
@@ -344,7 +365,7 @@ def calculate_geographic_need(
         available_income_cents=regional.available_income_cents, net_assets_before_protection_cents=net_assets,
         asset_protection_applied_cents=protection_applied, eligible_assets_cents=eligible_assets,
         income_contribution_cents=income_contribution,
-        asset_contribution_cents=regional.expected_contribution_cents - income_contribution,
-        expected_contribution_cents=regional.expected_contribution_cents, net_tuition_cents=inputs.tuition_cents,
+        asset_contribution_cents=total_contribution - income_contribution,
+        expected_contribution_cents=total_contribution, net_tuition_cents=tuition,
         unmet_tuition_cents=regional.unmet_tuition_cents, regional=regional,
     )
