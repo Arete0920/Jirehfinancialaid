@@ -181,13 +181,16 @@ The scoped acceptance portal lets a family attach an exact server-generated
 Monroeville residence PDF alongside its fictional tax document. The PDF
 declares ZIP 15146 and a synthetic effective date of December 2, 2026. It
 contains no address or household identifiers. A director with explicit
-assessment permission must confirm the matching document on the submitted
-case. Jireh checks the encrypted copy against the frozen document manifest,
+assessment permission can download the exact frozen PDF before confirming
+it on the submitted case. Jireh checks the encrypted copy against the frozen document manifest,
 the review digest, the source version, and current school authority. Active
 contributor holds prevent the review.
 
 The append-only review records the director's grant, evidence method, effective
-date, document and source identities, and their SHA-256 digests. The existing
+date, document and source identities, and their SHA-256 digests. The application
+authenticates the binding with its evidence key after checking the decrypted
+source. The database enforces scoped relationships and immutability. Migration
+rollback refuses to discard a populated review journal. The existing
 encrypted application preserves the reported facts. A new effective version
 requires a fresh review even when the ZIP is unchanged. Staff can read the
 earlier review against its original or corrected source. The current

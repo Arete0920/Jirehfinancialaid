@@ -3,10 +3,11 @@ from dataclasses import replace
 from functools import wraps
 from datetime import datetime
 from hashlib import sha256
-from hmac import compare_digest
+from hmac import compare_digest, digest as hmac_digest
 import json
 import os
 from pathlib import Path
+from re import fullmatch
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -191,7 +192,18 @@ def _residence_review_held(app):
     return contributor_review_pending(app.pk) or independent_contributor_review_required(app)
 
 
-def _residence_review(original, state):
+def _residence_authenticator(key, row):
+    # PostgreSQL can check relationships but cannot inspect the encrypted ZIP.
+    # Authenticate the admission decision with the application-held key.
+    binding = (
+        str(row.pk), str(row.action_id), str(row.submission_id), str(row.amendment_id),
+        row.source_version, row.source_digest, str(row.document_id), row.document_sha256,
+        row.reviewer_id, str(row.reviewer_grant_id), row.evidence_method, row.effective_on.isoformat(),
+    )
+    return hmac_digest(key, b"jireh:synthetic-residence-review:v1\0" + canonical(binding), "sha256").hex()
+
+
+def _residence_review(original, state, key):
     from .synthetic_document_views import RESIDENCE_FIXTURE_EFFECTIVE_ON, RESIDENCE_FIXTURE_METHOD
 
     row = SyntheticResidenceReview.objects.filter(submission=original, source_version=state["version"]).first()
@@ -201,9 +213,65 @@ def _residence_review(original, state):
         if (document is None or row.document_sha256 != document["sha256"]
                 or row.amendment_id != (amendment.pk if amendment is not None else None)
                 or row.evidence_method != RESIDENCE_FIXTURE_METHOD or row.effective_on != RESIDENCE_FIXTURE_EFFECTIVE_ON
-                or row.source_digest != _residence_source_digest(original, state)):
+                or row.source_digest != _residence_source_digest(original, state)
+                or fullmatch(r"[0-9a-f]{64}", row.evidence_authenticator) is None
+                or not compare_digest(row.evidence_authenticator, _residence_authenticator(key, row))):
             fail("residence_review_integrity_failed")
     return row
+
+
+def _reviewable_residence_source(user, school_id, year_id, application_id, source_version, key):
+    from jireh.runtime.restricted_admission import restricted_profile_requested
+    from .synthetic_document_views import synthetic_residence_document_allowed
+
+    if restricted_profile_requested():
+        raise Http404()
+    _enabled()
+    _, reviewer, grant = _actor(user, school_id, PERMISSIONS["assess"])
+    app, original = _case(school_id, year_id, application_id)
+    if not synthetic_residence_document_allowed(school_id, app.household_id, year_id):
+        raise Http404()
+    _not_family(reviewer, original)
+    integer(source_version, 1)
+    if _residence_review_held(app):
+        fail("residence_review_held")
+    state = _effective(original, _key(key))
+    if state["withdrawn"] or source_version != state["version"]:
+        fail("residence_source_changed")
+    if state["source_proposal"] is not None and state["source_proposal"].collection.actor_user_id == reviewer.pk:
+        raise PermissionDenied()
+    return original, state, reviewer, grant
+
+
+def _checked_residence_document(app, document):
+    from .document_lifecycle import DocumentLifecycleError, _verified_document_content
+    from .synthetic_document_views import PrivateDocumentStorageError, _backend
+
+    stored = FinancialDocument.objects.select_for_update().filter(pk=document["id"], application=app,
+        school_id=app.school_id, household_id=app.household_id, state=FinancialDocument.STATE_ACTIVE,
+        category=document["category"], version=document["version"], sha256=document["sha256"],
+        byte_count=document["byte_count"], object_key=document["object_key"]).first()
+    if stored is None:
+        fail("residence_document_required")
+    try:
+        data = _verified_document_content(_backend(), stored.object_key, stored.byte_count, stored.sha256)
+    except (DocumentLifecycleError, PrivateDocumentStorageError, OSError):
+        fail("residence_document_integrity_failed")
+    return stored, data
+
+
+@transaction.atomic
+def read_submitted_residence_document(*, user, school_id, academic_year_id, application_id, source_version,
+                                      document_id, key=None):
+    """Return only the exact fictional document bound to the current source."""
+    uuid_value(document_id)
+    original, state, _, _ = _reviewable_residence_source(
+        user, school_id, academic_year_id, application_id, source_version, key)
+    document = _residence_fixture_document(state, document_id)
+    if document is None:
+        raise Http404()
+    _, data = _checked_residence_document(original.application, document)
+    return data
 
 
 @_retry_aborted_assessment
@@ -211,56 +279,33 @@ def _residence_review(original, state):
 def record_submitted_residence_review(*, user, school_id, academic_year_id, application_id, action_id,
                                       source_version, source_digest, document_id, confirmed, key=None):
     """Record support from the fixed fictional residence document for one source revision."""
-    from jireh.runtime.restricted_admission import restricted_profile_requested
-    from .document_lifecycle import DocumentLifecycleError, _verified_document_content
-    from .synthetic_document_views import (
-        RESIDENCE_FIXTURE_EFFECTIVE_ON, RESIDENCE_FIXTURE_METHOD, PrivateDocumentStorageError, _backend,
-        synthetic_residence_document_allowed,
-    )
+    from .synthetic_document_views import RESIDENCE_FIXTURE_EFFECTIVE_ON, RESIDENCE_FIXTURE_METHOD
 
-    if restricted_profile_requested():
-        raise Http404()
-    _enabled()
-    _, reviewer, grant = _actor(user, school_id, PERMISSIONS["assess"])
-    app, original = _case(school_id, academic_year_id, application_id)
-    if not synthetic_residence_document_allowed(school_id, app.household_id, academic_year_id):
-        raise Http404()
-    _not_family(reviewer, original)
     uuid_value(action_id)
     uuid_value(document_id)
-    integer(source_version, 1)
     digest_value(source_digest)
-    if confirmed is not True or _residence_review_held(app):
+    if confirmed is not True:
         fail("residence_review_held")
-    state = _effective(original, _key(key))
-    if (state["withdrawn"] or source_version != state["version"]
-            or not compare_digest(source_digest, _residence_source_digest(original, state))):
+    original, state, reviewer, grant = _reviewable_residence_source(
+        user, school_id, academic_year_id, application_id, source_version, key)
+    key = _key(key)
+    if not compare_digest(source_digest, _residence_source_digest(original, state)):
         fail("residence_source_changed")
-    if state["source_proposal"] is not None and state["source_proposal"].collection.actor_user_id == reviewer.pk:
-        raise PermissionDenied()
     document = _residence_fixture_document(state, document_id)
     if document is None:
         fail("residence_document_required")
-    prior = _residence_review(original, state)
+    prior = _residence_review(original, state, key)
     if prior is not None:
         if (prior.action_id, prior.reviewer_id, prior.reviewer_grant_id, prior.document_id) != (
                 action_id, reviewer.pk, grant.pk, document_id):
             fail("residence_review_conflict")
         return prior
-    stored = FinancialDocument.objects.select_for_update().filter(pk=document_id, application=app,
-        school_id=school_id, household_id=app.household_id, state=FinancialDocument.STATE_ACTIVE,
-        category=document["category"], version=document["version"], sha256=document["sha256"],
-        byte_count=document["byte_count"], object_key=document["object_key"]).first()
-    if stored is None:
-        fail("residence_document_required")
-    try:
-        _verified_document_content(_backend(), stored.object_key, stored.byte_count, stored.sha256)
-    except (DocumentLifecycleError, PrivateDocumentStorageError, OSError):
-        fail("residence_document_integrity_failed")
+    stored, _ = _checked_residence_document(original.application, document)
     row = SyntheticResidenceReview(submission=original, amendment=state["decision"], document=stored,
         reviewer=reviewer, reviewer_grant=grant, source_version=source_version, source_digest=source_digest,
         document_sha256=stored.sha256, evidence_method=RESIDENCE_FIXTURE_METHOD,
         effective_on=RESIDENCE_FIXTURE_EFFECTIVE_ON, action_id=action_id)
+    row.evidence_authenticator = _residence_authenticator(key, row)
     try:
         with transaction.atomic():
             row._append()
@@ -278,7 +323,8 @@ def read_submitted_residence_review(*, user, school_id, academic_year_id, applic
     _not_family(reviewer, original)
     if _residence_review_held(app):
         raise Http404()
-    return _residence_review(original, _effective(original, _key(key), source_version))
+    key = _key(key)
+    return _residence_review(original, _effective(original, key, source_version), key)
 
 
 def _policy_head(school_id, year_id):
@@ -1018,17 +1064,24 @@ def _case_projection(original, user, key, *, director):
         residence, household = context["residence"], context["household"]
         reference = residence["hud_reference"] or {}
         held = _residence_review_held(app)
-        proof = None if held else _residence_review(original, state)
+        review_unavailable = False
+        try:
+            proof = None if held else _residence_review(original, state, key)
+        except SubmittedAidError:
+            proof = None
+            review_unavailable = True
         geographic_summary = {
             "zip5": residence["zip5"],
-            "evidence_status": "fictional_document_supported" if proof is not None else residence["evidence_status"],
+            "evidence_status": residence["evidence_status"],
             "hud_area": reference.get("area_name"), "dataset_version": reference.get("dataset_version"),
             "resident_adults": household["resident_adults"], "resident_dependents": household["resident_dependents"],
             "policy_version": context["policy"]["version"], "source_version": context["source_version"],
         }
         if proof is not None:
-            geographic_summary.update(evidence_effective_on=proof.effective_on.isoformat(),
-                                      evidence_method=proof.evidence_method)
+            geographic_summary.update(evidence_status="fictional_document_supported",
+                                      evidence_effective_on=proof.effective_on.isoformat(), evidence_method=proof.evidence_method)
+        elif review_unavailable:
+            geographic_summary["evidence_status"] = "review_unavailable"
         elif (assessment_authorized and not held
               and synthetic_residence_document_allowed(app.school_id, app.household_id, app.academic_year_id)
               and (state["source_proposal"] is None or state["source_proposal"].collection.actor_user_id != user.pk)

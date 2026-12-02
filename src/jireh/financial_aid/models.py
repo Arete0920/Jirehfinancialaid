@@ -1314,6 +1314,7 @@ class SyntheticResidenceReview(_SyntheticSubmittedAidRecord):
     source_version = models.PositiveIntegerField()
     source_digest = models.CharField(max_length=64)
     document_sha256 = models.CharField(max_length=64)
+    evidence_authenticator = models.CharField(max_length=64, editable=False)
     evidence_method = models.CharField(max_length=64)
     effective_on = models.DateField()
 

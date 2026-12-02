@@ -15,11 +15,15 @@ BEGIN
     IF TG_OP <> 'INSERT' THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Residence review history is immutable';
     END IF;
+    IF NEW.source_version IS DISTINCT FROM jireh_amendment_scope(NEW.submission_id, true) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Residence review source version changed';
+    END IF;
     SELECT * INTO original FROM financial_aid_syntheticfinalsubmission WHERE id = NEW.submission_id;
     SELECT * INTO case_app FROM financial_aid_aidapplication WHERE id = original.application_id;
-    IF case_app.status IS DISTINCT FROM 'SUBMITTED'
-        OR NOT jireh_sub_aid_authority(NEW.reviewer_id, NEW.reviewer_grant_id, case_app.school_id,
+    IF NOT jireh_sub_aid_authority(NEW.reviewer_id, NEW.reviewer_grant_id, case_app.school_id,
                                        'assess_synthetic_submitted_aid')
+        OR NEW.action_id = '00000000-0000-0000-0000-000000000000'::uuid
+        OR NEW.created_at < jireh_amendment_base_created(NEW.submission_id, NEW.source_version)
         OR NEW.reviewer_id = original.actor_user_id
         OR EXISTS (
             SELECT 1 FROM schools_householdaccess WHERE household_id = case_app.household_id
@@ -38,15 +42,12 @@ BEGIN
         OR NEW.evidence_method <> 'fictional-residence-document-v1'
         OR NEW.effective_on <> DATE '2026-12-02'
         OR NEW.document_sha256 <> '42329524a2d4f7eb609957ff14ab3f6d6417f879061899a7c38c4ff270f1afe3'
+        OR NEW.evidence_authenticator !~ '^[0-9a-f]{64}$'
         OR NOT EXISTS (
             SELECT 1 FROM financial_aid_financialdocument d
             WHERE d.id = NEW.document_id AND d.application_id = case_app.id
                 AND d.school_id = case_app.school_id AND d.household_id = case_app.household_id
                 AND d.category = 'FICTIONAL_RESIDENCE' AND d.state = 'ACTIVE' AND d.sha256 = NEW.document_sha256
-        )
-        OR EXISTS (
-            SELECT 1 FROM financial_aid_syntheticamendmentdecision
-            WHERE submission_id = original.id AND outcome = 'APPROVED' AND applied_version > NEW.source_version
         )
         OR (NEW.source_version = 1 AND NEW.source_digest <> original.review_digest)
         OR (NEW.source_version > 1 AND NOT EXISTS (
@@ -82,6 +83,9 @@ def install_guard(apps, schema_editor):
 
 
 def remove_guard(apps, schema_editor):
+    review = apps.get_model("financial_aid", "SyntheticResidenceReview")
+    if review.objects.using(schema_editor.connection.alias).exists():
+        raise RuntimeError("Retain submitted residence review history before rolling back the application.")
     if schema_editor.connection.vendor == "postgresql":
         schema_editor.execute(DROP_GUARD)
 
@@ -105,6 +109,7 @@ class Migration(migrations.Migration):
                 ('source_version', models.PositiveIntegerField()),
                 ('source_digest', models.CharField(max_length=64)),
                 ('document_sha256', models.CharField(max_length=64)),
+                ('evidence_authenticator', models.CharField(editable=False, max_length=64)),
                 ('evidence_method', models.CharField(max_length=64)),
                 ('effective_on', models.DateField()),
                 ('amendment', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to='financial_aid.syntheticamendmentdecision')),

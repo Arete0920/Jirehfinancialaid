@@ -9,6 +9,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.http import Http404, HttpResponse
 from django.shortcuts import redirect
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_POST, require_http_methods, require_safe
 
@@ -186,6 +187,29 @@ def workspace_review_submitted_residence(request, school_id, academic_year_id, a
             ValidationError, IntegrityError, OSError) as exc:
         return _failure(exc)
     return redirect("jireh_workspace_case", school_id, academic_year_id, application_id)
+
+
+@never_cache
+@require_safe
+def workspace_submitted_residence_document(request, school_id, academic_year_id, application_id,
+                                           source_version, document_id):
+    if request.GET:
+        return HttpResponse("Query parameters are not accepted.", status=400)
+    service = _service()
+    try:
+        data = service.read_submitted_residence_document(
+            **_scope(request, school_id, academic_year_id, application_id),
+            source_version=source_version, document_id=document_id,
+        )
+    except (service.SubmittedAidError, SubmissionContractError, QuestionnaireValidationError) as exc:
+        if str(exc) in {"submitted_aid_residence_source_changed", "submitted_aid_residence_review_held",
+                        "submitted_aid_residence_document_required"}:
+            raise Http404() from None
+        return _failure(exc, reading=True)
+    response = HttpResponse(data, content_type="application/pdf")
+    response["Content-Disposition"] = 'attachment; filename="fictional-residence.pdf"'
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 class _AssessmentForm(forms.Form):

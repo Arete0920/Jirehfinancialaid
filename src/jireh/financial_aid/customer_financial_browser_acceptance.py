@@ -970,6 +970,9 @@ class DetailedFinancialBrowserAcceptance(
                 expect(page.get_by_text("Applied version 2", exact=True)).to_be_visible()
                 self.assertEqual(page.goto(case_page).status, 200)
                 expect(page.get_by_text("ZIP 15146 · Applicant-reported", exact=True)).to_be_visible()
+                with page.expect_download() as director_document:
+                    page.get_by_role("link", name="Download the submitted fictional residence PDF").click()
+                self.assertEqual(director_document.value.path().read_bytes(), residence_path.read_bytes())
                 page.get_by_role("checkbox", name="I confirm the submitted fictional residence PDF supports this ZIP.").check()
                 page.get_by_role("button", name="Record fictional residence review").click()
                 page.reload()

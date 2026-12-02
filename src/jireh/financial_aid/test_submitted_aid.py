@@ -1183,7 +1183,14 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
 
     def _exercise_residence_review(self, director_scope, scope, submitted, residence_document, tax_document,
                                    answers, policy, key):
-        from .submitted_aid import record_submitted_residence_review, read_submitted_residence_review
+        from importlib import import_module
+        from types import SimpleNamespace
+        from django.apps import apps
+
+        from .models import SyntheticResidenceReview
+        from .submitted_aid import (
+            read_submitted_residence_document, read_submitted_residence_review, record_submitted_residence_review,
+        )
         from .synthetic_final_submission import snapshot_evidence
 
         review_args = dict(director_scope, action_id=uuid4(), source_version=1,
@@ -1197,10 +1204,30 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             with self.assertRaises(SubmittedAidError):
                 record_submitted_residence_review(**(review_args | overrides))
 
+        with transaction.atomic():
+            reviewer = director_scope["user"]
+            grant = SchoolStaffAccess.objects.get(school_id=director_scope["school_id"], user=reviewer,
+                                                 role="AID_DIRECTOR")
+            SyntheticResidenceReview.objects.bulk_create([SyntheticResidenceReview(
+                submission=submitted, document=residence_document, reviewer=reviewer, reviewer_grant=grant,
+                source_version=1, source_digest=submitted.review_digest, document_sha256=residence_document.sha256,
+                evidence_method="fictional-residence-document-v1", effective_on=date(2026, 12, 2),
+                evidence_authenticator="0" * 64, action_id=uuid4(),
+            )])
+            with self.assertRaises(SubmittedAidError):
+                read_submitted_residence_review(**director_scope, source_version=1)
+            held = read_director_aid_decisions(**director_scope)
+            self.assertEqual(held["geographic_summary"]["evidence_status"], "review_unavailable")
+            self.assertIsNone(held["residence_review_source"])
+            transaction.set_rollback(True)
+
         stored = self._post_signed_residence_review(director_scope, review_args)
         self.assertEqual(record_submitted_residence_review(**review_args).pk, stored.pk)
         self.assertEqual(stored.document_id, residence_document.pk)
         self.assertEqual(stored.source_digest, submitted.review_digest)
+        migration = import_module("jireh.financial_aid.migrations.0029_synthetic_residence_review")
+        with self.assertRaisesRegex(RuntimeError, "Retain submitted residence review history"):
+            migration.remove_guard(apps, SimpleNamespace(connection=connection))
         with self.assertRaises(SubmittedAidError):
             record_submitted_residence_review(**(review_args | {"action_id": uuid4()}))
         with self.assertRaises(ValidationError):
@@ -1243,6 +1270,8 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         self.assertEqual(read_submitted_residence_review(**director_scope, source_version=1).pk, stored.pk)
         with self.assertRaises(SubmittedAidError):
             record_submitted_residence_review(**review_args)
+        with self.assertRaises(SubmittedAidError):
+            read_submitted_residence_document(**director_scope, source_version=1, document_id=residence_document.pk)
         second = record_submitted_residence_review(**(review_args | {
             "action_id": uuid4(), "source_version": 2, "source_digest": proposal.review_digest,
         }))
@@ -1299,6 +1328,13 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.assertContains(page, "Record fictional residence review")
             fields = dict(page.context["submitted_aid"]["residence_review"], confirmed="yes")
             self.assertEqual(fields["document_id"], str(review_args["document_id"]))
+            download_url = reverse("jireh_workspace_submitted_residence_document",
+                                   args=(*case, fields["source_version"], fields["document_id"]))
+            self.assertEqual(signature.get(Client(), download_url).status_code, 403)
+            download = signature.get(client, download_url)
+            self.assertEqual(download.status_code, 200)
+            self.assertIn("no-store", download["Cache-Control"])
+            self.assertIn(b"ZIP 15146", download.content)
             review_args["action_id"] = UUID(fields["action_id"])
             headers = dict(secure=True, HTTP_HOST=sessions.RP, HTTP_ORIGIN=sessions.ORIGIN,
                            content_type="application/x-www-form-urlencoded")

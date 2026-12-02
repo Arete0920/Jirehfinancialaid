@@ -79,6 +79,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% with geography=submitted_aid.geographic_summary %}
 <h3>Residential evidence</h3>
 <p>{% if geography.zip5 %}ZIP {{ geography.zip5 }} · {% if geography.evidence_status == "fictional_document_supported" %}Supported by the fictional residence document{% else %}Applicant-reported{% endif %}{% else %}Residential ZIP unavailable{% endif %}</p>
+{% if geography.evidence_status == "review_unavailable" %}<p class="notice">Residence review evidence is unavailable.</p>{% endif %}
 {% if geography.evidence_effective_on %}<p>Fictional evidence effective {{ geography.evidence_effective_on }}</p>{% endif %}
 <p>{{ geography.resident_adults }} resident adult{{ geography.resident_adults|pluralize }} · {{ geography.resident_dependents }} resident dependent{{ geography.resident_dependents|pluralize }}</p>
 {% if geography.hud_area %}<p>{{ geography.hud_area }} · {{ geography.dataset_version }}</p>{% endif %}
@@ -86,6 +87,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% endwith %}
 {% if submitted_aid.residence_review %}
 {% with review=submitted_aid.residence_review %}
+<p><a href="{% url 'jireh_workspace_submitted_residence_document' school.pk year.pk submitted_aid.application_id review.source_version review.document_id %}">Download the submitted fictional residence PDF</a></p>
 <form method="post" action="{% url 'jireh_workspace_review_submitted_residence' school.pk year.pk submitted_aid.application_id %}">
 {% csrf_token %}
 <input type="hidden" name="action_id" value="{{ review.action_id }}">
