@@ -209,3 +209,29 @@ representation that preserves their coverage. The fictional street address
 and individual wage attribution also await suitable evidence fields.
 The regression verifies submission and authorized readback with geographic
 need held under the legacy collection policy.
+
+## Geographic arithmetic and policy terms
+
+The geographic candidate uses the existing marginal regional calculator.
+It requires independently pinned, JSON-serializable school-year policy terms
+with an effective date interval, the regional table digest, and the component
+table digest. Component rows distinguish region and resident household size.
+Every component carries a dataset version, digest, amount, and declared
+expense categories. A selected component total must reconcile to the
+independently pinned aggregate amount for the same household and region.
+
+The calculation uses integer cents bounded to the persisted signed 64-bit
+cent range. It subtracts permitted tax and additional
+deductions once, floors available income at zero, and applies asset protection
+to eligible net balances after admitted liabilities. A duplicate deduction
+source item or expense category fails validation across the deductions and
+standard allowance, including where the housing line covers basic utilities.
+Income and asset contributions share the existing total rounding rule. The
+in-scope income contribution is rounded under that rule and the asset line
+receives the rounding remainder so both lines reconcile to the total.
+
+This candidate requires a caller to establish verified residence, authorized
+deduction evidence, the eligible net asset basis, and tuition after discounts.
+Publication, verification and approval still use the submitted-case hold
+until the successor policy can be sealed into the school-year workflow.
+The regression rates, thresholds and asset protection are synthetic.
