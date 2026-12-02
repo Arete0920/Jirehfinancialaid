@@ -17,6 +17,9 @@ from jireh.financial_aid.detailed_financial_treatment import (
 )
 from jireh.financial_aid.fictional_planning_need import fictional_planning_context
 from jireh.financial_aid.hud_area_lookup import resolve_fictional_hud_area
+from jireh.financial_aid.hud_safmr import (
+    FY2027_DATASET_VERSION, FY2027_DEMO_AS_OF, FY2027_DEMO_ROWS, FY2027_DEMO_SHA256, resolve_fy2027,
+)
 from jireh.financial_aid.models import AidApplication, AidApplicationStudent, SyntheticQuestionnaireDraft
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
 from jireh.financial_aid.school_plan_revisions import read_fictional_school_plan
@@ -83,10 +86,8 @@ def read_detailed_need_candidate(*, user, school, year, application_id, question
     ).first()
     if draft is None or questionnaire_revision is None:
         return None
-    snapshot = SyntheticQuestionnaireDraft.objects.filter(
-        application=draft, revision=questionnaire_revision,
-    ).first()
-    if snapshot is None:
+    snapshot = SyntheticQuestionnaireDraft.objects.filter(application=draft).first()
+    if snapshot is None or snapshot.revision != questionnaire_revision:
         return None
     event = snapshot.events.filter(revision=snapshot.revision).first()
     if event is None or not HouseholdAccess.objects.filter(
@@ -103,6 +104,18 @@ def read_detailed_need_candidate(*, user, school, year, application_id, question
     if contributor_review_pending(draft.pk):
         return {"status": "held"}
     profile = answers["financial_profile"]
+    zip5 = profile.get("housing", {}).get("residential_zip5")
+    if zip5 is not None:
+        try:
+            rent = resolve_fy2027(zip5, FY2027_DEMO_ROWS, FY2027_DEMO_SHA256, FY2027_DEMO_AS_OF)
+        except CandidateAssessmentError:
+            return {"status": "geography_unavailable", "zip5": zip5}
+        return {
+            "status": "housing_reference", "zip5": zip5, "questionnaire_revision": snapshot.revision,
+            "hud_area": rent.hud_area, "hud_area_name": rent.hud_area_name,
+            "dataset_version": FY2027_DATASET_VERSION, "dataset_sha256": FY2027_DEMO_SHA256,
+            "monthly_cents": rent.monthly_cents,
+        }
     assignments = dict(fixture.grades)
     selected = list(AidApplicationStudent.objects.for_school(school.pk).active().filter(
         application=draft, household_student__household_id=draft.household_id,

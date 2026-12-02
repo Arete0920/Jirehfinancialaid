@@ -366,6 +366,20 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                          [100000, 10000, 0, 15000, 20000])
         self.assertEqual(candidate.derived["financial_totals"],
                          {"income": 4567890, "assets": 0, "liabilities": 0, "expenses": 0})
+        # Even a fully rebound source cannot use the old area-level need policy
+        # once a family has supplied an explicit residential ZIP.
+        residence_evidence = deepcopy(evidence)
+        residence_evidence["answers"]["financial_profile"]["housing"] = {"residential_zip5": "15146"}
+        residence_digest = detailed_candidate_source_digest(
+            fixture=fixture, evidence=residence_evidence, attachment_sha256=attachment_digest)
+        residence_fixture = replace(fixture, students=tuple(replace(student, buckets=tuple(
+            replace(row, source_sha256=residence_digest) if row.bucket == "need" else row
+            for row in student.buckets)) for student in fixture.students))
+        with self.assertRaisesRegex(SubmittedAidError, "^submitted_aid_regional_need_residential_policy_unavailable$"):
+            evaluate_detailed_submitted_candidate(**(arguments | {
+                "fixture": residence_fixture, "expected_fixture_sha256": fixture_digest(residence_fixture),
+                "expected_source_sha256": residence_digest, "evidence": residence_evidence,
+            }))
         self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
         self.assertFalse(SyntheticStudentAidDecision.objects.exists())
         self.assertNotIn("financial_profile", snapshot_evidence(

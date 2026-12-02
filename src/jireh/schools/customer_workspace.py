@@ -311,6 +311,11 @@ def _director_rehearsal(user, school, year, application_id, case):
     if detailed_need and detailed_need["status"] == "candidate":
         for name in ("income", "assets", "liabilities", "allowance", "contribution", "unmet"):
             detailed_need[name] = _dollars(detailed_need.pop(name + "_cents"))
+    if detailed_need and detailed_need["status"] == "housing_reference":
+        detailed_need["monthly_rents"] = tuple(
+            (bedrooms, _dollars(amount))
+            for bedrooms, amount in enumerate(detailed_need.pop("monthly_cents"))
+        )
     enrollment = read_fictional_enrollment_case(
         user=user, school=school, year=year, application_id=application_id,
         selected_student_ids=case["selected_student_ids"],

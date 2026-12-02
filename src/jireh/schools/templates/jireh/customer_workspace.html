@@ -707,6 +707,15 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </div>
 <p>Policy digest: <code class="member-reference">{{ rehearsal.detailed_need.policy_sha256 }}</code></p>
 <p class="muted">Uses the existing seeded residence, household size, tuition plan and regional example rates. Itemized living expenses are informational, not deducted twice. The example excludes retirement and education-restricted balances and caps secured debt at its corresponding asset value. No financial verification or policy approval has been established.</p>
+{% elif rehearsal.detailed_need.status == "housing_reference" %}
+<h3>Published housing reference</h3>
+<p id="detailed-residence-reference">Reported ZIP {{ rehearsal.detailed_need.zip5 }} · {{ rehearsal.detailed_need.hud_area_name }} · {{ rehearsal.detailed_need.hud_area }}</p>
+<p>Questionnaire revision {{ rehearsal.detailed_need.questionnaire_revision }} · {{ rehearsal.detailed_need.dataset_version }}</p>
+<ul>{% for bedrooms, rent in rehearsal.detailed_need.monthly_rents %}<li>{{ bedrooms }} bedroom{{ bedrooms|pluralize }} · ${{ rent }} per month</li>{% endfor %}</ul>
+<p>HUD gross rents include major utilities. Residence verification and an approved geographic assessment policy are required before calculating need.</p>
+<p>Reference data digest <code class="member-reference">{{ rehearsal.detailed_need.dataset_sha256 }}</code></p>
+{% elif rehearsal.detailed_need.status == "geography_unavailable" %}
+<p>Published housing reference unavailable for reported ZIP {{ rehearsal.detailed_need.zip5 }} in this rehearsal.</p>
 {% elif rehearsal.detailed_need.status == "held" %}
 <p>Candidate unavailable while private contributor review is pending.</p>
 {% else %}
