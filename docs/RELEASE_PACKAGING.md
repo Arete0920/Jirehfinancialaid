@@ -12,6 +12,29 @@ python scripts/build_release_bundle.py --revision "$(git rev-parse HEAD)" --outp
 
 The dedicated GitHub workflow downloads only the existing hash-pinned Linux CPython 3.12 binary wheels, installs them in a separate environment without an index, checks dependencies, and imports the packaged closed runtime with ephemeral fictional settings. It checks liveness and the closed route set without connecting to a production database. It also starts the packaged demo using the offline-installed dependencies, checks the loopback presenter page and workspace sign-in, and stops the temporary process. The artifact contains the source tar, source evidence JSON, wheelhouse, installed Python component evidence and SHA256SUMS. The installed inventory compares the fresh isolated environment's distribution metadata against every downloaded wheel, records wheel hashes and declared license fields, and identifies notices inside wheel metadata directories by member name and digest. Environment bootstrap tools are reported separately. The report is covered by the bundle checksums. It does not establish a complete native-library inventory, installed-file integrity, legal license clearance, customer distribution completeness or production acceptance. Review original notices in the retained wheels and independently resolve missing or conflicting declarations before distribution. The source now includes the local demo launcher, browser verifier, onboarding rehearsal and the relevant guides. It also includes the restricted-runtime preflight script and [release acceptance procedures](RELEASE_ACCEPTANCE_PROCEDURES.md), so an authorized operator can use the same verified source for target-environment checks. The packaged preflight help check makes no network connection and is not target acceptance. Verify checksums and trusted exact-commit CI before using it. Artifact retention is seven days; retain final evidence in an approved location.
 
+## Native dependency security checkpoint for commercial distribution
+
+Before commercial distribution, inspect the actual exact-main artifact using
+the verifier from a trusted reviewed checkout, not code from the unverified
+archive. Obtain the full source commit and outer ZIP digest independently
+from the GitHub artifact metadata. Run:
+
+```sh
+python scripts/verify_native_security.py /path/to/downloaded-artifact.zip --sha256 "$TRUSTED_ARTIFACT_SHA256" --commit "$TRUSTED_SOURCE_SHA"
+```
+
+Retain its JSON result with the existing release evidence. Exit 2 or missing
+evidence means HOLD. Exit 0 reports only that the observed versions meet
+the reviewed December 1, 2026 OpenSSL floors; it is not security clearance.
+Revalidate the advisory policy against current upstream information before
+each commercial acceptance, verify native build provenance and actual runtime
+linkage, and resolve remaining advisory and license obligations. Unknown
+layouts, alternate linked builds and distro backports require a separately
+reviewed evidence policy. Do not approve distribution using a stale review.
+The fictional acceptance bundle is deliberately still produced even when
+commercial distribution is held. No deployment, release, or customer-data
+authorization follows from this check.
+
 ## Use the packaged guided demonstration
 
 On a trusted Linux or WSL2 workstation with Python 3.12, unpack the verified
