@@ -79,9 +79,10 @@ class ProvenanceTests(unittest.TestCase):
             result = self.check()
         command = run.call_args.args[0]
         self.assertEqual(command[-1], str(self.archive))
-        self.assertIn(IDENTITY, command)
-        self.assertIn(WORKFLOW, command)
-        self.assertIn(v.ISSUER, command)
+        self.assertIn("--certificate-identity=" + IDENTITY, command)
+        self.assertIn("--certificate-github-workflow-sha=" + WORKFLOW, command)
+        self.assertIn("--certificate-oidc-issuer=" + v.ISSUER, command)
+        self.assertEqual(command[-2], "--")
         self.assertTrue(run.call_args.kwargs["check"])
         self.assertEqual(result["result"], "AUTHENTICATED_PACKAGE_ONLY")
         self.assertFalse(result["commercial_release_authorized"])
@@ -106,6 +107,14 @@ class ProvenanceTests(unittest.TestCase):
         with patch.object(v.subprocess, "run") as run, self.assertRaisesRegex(ValueError, "Cosign"):
             self.check()
         run.assert_not_called()
+
+    def test_reject_workflow_sha_option_injection(self):
+        fixture(self.archive)
+        for value in ("--insecure-ignore-tlog", "-" + "a" * 39, "a" * 39, "a" * 40 + "\n"):
+            with self.subTest(value=value), patch.object(v.subprocess, "run") as run:
+                with self.assertRaisesRegex(ValueError, "workflow SHA"):
+                    self.check(workflow_sha=value)
+                run.assert_not_called()
 
     def test_reject_untrusted_identity_patterns(self):
         fixture(self.archive)

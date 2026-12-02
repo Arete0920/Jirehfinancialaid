@@ -119,17 +119,19 @@ def inspect_archive(path, source, tree):
 
 def verify(path, bundle, cosign, expected_hash, source, tree, identity, workflow_sha):
     path, bundle, cosign = (Path(p).resolve(strict=True) for p in (path, bundle, cosign))
-    require(hex_digest(expected_hash, 64) and all(hex_digest(x, 40) for x in (source, tree, workflow_sha)),
-            "trusted full digest, source commit, tree and workflow SHA required")
+    require(hex_digest(expected_hash, 64) and hex_digest(source, 40) and hex_digest(tree, 40),
+            "trusted full digest, source commit and tree required")
+    if re.fullmatch(r"[0-9a-f]{40}", workflow_sha) is None:
+        raise ValueError("trusted full workflow SHA required")
     require(isinstance(identity, str) and re.fullmatch(
         r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml@refs/heads/main",
         identity) is not None, "exact protected workflow identity required")
     require(path.is_file() and 0 < path.stat().st_size <= MAX_ARCHIVE and digest(path) == expected_hash,
             "outer archive digest or size mismatch")
     require(cosign.is_file() and digest(cosign) == COSIGN_SHA256, "unapproved Cosign executable")
-    subprocess.run([str(cosign), "verify-blob", "--bundle", str(bundle),
-                    "--certificate-identity", identity, "--certificate-oidc-issuer", ISSUER,
-                    "--certificate-github-workflow-sha", workflow_sha, str(path)],
+    subprocess.run([str(cosign), "verify-blob", "--bundle=" + str(bundle),
+                    "--certificate-identity=" + identity, "--certificate-oidc-issuer=" + ISSUER,
+                    "--certificate-github-workflow-sha=" + workflow_sha, "--", str(path)],
                    check=True, timeout=180, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     count = inspect_archive(path, source, tree)
     require(digest(path) == expected_hash, "archive changed during verification")
