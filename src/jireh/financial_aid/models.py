@@ -1470,3 +1470,31 @@ class SyntheticContributorEvidence(UUIDStampedModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Private contributor evidence is immutable.")
+
+
+class SyntheticContributorEvidenceReview(UUIDStampedModel):
+    """Immutable school verification of one private evidence revision, not an award."""
+
+    evidence = models.OneToOneField(SyntheticContributorEvidence, on_delete=models.PROTECT, related_name="school_review")
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    reviewer_grant = models.ForeignKey("schools.SchoolStaffAccess", on_delete=models.PROTECT)
+    action_id = models.UUIDField(unique=True)
+    evidence_sha256 = models.CharField(max_length=64)
+    outcome = models.CharField(max_length=20, choices=[("VERIFIED", "Reviewed evidence"),
+                                                       ("NEEDS_CORRECTION", "Needs correction")])
+
+    class Meta:
+        permissions = [("review_private_contributor_evidence", "Review private fictional contributor evidence")]
+        constraints = [models.CheckConstraint(condition=Q(outcome__in=["VERIFIED", "NEEDS_CORRECTION"]),
+                                               name="jireh_private_contributor_review_outcome")]
+
+    def save(self, *args, **kwargs):
+        raise ValidationError("Use the authorized private contributor review service.")
+
+    def _append(self):
+        if not self._state.adding:
+            raise ValidationError("Private contributor review is immutable.")
+        return super().save(force_insert=True)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Private contributor review is immutable.")
