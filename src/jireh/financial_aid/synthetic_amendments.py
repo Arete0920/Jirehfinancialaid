@@ -22,6 +22,9 @@ from jireh.runtime.customer_financial_policy import financial_scope_allowed
 from jireh.schools.models import GrantTransitionEvent, HouseholdAccess, School, SchoolStaffAccess
 
 from .fictional_school_questions import fictional_question_label, school_questions_for_draft
+from .geographic_context import (
+    BASE_EVIDENCE_FIELDS, GEOGRAPHIC_CONTEXT, freeze_geographic_context, validate_frozen_geographic_context,
+)
 from .models import (
     AidApplication, SyntheticAmendmentDecision, SyntheticAmendmentProposal, SyntheticAmendmentReceipt,
 )
@@ -280,7 +283,7 @@ def _proposal_evidence(row, key):
         answers = json.loads(_decrypt(row.answers_ciphertext, key, _proposal_aad(row, "answers"), 32796))
         evidence = json.loads(_decrypt(row.evidence_ciphertext, key, _proposal_aad(row, "evidence"), 65564))
         if (type(answers) is not dict or type(evidence) is not dict
-                or set(evidence) != {"children", "documents", "school_questions"}
+                or set(evidence) - {GEOGRAPHIC_CONTEXT} != BASE_EVIDENCE_FIELDS
                 or sorted(child["selection_id"] for child in evidence["children"]) != row.selection_ids
                 or sorted(document["id"] for document in evidence["documents"]) != row.document_ids
                 or row.selection_ids != row.submission.selection_ids
@@ -290,12 +293,15 @@ def _proposal_evidence(row, key):
         frozen = SimpleNamespace(revision=original.questionnaire_revision,
                                  ciphertext=original.questionnaire_ciphertext)
         original_answers, binding = _decode_snapshot(frozen, original.application, key)
+        policy = None
         if "financial_profile" in original_answers or "financial_profile" in answers:
             if "financial_profile" not in original_answers or "financial_profile" not in answers:
                 _error("snapshot_integrity_failed")
-            detailed_submission_basis(original.application, answers, binding,
+            policy = detailed_submission_basis(original.application, answers, binding,
                 [child["household_student_id"] for child in evidence["children"]],
                 historical_plan_id=original.plan_id)
+        validate_frozen_geographic_context(evidence, answers=answers, policy=policy,
+            questionnaire_revision=original.questionnaire_revision, source_version=row.base_version + 1)
     except (ValueError, KeyError, TypeError, UnicodeDecodeError):
         _error("snapshot_integrity_failed")
     return {"answers": answers, **evidence}
@@ -444,11 +450,12 @@ def save_correction_proposal(*, action_id, expected_base_version, collection_id,
         previous = _proposal_evidence(prior, key)["answers"]
     payload = _encode(answers, catalog, policy, draft=app, previous=previous)
     normalized = json.loads(payload)
+    detailed_policy = None
     if "financial_profile" in normalized:
         if not detailed_submission_enabled(app):
             _error("review_required")
         try:
-            detailed_submission_basis(app, normalized, binding,
+            detailed_policy = detailed_submission_basis(app, normalized, binding,
                 [child["household_student_id"] for child in base["children"]],
                 historical_plan_id=original.plan_id)
         except QuestionnaireValidationError:
@@ -466,6 +473,9 @@ def save_correction_proposal(*, action_id, expected_base_version, collection_id,
          "value": ("Yes" if answer.value else "No") if type(answer.value) is bool else answer.value}
         for answer in questions.saved
     ]}
+    freeze_geographic_context(evidence, answers=normalized, policy=detailed_policy,
+        questionnaire_revision=original.questionnaire_revision, source_version=expected_base_version + 1,
+        required=GEOGRAPHIC_CONTEXT in base)
     manifest = json.dumps(evidence, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
     if len(manifest) > 65536:
         _error("size_invalid")

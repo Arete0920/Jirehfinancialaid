@@ -9,6 +9,7 @@ from re import fullmatch
 from types import SimpleNamespace
 from uuid import UUID
 
+from .geographic_context import GEOGRAPHIC_CONTEXT
 from .annual_school_plan import AnnualSchoolPlanError, allocated_family_education_cost, family_education_cost
 from .assessment_contract import BucketCalculationRule, CandidateAssessmentError, CandidateAssessmentPolicy, _VERSION, calculate_candidate_assessment
 from .buckets import AidBucket
@@ -578,9 +579,12 @@ def published_detailed_source_digest(*, payload, fixture, evidence):
     # source and bind the complete V3 policy rather than an interim attachment.
     source = detailed_candidate_source_digest(
         fixture=fixture, evidence=evidence, attachment_sha256=policy_digest(payload))
-    return sha256(canonical({"schema": "fictional-published-detailed-source-v1",
-                             "policy_sha256": policy_digest(payload),
-                             "source_sha256": source})).hexdigest()
+    binding = {"schema": "fictional-published-detailed-source-v1",
+               "policy_sha256": policy_digest(payload), "source_sha256": source}
+    if GEOGRAPHIC_CONTEXT in evidence:
+        binding |= {"schema": "fictional-published-detailed-source-v2",
+                    GEOGRAPHIC_CONTEXT: evidence[GEOGRAPHIC_CONTEXT]}
+    return sha256(canonical(binding)).hexdigest()
 
 
 def evaluate_published_detailed_fixture(*, payload, fixture, evidence, plan, at, catalog):
@@ -616,6 +620,11 @@ def evaluate_published_detailed_fixture(*, payload, fixture, evidence, plan, at,
         raise SubmittedAidError("submitted_aid_detailed_calculation_unavailable") from None
 
 
+def needs_geographic_policy(evidence):
+    return (GEOGRAPHIC_CONTEXT in evidence
+            or "residential_zip5" in evidence["answers"].get("financial_profile", {}).get("housing", {}))
+
+
 def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog, detailed_totals=None):
     """Recompute exact recommendations from submitted answers and explicit allocations."""
     from .saved_fictional_need import _financial_totals
@@ -624,7 +633,7 @@ def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog, detailed
     detailed = payload["schema"] == DETAILED_POLICY_SCHEMA
     if detailed and detailed_totals is None:
         fail("detailed_policy_assessment_held")
-    if detailed_totals is not None and "residential_zip5" in evidence["answers"]["financial_profile"].get("housing", {}):
+    if detailed_totals is not None and needs_geographic_policy(evidence):
         fail("regional_need_residential_policy_unavailable")
     instant(at)
     if type(fixture) is not SubmittedAidFixture:

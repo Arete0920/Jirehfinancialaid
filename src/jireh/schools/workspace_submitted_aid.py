@@ -24,6 +24,8 @@ _LABELS = {"need": "Need", "mission": "Mission", "marketing": "Marketing/enrollm
 _HOUSEHOLD_COST_MESSAGE = "Assessment is unavailable until the school records a cost policy covering every selected child."
 _ASSESSMENT_MESSAGES = {
     "submitted_aid_household_cost_policy_required": _HOUSEHOLD_COST_MESSAGE,
+    "submitted_aid_regional_need_residential_policy_unavailable":
+        "An approved geographic assessment policy is required for this evidence.",
     "submitted_aid_detailed_policy_assessment_held": "Detailed assessment is unavailable for this application.",
     "submitted_aid_detailed_policy_source_mismatch": "The current school policy does not match the saved detailed financial evidence.",
 }
@@ -104,6 +106,7 @@ def aid_readback(projection):
                 "current": entry["current"]} for entry in projection["history"]]
     return {"application_id": str(original.application_id), "submission_id": str(original.pk),
             "source_version": projection["source_version"], "withdrawn": projection["withdrawn"],
+            "geographic_summary": projection["geographic_summary"],
             "current_policy": _policy(projection["current_policy"]), "can_assess": projection["can_assess"],
             "assessment_unavailable_reason": projection["assessment_unavailable_reason"],
             "assessment_unavailable_message": _ASSESSMENT_MESSAGES.get(projection["assessment_unavailable_reason"]),
