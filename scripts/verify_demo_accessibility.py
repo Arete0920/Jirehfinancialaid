@@ -4,7 +4,6 @@ import base64
 import hashlib
 import io
 import json
-from pathlib import Path
 import re
 import signal
 import socket
@@ -97,7 +96,7 @@ def scan(page, source, label, results, *, diagnostic=False):
         results.append({"state": label, "width": width, **data})
         print(json.dumps({"state": label, "width": width,
                           "violations": len(data["violations"]),
-                          "manual_review": len(data["manual_review"])}), flush=True)
+                          "manual_review": len(data["manual_review"])}), file=sys.stderr, flush=True)
     page.set_viewport_size({"width": 1280, "height": 900})
 
 
@@ -105,7 +104,8 @@ def survey(source, results, *, presenter_only=False):
     from playwright.sync_api import sync_playwright, expect
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 8765))
-    proc = subprocess.Popen([sys.executable, str(ROOT / "scripts/run_local_browser_demo.py")], cwd=ROOT)
+    proc = subprocess.Popen([sys.executable, str(ROOT / "scripts/run_local_browser_demo.py")],
+                            cwd=ROOT, stdout=sys.stderr, stderr=sys.stderr)
     try:
         wait_for_demo(proc)
         with sync_playwright() as p:
@@ -199,7 +199,6 @@ def survey(source, results, *, presenter_only=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--presenter-only", action="store_true",
                         help="Investigate the initial static fictional presenter screen only.")
     args = parser.parse_args()
@@ -210,8 +209,7 @@ def main():
         survey(source, results, presenter_only=args.presenter_only)
         complete = True
     finally:
-        args.report.parent.mkdir(parents=True, exist_ok=True)
-        args.report.write_text(json.dumps({
+        print(json.dumps({
             "scanner": provenance, "tags": TAGS, "complete": complete,
             "scanned_state_viewport_pairs": len(results), "results": results,
             "violation_rule_occurrences": sum(len(x["violations"]) for x in results),
@@ -220,7 +218,7 @@ def main():
             "presenter_only": args.presenter_only,
             "accessibility_conformance_established": False,
             "commercial_release_authorized": False
-        }, indent=2) + "\n")
+        }, indent=2), flush=True)
 
 
 if __name__ == "__main__":
