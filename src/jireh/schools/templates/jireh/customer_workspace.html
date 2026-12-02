@@ -78,11 +78,25 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if submitted_aid.geographic_summary %}
 {% with geography=submitted_aid.geographic_summary %}
 <h3>Residential evidence</h3>
-<p>{% if geography.zip5 %}ZIP {{ geography.zip5 }} · Applicant-reported{% else %}Residential ZIP unavailable{% endif %}</p>
+<p>{% if geography.zip5 %}ZIP {{ geography.zip5 }} · {% if geography.evidence_status == "fictional_document_supported" %}Supported by the fictional residence document{% else %}Applicant-reported{% endif %}{% else %}Residential ZIP unavailable{% endif %}</p>
+{% if geography.evidence_effective_on %}<p>Fictional evidence effective {{ geography.evidence_effective_on }}</p>{% endif %}
 <p>{{ geography.resident_adults }} resident adult{{ geography.resident_adults|pluralize }} · {{ geography.resident_dependents }} resident dependent{{ geography.resident_dependents|pluralize }}</p>
 {% if geography.hud_area %}<p>{{ geography.hud_area }} · {{ geography.dataset_version }}</p>{% endif %}
 <p>Submission version {{ geography.source_version }} · Collection policy {{ geography.policy_version }}</p>
 {% endwith %}
+{% if submitted_aid.residence_review %}
+{% with review=submitted_aid.residence_review %}
+<form method="post" action="{% url 'jireh_workspace_review_submitted_residence' school.pk year.pk submitted_aid.application_id %}">
+{% csrf_token %}
+<input type="hidden" name="action_id" value="{{ review.action_id }}">
+<input type="hidden" name="source_version" value="{{ review.source_version }}">
+<input type="hidden" name="source_digest" value="{{ review.source_digest }}">
+<input type="hidden" name="document_id" value="{{ review.document_id }}">
+<label><input type="checkbox" name="confirmed" value="yes" required> I confirm the submitted fictional residence PDF supports this ZIP.</label>
+<button type="submit">Record fictional residence review</button>
+</form>
+{% endwith %}
+{% endif %}
 {% endif %}
 {% if submitted_aid.assessment_unavailable_message %}<p id="submitted-aid-policy-unavailable" class="notice">{{ submitted_aid.assessment_unavailable_message }}</p>{% endif %}
 {% if submitted_aid.assessment %}<p>Latest saved assessment: source version {{ submitted_aid.assessment.source_version }} · policy {{ submitted_aid.assessment.policy.version }} · {{ submitted_aid.assessment.assessed_at }}</p>
@@ -358,8 +372,9 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <h1>Supporting documents</h1><p>{{ household.school.name }} · {{ household.name }} · {{ year.name }}</p>
 {% if submitted %}<p class="tag">Submitted documents — read-only</p>{% else %}
 <section class="panel"><h2>Fictional file intake</h2>
-<p>Download either sample, select the downloaded file, and save it. Only the exact generated samples are accepted. Do not select actual tax or financial records.</p>
+<p>Download a sample, select the downloaded file, and save it. Only the exact generated samples are accepted. Do not select actual tax or financial records.</p>
 <p><a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk 'original' %}">Original fictional PDF</a> · <a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk 'corrected' %}">Corrected fictional PDF</a></p>
+{% if residence_sample %}<p><a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk 'residence' %}">Fictional Monroeville residence PDF</a></p>{% endif %}
 <form data-command="document-upload" method="post" action="{% url 'jireh_workspace_document_upload' household.school_id household.pk year.pk %}">
 {% csrf_token %}<input type="hidden" name="request_key" value="{{ document_request_key }}">
 <label for="document-file">Choose fictional PDF</label><input id="document-file" name="document_file" type="file" accept="application/pdf,.pdf" required>
@@ -370,7 +385,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <section class="panel"><h2>Saved document versions</h2><p id="document-count">{{ documents|length }} listed</p>
 {% for document in documents %}
 <div class="row" data-document-version="{{ document.version }}">
-<div><strong>Fictional PDF · version {{ document.version }}</strong><p class="muted">{{ document.byte_count }} bytes · {% if document.state == "ACTIVE" %}Saved{% else %}Removal pending{% endif %}</p></div>
+<div><strong>{% if document.category == "FICTIONAL_RESIDENCE" %}Fictional residence PDF{% else %}Fictional PDF{% endif %} · version {{ document.version }}</strong><p class="muted">{{ document.byte_count }} bytes · {% if document.state == "ACTIVE" %}Saved{% else %}Removal pending{% endif %}</p></div>
 {% if document.state == "ACTIVE" %}<a href="{% url 'jireh_workspace_document_read' household.school_id household.pk year.pk document.id %}">Download saved PDF</a>{% endif %}
 {% if not submitted %}<form data-command="document-remove" method="post" action="{% url 'jireh_workspace_document_remove' household.school_id household.pk year.pk document.id %}">{% csrf_token %}<button type="submit" class="secondary">{% if document.state == "ACTIVE" %}Remove version {{ document.version }}{% else %}Retry removal {{ document.version }}{% endif %}</button></form>{% endif %}
 </div>

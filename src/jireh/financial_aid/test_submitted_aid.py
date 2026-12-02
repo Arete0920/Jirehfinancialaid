@@ -931,8 +931,14 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                                                    use_version=USE_CONSENT_VERSION)
             policy = _policy_for_draft(draft, key, fixture_policy)
             args = dict(**scope, key=key, catalog=self.catalog, policy=policy)
-            create_synthetic_document(**scope, request_key=str(uuid4()), category="FICTIONAL_TAX",
-                                      data=_ALLOWED_FIXTURES[0], policy=_POLICY, backend=_backend())
+            if geographic:
+                from .synthetic_document_views import create_synthetic_residence_document
+
+                residence_document = create_synthetic_residence_document(**scope, request_key=str(uuid4()))
+                self.assertIn("Save a fictional tax sample PDF.",
+                              read_fictional_application_review(**scope, key=key)["reasons"])
+            tax_document = create_synthetic_document(**scope, request_key=str(uuid4()), category="FICTIONAL_TAX",
+                data=_ALLOWED_FIXTURES[0], policy=_POLICY, backend=_backend())
             save_fictional_questionnaire(**args, expected_revision=0, answers=answers)
             review_scope = dict(scope, key=key)
             with override_settings(JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE=False):
@@ -1001,6 +1007,8 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 from .synthetic_amendments import read_effective_director_submission
                 with self.assertRaises(Http404):
                     read_effective_director_submission(**(director_scope | {"user": self.fixture["director_b"]}), key=key)
+                self._exercise_residence_review(director_scope, scope, submitted, residence_document, tax_document,
+                                                answers, policy, key)
                 return
             self.assertNotIn("geographic_context", frozen)
             selected = AidApplicationStudent.objects.active().get(application=draft)
@@ -1172,6 +1180,133 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.assertTrue(historical["stale"])
             self.assertTrue(historical["ready"])
             self.assertEqual(snapshot_evidence(submitted, key)["answers"], answers)
+
+    def _exercise_residence_review(self, director_scope, scope, submitted, residence_document, tax_document,
+                                   answers, policy, key):
+        from .submitted_aid import record_submitted_residence_review, read_submitted_residence_review
+        from .synthetic_final_submission import snapshot_evidence
+
+        review_args = dict(director_scope, action_id=uuid4(), source_version=1,
+                           source_digest=submitted.review_digest, document_id=residence_document.pk, confirmed=True)
+        self.assertIsNone(read_submitted_residence_review(**director_scope, source_version=1))
+        with self.assertRaises((PermissionDenied, Http404)):
+            record_submitted_residence_review(**(review_args | {"user": self.fixture["director_b"]}))
+        with self.assertRaises((PermissionDenied, Http404)):
+            record_submitted_residence_review(**(review_args | {"user": scope["user"]}))
+        for overrides in ({"source_digest": "0" * 64}, {"document_id": tax_document.pk}, {"confirmed": False}):
+            with self.assertRaises(SubmittedAidError):
+                record_submitted_residence_review(**(review_args | overrides))
+
+        stored = self._post_signed_residence_review(director_scope, review_args)
+        self.assertEqual(record_submitted_residence_review(**review_args).pk, stored.pk)
+        self.assertEqual(stored.document_id, residence_document.pk)
+        self.assertEqual(stored.source_digest, submitted.review_digest)
+        with self.assertRaises(SubmittedAidError):
+            record_submitted_residence_review(**(review_args | {"action_id": uuid4()}))
+        with self.assertRaises(ValidationError):
+            stored.delete()
+        if connection.vendor == "postgresql":
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                type(stored).objects.filter(pk=stored.pk).update(source_digest="1" * 64)
+        summary = read_director_aid_decisions(**director_scope)
+        self.assertEqual(summary["geographic_summary"]["evidence_status"], "fictional_document_supported")
+        self.assertFalse(summary["can_assess"])
+        self.assertIsNone(read_family_aid_decisions(**scope)["geographic_summary"])
+        self.assertEqual(snapshot_evidence(submitted, key)["geographic_context"]["residence"]["evidence_status"],
+                         "applicant_reported")
+
+        collection = record_amendment_collection_consent(**scope, action_id=uuid4(), use_affirmed=True,
+                                                         use_version=USE_CONSENT_VERSION)
+        director = director_scope["user"]
+        director.user_permissions.add(Permission.objects.get(content_type__app_label="financial_aid",
+            content_type__model="syntheticamendmentdecision", codename="review_synthetic_submission_amendment"))
+
+        def correct(changed, expected_version):
+            proposal = save_correction_proposal(**scope, action_id=uuid4(), expected_base_version=expected_version,
+                collection_id=collection.pk, answers=changed, catalog=self.catalog, policy=policy, key=key)
+            request = request_correction(**scope, action_id=uuid4(), proposal_id=proposal.pk,
+                expected_digest=proposal.review_digest, reviewed=True, use_affirmed=True, use_version=USE_CONSENT_VERSION,
+                accuracy_affirmed=True, accuracy_version=ACCURACY_VERSION, reason="Fictional change of household evidence")
+            amendment = review_amendment_request(
+                **{name: value for name, value in director_scope.items() if name != "user"},
+                reviewer=director, action_id=uuid4(), request_id=request.pk, expected_base_version=expected_version,
+                outcome="APPROVED", reason="Reviewed corrected fictional household evidence")
+            return proposal, amendment
+
+        changed = deepcopy(answers)
+        changed["household"]["members"][1]["employment"] = "FULL_TIME"
+        proposal, amendment = correct(changed, 1)
+        current = read_director_aid_decisions(**director_scope)["geographic_summary"]
+        self.assertEqual(current["zip5"], "15146")
+        self.assertEqual(current["evidence_status"], "applicant_reported")
+        self.assertIsNone(read_submitted_residence_review(**director_scope, source_version=2))
+        self.assertEqual(read_submitted_residence_review(**director_scope, source_version=1).pk, stored.pk)
+        with self.assertRaises(SubmittedAidError):
+            record_submitted_residence_review(**review_args)
+        second = record_submitted_residence_review(**(review_args | {
+            "action_id": uuid4(), "source_version": 2, "source_digest": proposal.review_digest,
+        }))
+        self.assertEqual(second.amendment_id, amendment.pk)
+
+        changed["financial_profile"]["housing"]["residential_zip5"] = "00601"
+        proposal, _ = correct(changed, 2)
+        current = read_director_aid_decisions(**director_scope)["geographic_summary"]
+        self.assertEqual(current["zip5"], "00601")
+        self.assertEqual(current["evidence_status"], "applicant_reported")
+        with self.assertRaises(SubmittedAidError):
+            record_submitted_residence_review(**(review_args | {
+                "action_id": uuid4(), "source_version": 3, "source_digest": proposal.review_digest,
+            }))
+        self.assertEqual(read_submitted_residence_review(**director_scope, source_version=2).pk, second.pk)
+
+    def _post_signed_residence_review(self, director_scope, review_args):
+        from urllib.parse import urlencode
+
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from django.test import Client
+        from django.urls import reverse
+        from fido2.cose import ES256
+        from fido2.webauthn import AttestedCredentialData
+        from jireh.schools.models import DirectorWebAuthnCredential
+
+        from . import test_customer_director_sessions as sessions
+        from .submitted_aid import read_submitted_residence_review
+
+        signature = sessions.DirectorSessionTests()
+        signature.actor = director_scope["user"]
+        signature.school = self.fixture["school_a"]
+        signature.actor.set_password(sessions.PASSWORD)
+        signature.actor.save(update_fields=["password"])
+        signature.key = ec.generate_private_key(ec.SECP256R1())
+        signature.digest = sha256(sessions.CREDENTIAL_ID).hexdigest()
+        grant = SchoolStaffAccess.objects.get(school=signature.school, user=signature.actor, role="AID_DIRECTOR")
+        DirectorWebAuthnCredential.objects.create(grant=grant, credential_id_digest=signature.digest,
+            rp_id=sessions.RP, enrollment_verified_at=timezone.now(), credential_data=bytes(
+                AttestedCredentialData.create(bytes(16), sessions.CREDENTIAL_ID, ES256.from_cryptography_key(
+                    signature.key.public_key()))))
+        case = tuple(director_scope[name] for name in ("school_id", "academic_year_id", "application_id"))
+        url = reverse("jireh_workspace_review_submitted_residence", args=case)
+        page_url = reverse("jireh_workspace_case", args=case)
+        with self.settings(ALLOWED_HOSTS=[sessions.RP], JIREH_CUSTOMER_CORE_ACCEPTANCE=True,
+                JIREH_CUSTOMER_DIRECTOR_SESSION_ACCEPTANCE=True, JIREH_DIRECTOR_WEBAUTHN_ACCEPTANCE=True,
+                JIREH_DIRECTOR_WEBAUTHN_RP_ID=sessions.RP, SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
+                CSRF_COOKIE_SECURE=True, CSRF_COOKIE_HTTPONLY=True, SECURE_SSL_REDIRECT=True, DEBUG=False,
+                SESSION_ENGINE="django.contrib.sessions.backends.db",
+                TEMPLATES=[{"BACKEND": "django.template.backends.django.DjangoTemplates", "APP_DIRS": True}]):
+            client = Client(enforce_csrf_checks=True)
+            signature.verified(client)
+            page = signature.get(client, page_url)
+            self.assertContains(page, "Record fictional residence review")
+            fields = dict(page.context["submitted_aid"]["residence_review"], confirmed="yes")
+            self.assertEqual(fields["document_id"], str(review_args["document_id"]))
+            review_args["action_id"] = UUID(fields["action_id"])
+            headers = dict(secure=True, HTTP_HOST=sessions.RP, HTTP_ORIGIN=sessions.ORIGIN,
+                           content_type="application/x-www-form-urlencoded")
+            self.assertEqual(client.post(url, urlencode(fields), **headers).status_code, 403)
+            response = client.post(url, urlencode(fields), HTTP_X_CSRFTOKEN=signature.token(client), **headers)
+            self.assertEqual(response.status_code, 302, response.content)
+            self.assertContains(signature.get(client, page_url), "Supported by the fictional residence document")
+        return read_submitted_residence_review(**director_scope, source_version=1)
 
     @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True)
     def test_postgresql_rejects_raw_detailed_policy_scope_and_treatment_substitution(self):

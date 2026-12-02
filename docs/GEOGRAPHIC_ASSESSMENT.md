@@ -176,7 +176,24 @@ stored extract digest without consulting today's source files. Accepted
 corrections become effective at a new source version. Existing decisions and
 prior sources remain independently readable. Geographic evidence requires a
 successor assessment policy before a legacy case can record a new assessment.
-Residence verification and production dataset selection remain separate work.
+
+The scoped acceptance portal lets a family attach an exact server-generated
+Monroeville residence PDF alongside its fictional tax document. The PDF
+declares ZIP 15146 and a synthetic effective date of December 2, 2026. It
+contains no address or household identifiers. A director with explicit
+assessment permission must confirm the matching document on the submitted
+case. Jireh checks the encrypted copy against the frozen document manifest,
+the review digest, the source version, and current school authority. Active
+contributor holds prevent the review.
+
+The append-only review records the director's grant, evidence method, effective
+date, document and source identities, and their SHA-256 digests. The existing
+encrypted application preserves the reported facts. A new effective version
+requires a fresh review even when the ZIP is unchanged. Staff can read the
+earlier review against its original or corrected source. The current
+director status labels this as supported by a fictional document. Commercial
+residence evidence methods, dataset selection and successor policy approval
+remain pending. The legacy assessment hold continues to apply.
 
 ## Normalized USDA source for policy evaluation
 

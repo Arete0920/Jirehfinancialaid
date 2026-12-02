@@ -327,7 +327,8 @@ def portal_case(request, school_id, academic_year_id, application_id):
                      amendment_review_allowed=amendment_review_allowed,
                      submitted_aid=submitted_aid, submitted_assessment_form=submitted_assessment_form,
                      submission_receipt=case.get("submission_receipt"))
-    if decision is not None or contributor_pending or submitted_assessment_form is not None:
+    if (decision is not None or contributor_pending or submitted_assessment_form is not None
+            or (submitted_aid and submitted_aid["residence_review"])):
         # The same-origin form POST needs an Origin or Referer for Django CSRF.
         response["Referrer-Policy"] = "same-origin"
     return response

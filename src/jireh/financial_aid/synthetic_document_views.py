@@ -1,14 +1,16 @@
 """Test-only, school-scoped fictional document HTTP lifecycle.
 
-The existing API creates only a server-generated fictional PDF. The separate
-workspace upload adapter may accept the exact bytes of two server-generated
-fictional PDFs. The shared fixed-fixture allowlist is NOT antivirus. Neither
-adapter is imported by the production URLConf.
+The API creates a server-generated fictional tax PDF. The workspace upload
+adapter accepts exact tax samples and a scoped residence sample. The fixed
+fixture allowlist is NOT antivirus. Neither adapter is imported by the
+production URLConf.
 """
 import json
 import secrets
 import tempfile
+from datetime import date
 from functools import lru_cache
+from hashlib import sha256
 from threading import Lock
 from uuid import UUID
 
@@ -49,10 +51,10 @@ _POLICY = SyntheticDocumentPolicy(
 )
 
 
-def _fictional_pdf(*, corrected=False):
-    """Generate one of two fixed PDFs without personal or financial data."""
-    label = (b"JIREH FICTIONAL SAMPLE CORRECTED - NOT A TAX RECORD" if corrected
-             else b"JIREH FICTIONAL SAMPLE - NOT A TAX RECORD")
+def _fictional_pdf(label=b"JIREH FICTIONAL SAMPLE - NOT A TAX RECORD", *, corrected=False):
+    """Generate a fixed PDF without personal or financial data."""
+    if corrected:
+        label = b"JIREH FICTIONAL SAMPLE CORRECTED - NOT A TAX RECORD"
     stream = b"BT /F1 12 Tf 40 730 Td (" + label + b") Tj ET"
     objects = (
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -81,13 +83,28 @@ def _fictional_pdf(*, corrected=False):
 _FIXTURE = _fictional_pdf()
 _CORRECTED_FIXTURE = _fictional_pdf(corrected=True)
 _ALLOWED_FIXTURES = (_FIXTURE, _CORRECTED_FIXTURE)
+RESIDENCE_FIXTURE_ZIP5 = "15146"
+RESIDENCE_FIXTURE_EFFECTIVE_ON = date(2026, 12, 2)
+RESIDENCE_FIXTURE_CATEGORY = "FICTIONAL_RESIDENCE"
+RESIDENCE_FIXTURE_METHOD = "fictional-residence-document-v1"
+_RESIDENCE_FIXTURE = _fictional_pdf(
+    f"JIREH FICTIONAL RESIDENCE FIXTURE - ZIP {RESIDENCE_FIXTURE_ZIP5}"
+    f" - EFFECTIVE {RESIDENCE_FIXTURE_EFFECTIVE_ON.isoformat()}".encode("ascii")
+)
+RESIDENCE_FIXTURE_SHA256 = sha256(_RESIDENCE_FIXTURE).hexdigest()
+_RESIDENCE_POLICY = SyntheticDocumentPolicy(
+    version=RESIDENCE_FIXTURE_METHOD,
+    allowed_categories=(RESIDENCE_FIXTURE_CATEGORY,),
+    allowed_media_types=_POLICY.allowed_media_types,
+    maximum_bytes=_POLICY.maximum_bytes,
+)
 
 
 class _FixtureOnlyScanner:
     """Never represent this allowlist test double as a malware scanner."""
 
     def scan(self, data):
-        return type(data) is bytes and data in _ALLOWED_FIXTURES
+        return type(data) is bytes and (data in _ALLOWED_FIXTURES or data == _RESIDENCE_FIXTURE)
 
 
 @lru_cache(maxsize=1)
@@ -139,6 +156,23 @@ def _backend():
     # Ensure all requests use the same ephemeral root and encryption key.
     with _BACKEND_LOCK:
         return _local_backend()[1]
+
+
+def synthetic_residence_document_allowed(school_id, household_id, academic_year_id):
+    from jireh.runtime.customer_financial_policy import financial_scope_allowed
+    from jireh.runtime.restricted_admission import restricted_profile_requested
+
+    return (not restricted_profile_requested()
+            and getattr(settings, "JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE", False) is True
+            and financial_scope_allowed(school_id, household_id, academic_year_id))
+
+
+def create_synthetic_residence_document(*, request_key, **scope):
+    """Store the server-owned residence fixture through the existing document service."""
+    if not synthetic_residence_document_allowed(scope["school_id"], scope["household_id"], scope["academic_year_id"]):
+        raise Http404()
+    return create_synthetic_document(**scope, request_key=request_key, category=RESIDENCE_FIXTURE_CATEGORY,
+        data=_RESIDENCE_FIXTURE, policy=_RESIDENCE_POLICY, backend=_backend())
 
 
 def _error(exc):
