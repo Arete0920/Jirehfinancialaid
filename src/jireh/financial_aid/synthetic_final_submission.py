@@ -22,6 +22,9 @@ from jireh.schools.grant_admin import _lock_authorized_school
 from jireh.schools.models import HouseholdAccess, School, SchoolStaffAccess
 
 from .fees import quote_application_submission_fee
+from .geographic_context import (
+    BASE_EVIDENCE_FIELDS, GEOGRAPHIC_CONTEXT, validate_frozen_geographic_context,
+)
 from .models import (
     AidApplication, AidApplicationStudent, FictionalSchoolPlanRevision, SyntheticAidSubmission,
     SyntheticFinalSubmission, SyntheticFinalSubmissionAudit, SyntheticPaymentEvent,
@@ -153,7 +156,7 @@ def snapshot_evidence(snapshot, key):
         raise SubmissionContractError("submission_snapshot_integrity_failed")
     try:
         evidence = json.loads(AESGCM(key).decrypt(data[:12], data[12:], _evidence_aad(snapshot)))
-        if (type(evidence) is not dict or set(evidence) != {"children", "documents", "school_questions"}
+        if (type(evidence) is not dict or set(evidence) - {GEOGRAPHIC_CONTEXT} != BASE_EVIDENCE_FIELDS
                 or sorted(row["selection_id"] for row in evidence["children"]) != snapshot.selection_ids
                 or sorted(row["id"] for row in evidence["documents"]) != snapshot.document_ids):
             raise ValueError
@@ -162,10 +165,13 @@ def snapshot_evidence(snapshot, key):
     frozen = SimpleNamespace(revision=snapshot.questionnaire_revision, ciphertext=snapshot.questionnaire_ciphertext)
     try:
         answers, binding = _decode_snapshot(frozen, snapshot.application, key)
+        policy = None
         if "financial_profile" in answers:
-            detailed_submission_basis(snapshot.application, answers, binding,
+            policy = detailed_submission_basis(snapshot.application, answers, binding,
                 [row["household_student_id"] for row in evidence["children"]],
                 historical_plan_id=snapshot.plan_id)
+        validate_frozen_geographic_context(evidence, answers=answers, policy=policy,
+            questionnaire_revision=snapshot.questionnaire_revision, source_version=1)
     except (QuestionnaireValidationError, KeyError, TypeError):
         raise SubmissionContractError("submission_snapshot_integrity_failed") from None
     return {"answers": answers, **evidence}
@@ -198,6 +204,8 @@ def _persist_snapshot(app, grant, review, consent, payment, action_id):
     detailed_policy = review.get("detailed_policy")
     if detailed_policy is not None and (plan is None or plan.pk != detailed_policy.plan_id):
         raise SubmissionContractError("submission_review_changed")
+    if review.get(GEOGRAPHIC_CONTEXT) is not None:
+        evidence[GEOGRAPHIC_CONTEXT] = review[GEOGRAPHIC_CONTEXT]
     snapshot = SyntheticFinalSubmission(
         application=app, action_id=action_id, actor_user_id=grant.user_id, consent=consent,
         settlement_id=payment.receipt_id, questionnaire=review["snapshot"],

@@ -707,8 +707,11 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                     "financial_contributor": "yes" if index == 0 else "no" if index >= 2 else "",
                     "student_link_id": links[index - 2] if index >= 2 else "",
                 }.items()})
-            roster["household-1-DELETE"] = "on"
+            roster.update({"household-1-DELETE": "on", "household-0-employment": "PART_TIME",
+                           "household-2-dependent_age_band": "AGE_6_11"})
             edit = changed | {"revision": 2} | roster
+            self.assertEqual(post(edit | {"household-2-employment": "FULL_TIME"}).status_code, 400)
+            self.assertEqual(post(edit | {"household-0-dependent_age_band": "AGE_6_11"}).status_code, 400)
             self.assertEqual(post(edit | {"household-2-member_id": str(uuid4())}).status_code, 400)
             self.assertEqual(post(edit | {"household-3-student_link_id": links[0]}).status_code, 400)
             self.assertEqual(post(edit | {"household-INITIAL_FORMS": 1}).status_code, 400)
@@ -722,6 +725,8 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.assertNotIn(original_ids[1], binding.member_ids)
             self.assertEqual(binding.member_ids, tuple(row["member_id"] for row in members))
             self.assertEqual([row["student_link_id"] for row in members[1:]], links)
+            self.assertEqual(members[0]["employment"], "PART_TIME")
+            self.assertEqual(members[1]["dependent_age_band"], "AGE_6_11")
             self.assertEqual(HouseholdAccess.objects.filter(household=household).count(), 1)
             page = client.get(url, secure=True)
             self.assertEqual(len(page.context["household_formset"].forms), 4)
@@ -833,10 +838,16 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 save_fictional_questionnaire(**save, expected_revision=1)
                 self.assertEqual(client.get(status, secure=True).status_code, 404)
 
+    def test_detailed_household_consent_settlement_submission_and_historical_correction(self):
+        self._exercise_detailed_submission(geographic=False)
+
+    def test_bennett_household_freezes_geographic_original_and_keeps_assessment_held(self):
+        self._exercise_detailed_submission(geographic=True)
+
     @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_DETAILED_AWARD_ACCEPTANCE=True)
-    def test_detailed_household_consent_settlement_submission_and_historical_correction(self):
+    def _exercise_detailed_submission(self, *, geographic):
         from jireh.schools.models import Household
         from jireh.schools.services import link_student_to_household
         from .detailed_financial_profile import PROFILE_VERSION
@@ -856,16 +867,31 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         from .synthetic_settlement import record_fictional_payment_event
         from .synthetic_amendments import read_effective_family_submission
 
+        if geographic:
+            for fixture_key, name in (("school_a", "Providence Christian Academy"),
+                                      ("school_b", "Covenant Christian Academy")):
+                school = self.fixture[fixture_key]
+                school.name = name
+                school.save(update_fields=["name"])
+            plan = replace(self.assessment_plan(), grade_bands=(
+                FictionalGradeBand("elementary", "K–5", 20, 10, 1250000),
+            ), required_fee_cents=0)
+            self.plan = FictionalSchoolPlanRevision.objects.create(school_id=self.scope["school_id"],
+                academic_year_id=self.scope["academic_year_id"], created_by=self.fixture["director_a"],
+                revision=2, plan_payload=asdict(plan) | {"grade_bands": [asdict(band) for band in plan.grade_bands]})
         record = self.next_policy(self.staged_detailed_payload())
         user = get_user_model().objects.create_user(username="fictional-detailed-submission-parent")
-        household = Household.objects.create(school_id=record.school_id, name="Fictional detailed submission")
+        household = Household.objects.create(school_id=record.school_id,
+            name="Bennett Family" if geographic else "Fictional detailed submission")
         HouseholdAccess.objects.create(household=household, user=user)
-        student = self.fixture["student_a2"]
-        link = link_student_to_household(school_id=record.school_id, household_id=household.pk, student_id=student.pk)
+        students = ([Student.objects.create(school_id=record.school_id, first_name=name, last_name="Bennett")
+                     for name in ("Jordan", "Taylor")] if geographic else [self.fixture["student_a2"]])
+        links = [link_student_to_household(school_id=record.school_id, household_id=household.pk, student_id=student.pk)
+                 for student in students]
         scope = {**self.scope, "user": user, "household_id": household.pk}
         identifiers = tuple(scope[name] for name in ("school_id", "household_id", "academic_year_id"))
         key = settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY
-        member_ids = (str(uuid4()), str(uuid4()), str(uuid4()))
+        member_ids = tuple(str(uuid4()) for _ in range(2 + len(students)))
         fixture_policy = replace(self.policy, member_ids=member_ids)
         profile = {
             "version": PROFILE_VERSION, "reporting_year": 2026,
@@ -879,12 +905,28 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
              "resides_in_household": True, "financial_contributor": True, "student_link_id": None},
             {"member_id": member_ids[1], "role": "ADULT", "relationship": "SPOUSE_PARTNER",
              "resides_in_household": True, "financial_contributor": True, "student_link_id": None},
-            {"member_id": member_ids[2], "role": "STUDENT", "relationship": "CHILD_DEPENDENT",
-             "resides_in_household": True, "financial_contributor": False, "student_link_id": str(link.pk)},
+            *[{"member_id": member_id, "role": "STUDENT", "relationship": "CHILD_DEPENDENT",
+               "resides_in_household": True, "financial_contributor": False, "student_link_id": str(link.pk)}
+              for member_id, link in zip(member_ids[2:], links)],
         ]}}
+        if geographic:
+            profile["housing"].update(residential_zip5="15146", rent_monthly=215000)
+            # The existing questionnaire stores gross wages as one household amount.
+            profile["income"]["wages"] = 6200000 + 2400000
+            profile["assets"].update(checking=120000, savings=250000, retirement=3200000, balance_date="2026-06-30")
+            profile["debts"].update(credit_cards=380000, balance_date="2026-06-30")
+            for category, monthly_cents in (("groceries", 115000), ("auto_insurance", 20000), ("fuel", 25000),
+                                             ("health_insurance", 40000), ("medical", 15000), ("childcare", 15000)):
+                profile["expenses"][category] = 12 * monthly_cents
+            members = answers["household"]["members"]
+            members[0]["employment"] = "FULL_TIME"
+            members[1]["employment"] = "PART_TIME"
+            for member in members[2:]:
+                member["dependent_age_band"] = "AGE_6_11"
         with override_settings(JIREH_FINANCIAL_FIXTURE_SCOPES=(*settings.JIREH_FINANCIAL_FIXTURE_SCOPES, identifiers)):
             draft = get_or_create_annual_draft(**scope)
-            select_student_for_draft(**scope, student_id=student.pk)
+            for student in students:
+                select_student_for_draft(**scope, student_id=student.pk)
             collection = record_collection_consent(**scope, action_id=uuid4(), use_affirmed=True,
                                                    use_version=USE_CONSENT_VERSION)
             policy = _policy_for_draft(draft, key, fixture_policy)
@@ -930,6 +972,37 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             from .submitted_aid_policy import published_detailed_source_digest
 
             frozen = snapshot_evidence(submitted, key)
+            if geographic:
+                context = frozen["geographic_context"]
+                self.assertEqual(review["geographic_context"], context)
+                self.assertEqual(context["questionnaire_revision"], submitted.questionnaire_revision)
+                self.assertEqual(context["source_version"], 1)
+                self.assertEqual(context["policy"]["sha256"], record.policy_sha256)
+                self.assertEqual(context["residence"]["evidence_status"], "applicant_reported")
+                self.assertEqual(context["residence"]["hud_reference"]["gross_monthly_cents_by_bedroom"][2], 152000)
+                self.assertEqual(context["household"], {"resident_adults": 2, "resident_dependents": 2,
+                    "adult_employment": ["FULL_TIME", "PART_TIME"],
+                    "dependent_age_bands": ["AGE_6_11", "AGE_6_11"]})
+                self.assertEqual(context["tuition_selection_ids"], submitted.selection_ids)
+                self.assertEqual(len(submitted.selection_ids), 2)
+                self.assertEqual(submitted.plan.as_plan().grade_bands[0].tuition_cents * 2, 2500000)
+                self.assertNotIn(b"15146", bytes(submitted.evidence_ciphertext))
+                director_scope = {**self.director_scope, "application_id": draft.pk}
+                projection = read_director_aid_decisions(**director_scope)
+                self.assertFalse(projection["can_assess"])
+                self.assertEqual(projection["assessment_unavailable_reason"],
+                                 "submitted_aid_regional_need_residential_policy_unavailable")
+                summary = projection["geographic_summary"]
+                self.assertEqual(summary["zip5"], "15146")
+                self.assertEqual(summary["evidence_status"], "applicant_reported")
+                self.assertNotIn("adult_employment", summary)
+                self.assertIsNone(read_family_aid_decisions(**scope)["geographic_summary"])
+                from django.http import Http404
+                from .synthetic_amendments import read_effective_director_submission
+                with self.assertRaises(Http404):
+                    read_effective_director_submission(**(director_scope | {"user": self.fixture["director_b"]}), key=key)
+                return
+            self.assertNotIn("geographic_context", frozen)
             selected = AidApplicationStudent.objects.active().get(application=draft)
             fixture = replace(self.aid_fixture, fixture_id=uuid4(), household_id=household.pk,
                 application_id=draft.pk, submission_id=submitted.pk, policy_id=record.pk,
@@ -989,6 +1062,11 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 use_affirmed=True, use_version=USE_CONSENT_VERSION)
             changed = deepcopy(answers)
             changed["financial_profile"]["income"]["wages"] += 100
+            changed["financial_profile"]["housing"]["residential_zip5"] = "15146"
+            changed["household"]["members"][0]["employment"] = "FULL_TIME"
+            changed["household"]["members"][1]["employment"] = "PART_TIME"
+            changed["household"]["members"][1]["resides_in_household"] = False
+            changed["household"]["members"][2]["dependent_age_band"] = "AGE_12_17"
             proposal = save_correction_proposal(**scope, action_id=uuid4(), expected_base_version=1,
                 collection_id=collection.pk, answers=changed, catalog=self.catalog, policy=policy, key=key)
             self.assertEqual(proposal.submission_id, submitted.pk)
@@ -1065,6 +1143,35 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 self.assertEqual(saved_evidence["documents"], frozen["documents"])
                 self.assertEqual(snapshot_evidence(submitted, key)["answers"], answers)
                 self.assertEqual(read_effective_family_submission(**scope, key=key)["version"], 1)
+
+            geographic = read_correction_proposal(**scope, proposal_id=proposal.pk, key=key)
+            context = geographic["geographic_context"]
+            self.assertEqual(context["source_version"], 2)
+            self.assertEqual(context["questionnaire_revision"], submitted.questionnaire_revision)
+            self.assertEqual(context["policy"]["sha256"], record.policy_sha256)
+            self.assertEqual(context["residence"]["evidence_status"], "applicant_reported")
+            self.assertEqual(context["residence"]["zip5"], "15146")
+            self.assertEqual(context["residence"]["hud_reference"]["area"], "METRO38300M38300")
+            self.assertEqual(context["household"], {"resident_adults": 1, "resident_dependents": 1,
+                "adult_employment": ["FULL_TIME"], "dependent_age_bands": ["AGE_12_17"]})
+            self.assertEqual(context["tuition_selection_ids"], [str(selected.pk)])
+            director = director_scope["user"]
+            director.user_permissions.add(Permission.objects.get(content_type__app_label="financial_aid",
+                content_type__model="syntheticamendmentdecision", codename="review_synthetic_submission_amendment"))
+            change_request = request_correction(**scope, action_id=uuid4(), proposal_id=proposal.pk,
+                expected_digest=proposal.review_digest, reviewed=True, use_affirmed=True, use_version=USE_CONSENT_VERSION,
+                accuracy_affirmed=True, accuracy_version=ACCURACY_VERSION, reason="Fictional residence and roster correction")
+            review_amendment_request(reviewer=director, school_id=draft.school_id,
+                academic_year_id=draft.academic_year_id, application_id=draft.pk, action_id=uuid4(),
+                request_id=change_request.pk, expected_base_version=1, outcome="APPROVED",
+                reason="Review of reported change")
+            self.assertEqual(read_effective_family_submission(**scope, key=key)["geographic_context"], context)
+            self.assertNotIn("geographic_context", read_effective_family_submission(**scope, version=1, key=key))
+            historical = read_submitted_assessment(**director_scope, assessment_id=assessment.pk)
+            self.assertEqual(historical["current_source_version"], 2)
+            self.assertTrue(historical["stale"])
+            self.assertTrue(historical["ready"])
+            self.assertEqual(snapshot_evidence(submitted, key)["answers"], answers)
 
     @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True)
     def test_postgresql_rejects_raw_detailed_policy_scope_and_treatment_substitution(self):

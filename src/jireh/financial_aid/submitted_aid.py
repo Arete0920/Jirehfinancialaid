@@ -24,6 +24,7 @@ from django.utils import timezone
 from jireh.runtime.customer_financial_policy import financial_scope_allowed
 from jireh.schools.models import AcademicYear, HouseholdAccess, School, SchoolStaffAccess
 
+from .geographic_context import GEOGRAPHIC_CONTEXT
 from .models import (
     AidApplication, AidApplicationStudent, FictionalSchoolPlanRevision, SyntheticAidPolicyRevision,
     SyntheticSubmittedAssessment, SyntheticStudentAidDecision, SyntheticStudentAidDecisionAudit,
@@ -33,6 +34,7 @@ from .submitted_aid_policy import (
     exact, fail, fixture_digest, fixture_from_json, fixture_json, household_cost_supported, integer, instant, policy_digest,
     project_questionnaire_policy, uuid_string, uuid_value, validate_policy, version,
     DETAILED_POLICY_SCHEMA, published_detailed_treatment, evaluate_published_detailed_fixture,
+    needs_geographic_policy,
 )
 from .submission_contract import SubmissionContractError
 from .synthetic_amendments import _effective as _read_effective
@@ -835,6 +837,8 @@ def _assessment_blocker(original, state, head, key):
     app = original.application
     if not detailed or not _detailed_award_enabled(app):
         return "submitted_aid_detailed_policy_assessment_held"
+    if needs_geographic_policy(state):
+        return "submitted_aid_regional_need_residential_policy_unavailable"
     frozen = SimpleNamespace(revision=original.questionnaire_revision,
                              ciphertext=original.questionnaire_ciphertext)
     try:
@@ -891,7 +895,18 @@ def _case_projection(original, user, key, *, director):
             "kind": "RELEASE" if row.audit.metadata["release"] else "ADJUSTMENT" if row.supersedes_id else "INITIAL",
             "source_version": row.assessment.source_version, "policy_version": row.assessment.policy.version,
             "current": row.pk in current_ids})
+    geographic_summary = None
+    if director and not state["withdrawn"] and (context := state.get(GEOGRAPHIC_CONTEXT)):
+        residence, household = context["residence"], context["household"]
+        reference = residence["hud_reference"] or {}
+        geographic_summary = {
+            "zip5": residence["zip5"], "evidence_status": residence["evidence_status"],
+            "hud_area": reference.get("area_name"), "dataset_version": reference.get("dataset_version"),
+            "resident_adults": household["resident_adults"], "resident_dependents": household["resident_dependents"],
+            "policy_version": context["policy"]["version"], "source_version": context["source_version"],
+        }
     return {"original_submission": original, "source_version": state["version"], "withdrawn": state["withdrawn"],
+        "geographic_summary": geographic_summary,
         "current_policy": head, "assessment": latest, "assessments": assessments, "students": students,
         "approved_total_cents": sum(row.amount_cents for row in rows),
         "recommended_total_cents": latest["totals"]["recommendation_cents"] if latest and latest["current"] else None,

@@ -25,6 +25,7 @@ from jireh.financial_aid.fictional_school_questions import (
     fictional_question_label, school_questions_for_draft,
 )
 from jireh.financial_aid.household_declarations import (
+    DEPENDENT_AGE_BANDS, EMPLOYMENT_CHOICES, OPTIONAL_MEMBER_FIELDS,
     household_declaration_rows, household_member_choices,
 )
 from jireh.financial_aid.questionnaire_candidate import V1_ENUM_CHOICES
@@ -156,7 +157,7 @@ def _household_boolean(value):
 class HouseholdMemberForm(forms.Form):
     member_id = forms.CharField(max_length=36, strip=False, widget=forms.HiddenInput())
 
-    def __init__(self, *args, member_id, student_links, **kwargs):
+    def __init__(self, *args, member_id, student_links, detailed_only=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.member_id = member_id
         self.fields["member_id"].required = bool(member_id)
@@ -177,6 +178,17 @@ class HouseholdMemberForm(forms.Form):
             label="Linked student", required=False,
             choices=(("", "No linked student"), *student_links),
         )
+        if detailed_only:
+            self.fields["employment"] = forms.ChoiceField(
+                label="Employment (adults)", required=False, choices=(
+                    ("", "Not provided"), *((value, value.replace("_", " ").title()) for value in EMPLOYMENT_CHOICES),
+                ),
+            )
+            self.fields["dependent_age_band"] = forms.ChoiceField(
+                label="Age group (dependents)", required=False, choices=(
+                    ("", "Not provided"), *zip(DEPENDENT_AGE_BANDS, ("Under 6", "6–11", "12–17", "18 or older")),
+                ),
+            )
 
     def clean_member_id(self):
         value = self.cleaned_data["member_id"]
@@ -263,7 +275,11 @@ class _DetailedHouseholdMemberFormSet(_HouseholdMemberFormSet):
             if index >= len(self.member_ids) and not form.has_changed():
                 continue
             for name in form.fields:
-                if name != "DELETE" and len(self.data.getlist(form.add_prefix(name))) != 1:
+                if name == "DELETE":
+                    continue
+                if name in OPTIONAL_MEMBER_FIELDS and not form.initial.get(name) and form.add_prefix(name) not in self.data:
+                    continue
+                if len(self.data.getlist(form.add_prefix(name))) != 1:
                     form.add_error(name, "Submit each household declaration field once.")
             active.append(form)
         if any(form.errors for form in active) or any(self.errors):
@@ -284,7 +300,8 @@ class _DetailedHouseholdMemberFormSet(_HouseholdMemberFormSet):
         if any(form.errors for form in active):
             return
         self.declaration_rows = [
-            {**{name: value for name, value in form.cleaned_data.items() if name != "DELETE"},
+            {**{name: value for name, value in form.cleaned_data.items()
+                if name != "DELETE" and (name not in OPTIONAL_MEMBER_FIELDS or value)},
              "member_id": form.member_id or str(uuid4()),
              "student_link_id": form.cleaned_data["student_link_id"] or None}
             for form in active
@@ -321,7 +338,8 @@ def _household_formset(saved, member_ids, draft, data=None, *, detailed_only=Fal
     return formset_class(
         data=data, prefix="household", initial=initial, member_ids=member_ids,
         saved_student_links={member_id: row.get("student_link_id") for member_id, row in saved_members.items()},
-        has_saved_declarations=bool(members), form_kwargs={"student_links": student_links},
+        has_saved_declarations=bool(members),
+        form_kwargs={"student_links": student_links, "detailed_only": detailed_only},
     )
 
 

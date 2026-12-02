@@ -150,3 +150,62 @@ reviewers sign off where listed.
 | Geographic fallback | Hold unresolved or unsupported ZIPs. Model a separately approved area-level fallback with a provenance label and independent resolution. | An automatic fallback increases coverage at the cost of misclassification and can systematically shift need. | Product, school and dataset reviewers |
 | Refresh and licensing | Pin full manifests by school/year. Review annual HUD/BLS releases and USDA updates on a documented cadence. Confirm rights before distribution. | More frequent publication improves currency but requires more validation and policies. Already-bound decisions remain reproducible. | Product, school, legal and data review |
 | Scope of school configuration | Allow settings within approved ranges, require fairness review and publish immutable revisions. Keep verified eligibility for each category and separate award authority. | Broader defaults reduce onboarding effort while allowing more unexplained cross-school variation. | Product, school, legal and privacy |
+
+## Encrypted submitted geographic context
+
+The existing detailed household roster accepts optional adult employment
+categories and broad dependent age groups. Employment is an applicant
+declaration. It does not attribute verified income or establish care
+eligibility. Age groups avoid collecting dates of birth. USDA source bands
+differ from these groups, and policy approval is required before either a
+more precise input or a mapping is adopted.
+
+A detailed case with a reported residential ZIP or new roster facts includes
+`synthetic-geographic-source-v1` in the review digest and the existing encrypted
+submission and correction evidence. It binds the original financial questionnaire
+revision, the effective submission version, the pinned school-year policy
+identity and calculation version, resident household composition, and the
+selected tuition applicants. The applicant's ZIP is labeled applicant-reported.
+A matching row attaches the complete gross-rent row, geography, date and source
+checksums. The source record remains available where the bounded extract has
+no corresponding row. Corrections retain the geographic hold even when
+inputs have been cleared.
+
+Re-reading a historical record validates the frozen rent row against the
+stored extract digest without consulting today's source files. Accepted
+corrections become effective at a new source version. Existing decisions and
+prior sources remain independently readable. Geographic evidence requires a
+successor assessment policy before a legacy case can record a new assessment.
+Residence verification and production dataset selection remain separate work.
+
+## Normalized USDA source for policy evaluation
+
+The November 2026 issue of the October 2026 U.S. average food-at-home report
+is available as an offline, deterministic normalized source for review.
+`scripts/normalize_usda_food_costs.py` verifies the original PDF checksum and
+all 15 published age-and-sex groups. It stores monthly amounts for the
+Low-Cost, Moderate-Cost and Liberal plans as integers and preserves the
+official household-size adjustments. The normalized SHA-256 is
+`7ea7f390f5946ccac8f8af119ca26df848706c244c24b62b417d028e2c8cc13a`.
+
+For illustration only, the published female and male 19–50 groups and child
+groups 6–8 and 9–11 yield $1,129.00 per month on the Low-Cost plan and
+$1,392.70 on the Moderate-Cost plan. The difference is $3,164.40 annually
+for four people at the published base household size. A larger allowance
+would reduce available income by up to that amount before brackets and floors.
+The Liberal plan totals $1,684.60 per month. The policy decision and privacy
+review of how applicants map to source categories remain pending. The source
+covers food prepared at home only. Food away from home and household supplies
+are separate and the same food-at-home costs cannot be admitted again from BLS.
+[October 2026 USDA report](https://www.fns.usda.gov/sites/default/files/resource-files/CostofFoodOct2026LowModLib.pdf)
+
+The authenticated Bennett regression uses the two fictional school names,
+two Bennett students, $86,000 aggregate annual wages, reported $2,150 rent
+and the directly representable balances and expenses. Its tuition setup uses
+two $12,500 grade-band charges to represent the approved $25,000 gross
+tuition, a fictional June 30 balance date and a 6–11 age band for each
+dependent. Combined utilities and combined vehicle payments await a source
+representation that preserves their coverage. The fictional street address
+and individual wage attribution also await suitable evidence fields.
+The regression verifies submission and authorized readback with geographic
+need held under the legacy collection policy.

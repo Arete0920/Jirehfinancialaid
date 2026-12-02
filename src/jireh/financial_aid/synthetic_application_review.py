@@ -13,6 +13,7 @@ from jireh.schools.models import HouseholdAccess
 from .detailed_financial_profile import detailed_profile_readback, illustrative_document_checklist
 from .document_lifecycle import read_synthetic_document
 from .fees import quote_application_submission_fee
+from .geographic_context import GEOGRAPHIC_CONTEXT, freeze_geographic_context
 from .fictional_school_questions import fictional_question_label, school_questions_for_draft
 from .household_declarations import household_declaration_rows, household_member_choices
 from .models import (
@@ -119,6 +120,12 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
     if detailed_policy is not None:
         identity.append(["detailed-policy-v3", str(detailed_policy.pk), detailed_policy.policy_sha256,
                          str(detailed_policy.plan_id)])
+    geographic = {"children": [{"selection_id": str(row.pk)} for row in selections]}
+    if detailed_policy is not None:
+        freeze_geographic_context(geographic, answers=answers, policy=detailed_policy,
+                                  questionnaire_revision=snapshot.revision, source_version=1)
+        if GEOGRAPHIC_CONTEXT in geographic:
+            identity.append(geographic[GEOGRAPHIC_CONTEXT])
     digest = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode("utf-8")).hexdigest()
     confirmation = None
     if snapshot and not reasons:
@@ -136,6 +143,7 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         "detailed_profile": detailed_profile_readback(answers["financial_profile"]) if "financial_profile" in answers else [],
         "detailed_profile_present": "financial_profile" in answers,
         "detailed_policy": detailed_policy,
+        GEOGRAPHIC_CONTEXT: geographic.get(GEOGRAPHIC_CONTEXT),
         "detailed_document_checklist": illustrative_document_checklist(answers["financial_profile"]) if "financial_profile" in answers else [],
         "household_members": household_declaration_rows(answers),
         "school_questions": [
