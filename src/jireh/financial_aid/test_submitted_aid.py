@@ -1423,6 +1423,32 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.assertEqual({row["bucket"]: row["recommendation_cents"] for row in student["buckets"]},
                              {"need": 100000, "mission": 10000, "marketing": 0, "merit": 15000, "hardship": 20000})
         self.assertEqual(candidate.valid_until, at + timedelta(minutes=30))
+        from .submitted_aid_policy import replay_geographic_assessment_candidate
+
+        review = json.loads(json.dumps(candidate.derived["geographic_review"]))
+        replay_inputs = dict(payload=record.policy_payload, fixture=assessed, evidence=frozen,
+            plan=record.plan.as_plan(), review=review, residence_review_sha256=residence_review.evidence_authenticator,
+            expected_fixture_sha256=fixture_digest(assessed), expected_policy_sha256=record.policy_sha256,
+            at=at, catalog=self.catalog)
+        self.assertEqual(replay_geographic_assessment_candidate(**replay_inputs), candidate)
+        for field, value in (("fixture_sha256", "0" * 64), ("policy_sha256", "0" * 64),
+                             ("residence_review_sha256", "0" * 64), ("source_sha256", "0" * 64),
+                             ("assessed_at", (at + timedelta(seconds=1)).isoformat())):
+            with self.subTest(review_field=field), self.assertRaisesRegex(
+                    SubmittedAidError, "geographic_review_binding_mismatch"):
+                replay_geographic_assessment_candidate(**(replay_inputs | {"review": review | {field: value}}))
+        for field, value in (("income_cents", True), ("assets_cents", 370001),
+                             ("document_ids", [str(residence_document.pk)]),
+                             ("financial_components", []), ("taxes", [])):
+            changed = deepcopy(review)
+            changed["basis"][field] = value
+            with self.subTest(basis_field=field), self.assertRaises(SubmittedAidError):
+                replay_geographic_assessment_candidate(**(replay_inputs | {"review": changed}))
+        changed = deepcopy(review)
+        changed["basis"]["financial_components"][0]["fields"][0][2] += 1
+        changed["basis"]["financial_components"][0]["fields"][1][2] -= 1
+        with self.assertRaises(SubmittedAidError):
+            replay_geographic_assessment_candidate(**(replay_inputs | {"review": changed}))
         # A previously pinned need assertion cannot authorize a different split.
         shifted = replace(assessed, students=(replace(assessed.students[0], allocated_need_cents=996201),
                                              replace(assessed.students[1], allocated_need_cents=996199)))

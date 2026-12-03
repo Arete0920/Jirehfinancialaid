@@ -654,7 +654,50 @@ def evaluate_geographic_assessment_candidate(*, payload, fixture, evidence, plan
             payload=payload, fixture=fixture, evidence=evidence, plan=plan, at=at,
             catalog=catalog, geographic_review=(basis, residence_review_sha256,
                                                expected_fixture_sha256, expected_policy_sha256))
-        return DetailedSubmittedCandidate(result, valid_until, derived)
+        from .submitted_geographic_policy import geographic_monetary_basis_payload, geographic_monetary_source_digest
+
+        review = {"schema": "fictional-geographic-assessment-review-v1",
+            "fixture_sha256": expected_fixture_sha256, "policy_sha256": expected_policy_sha256,
+            "residence_review_sha256": residence_review_sha256, "assessed_at": at.isoformat(),
+            "source_sha256": geographic_monetary_source_digest(
+                payload=payload, fixture=fixture, evidence=evidence, plan=plan, basis=basis,
+                residence_review_sha256=residence_review_sha256),
+            "basis": geographic_monetary_basis_payload(payload=payload, fixture=fixture, evidence=evidence, basis=basis)}
+        return DetailedSubmittedCandidate(result, valid_until, {**derived, "geographic_review": review})
+    except (CandidateAssessmentError, QuestionnaireValidationError, AnnualSchoolPlanError,
+            TypeError, KeyError, AttributeError):
+        raise SubmittedAidError("submitted_aid_geographic_calculation_unavailable") from None
+
+
+def replay_geographic_assessment_candidate(*, payload, fixture, evidence, plan, review,
+                                           residence_review_sha256, expected_fixture_sha256,
+                                           expected_policy_sha256, at, catalog):
+    """Recompute the candidate from canonical review inputs and independent pins.
+
+    The caller must authenticate the review record, source, and residence receipt.
+    A matching replay does not itself authorize an assessment or award.
+    """
+    from .submitted_geographic_policy import geographic_monetary_basis_from_payload
+
+    exact(review, ("schema", "fixture_sha256", "policy_sha256", "residence_review_sha256",
+                   "assessed_at", "source_sha256", "basis"))
+    if (review["schema"] != "fictional-geographic-assessment-review-v1"
+            or review["fixture_sha256"] != expected_fixture_sha256
+            or review["policy_sha256"] != expected_policy_sha256
+            or review["residence_review_sha256"] != residence_review_sha256
+            or review["assessed_at"] != instant(at).isoformat()):
+        fail("geographic_review_binding_mismatch")
+    digest_value(review["source_sha256"])
+    try:
+        basis = geographic_monetary_basis_from_payload(review["basis"], payload=payload,
+            fixture=fixture, evidence=evidence)
+        result = evaluate_geographic_assessment_candidate(payload=payload, fixture=fixture,
+            evidence=evidence, plan=plan, basis=basis, residence_review_sha256=residence_review_sha256,
+            expected_fixture_sha256=expected_fixture_sha256, expected_policy_sha256=expected_policy_sha256,
+            at=at, catalog=catalog)
+        if not compare_digest(canonical(review), canonical(result.derived["geographic_review"])):
+            fail("geographic_review_binding_mismatch")
+        return result
     except (CandidateAssessmentError, QuestionnaireValidationError, AnnualSchoolPlanError,
             TypeError, KeyError, AttributeError):
         raise SubmittedAidError("submitted_aid_geographic_calculation_unavailable") from None
