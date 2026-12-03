@@ -1181,6 +1181,18 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                     historical_assessment = read_submitted_assessment(**director_scope, assessment_id=persisted.pk)
                     self.assertFalse(historical_assessment["current"])
                     self.assertEqual(historical_assessment["totals"]["recommendation_cents"], 290000)
+                    # The old commitment remains auditable and may be released
+                    # under the recorded policy, even with the new-award gate off.
+                    prior_award = SyntheticStudentAidDecision.objects.get(assessment=persisted, revision=1)
+                    release_args = dict(director_scope, action_id=uuid4(), assessment_id=persisted.pk,
+                        selection_id=prior_award.selection_id, bucket=prior_award.bucket,
+                        expected_revision=1, amount_cents=0, reason="Fictional release after policy supersession")
+                    with self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=False):
+                        release = record_student_bucket_decision(**release_args)
+                        self.assertEqual(release.supersedes_id, prior_award.pk)
+                        self.assertTrue(release.audit.metadata["release"])
+                        self.assertEqual(record_student_bucket_decision(**release_args).pk, release.pk)
+                        self.assertEqual(read_family_aid_decisions(**scope)["approved_total_cents"], 0)
                     return
                 self._exercise_residence_review(director_scope, scope, submitted, residence_document, tax_document,
                                                 answers, policy, key)
@@ -1615,12 +1627,54 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 for schema in ("fictional-geographic-submitted-candidate-v1", "synthetic-submitted-assessment-v3"):
                     cursor.execute(sql, [json.dumps(persisted.result_payload | {"schema": schema}), *values[1:]])
                     self.assertFalse(cursor.fetchone()[0])
-            # Bypass Django model hooks to exercise the independent award guard.
-            with self.assertRaisesRegex(IntegrityError, "Geographic award integration remains held"), transaction.atomic():
+            # Raw inserts still cannot bypass the existing explicit award cap.
+            with self.assertRaisesRegex(IntegrityError, "Student aid amount exceeds"), transaction.atomic():
                 SyntheticStudentAidDecision.objects.bulk_create([SyntheticStudentAidDecision(
                     submission=submitted, assessment=persisted, selection_id=UUID(submitted.selection_ids[0]),
-                    bucket="need", revision=1, amount_cents=10000, actor_user_id=persisted.actor_user_id,
+                    bucket="need", revision=1, amount_cents=100001, actor_user_id=persisted.actor_user_id,
                     actor_grant_id=persisted.actor_grant_id, action_id=uuid4(), reason_ciphertext=b"x" * 29)])
+
+        award_args = dict(director_scope, action_id=uuid4(), assessment_id=persisted.pk,
+            selection_id=UUID(submitted.selection_ids[0]), bucket="need", expected_revision=0,
+            amount_cents=40000, reason="Explicit fictional geographic award")
+        with self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES={fresh.fixture_id: fresh},
+                           JIREH_SYNTHETIC_GEOGRAPHIC_ASSESSMENT_ACCEPTANCE=True,
+                           JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=True):
+            with patch("jireh.runtime.restricted_admission.restricted_profile_requested", return_value=True), \
+                    patch("jireh.runtime.restricted_admission.restricted_profile_configured", return_value=False):
+                with self.assertRaises(RestrictedTransitionUnavailable):
+                    record_student_bucket_decision(**award_args)
+            self.assertFalse(SyntheticStudentAidDecision.objects.filter(assessment=persisted).exists())
+            with self.assertRaises((PermissionDenied, Http404)):
+                record_student_bucket_decision(**(award_args | {"user": family_scope["user"]}))
+            with self.assertRaises((PermissionDenied, Http404)):
+                record_student_bucket_decision(**(award_args | {"user": self.fixture["director_b"]}))
+            with self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES={}):
+                with self.assertRaises(SubmittedAidError):
+                    record_student_bucket_decision(**award_args)
+            self.assertFalse(SyntheticStudentAidDecision.objects.filter(assessment=persisted).exists())
+            with self.assertRaisesRegex(SubmittedAidError, "award_cap_exceeded"):
+                record_student_bucket_decision(**(award_args | {"amount_cents": 100001}))
+            award = record_student_bucket_decision(**award_args)
+            self.assertEqual(record_student_bucket_decision(**award_args).pk, award.pk)
+            self.assertEqual(award.audit.metadata["school_allocated_cents"], 40000)
+            self.assertEqual(award.audit.metadata["household_total_cents"], 40000)
+            self.assertEqual(award.audit.metadata["student_total_cents"], 40000)
+            self.assertFalse(award.audit.metadata["release"])
+            with self.assertRaisesRegex(SubmittedAidError, "action_conflict"):
+                record_student_bucket_decision(**(award_args | {"amount_cents": 40001}))
+            with self.assertRaisesRegex(SubmittedAidError, "budget_exceeded"):
+                record_student_bucket_decision(**(award_args | {"action_id": uuid4(),
+                    "selection_id": UUID(submitted.selection_ids[1]), "amount_cents": 70000}))
+            with patch("jireh.financial_aid.submitted_aid.timezone.now", return_value=persisted.valid_until):
+                with self.assertRaisesRegex(SubmittedAidError, "assessment_not_current"):
+                    record_student_bucket_decision(**(award_args | {"action_id": uuid4(),
+                        "expected_revision": 1, "amount_cents": 40001}))
+            self.assertEqual(read_director_aid_decisions(**director_scope)["approved_total_cents"], 40000)
+        with self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=False):
+            family = read_family_aid_decisions(**family_scope)
+            self.assertEqual(family["approved_total_cents"], 40000)
+            self.assertEqual(family["assessment"]["assessment"].pk, persisted.pk)
         return persisted
 
     def _successor_clock(self):

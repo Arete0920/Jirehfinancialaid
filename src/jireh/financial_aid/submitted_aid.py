@@ -18,7 +18,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, OperationalError, connection, transaction
-from django.db.models import OuterRef, Subquery
+from django.db.models import OuterRef, Q, Subquery
 from django.http import Http404
 from django.utils import timezone
 
@@ -832,13 +832,45 @@ def validate_assessment_record(row):
     _assessment_evidence(row, key, configured=True)
 
 
+def _geographic_award_runtime_allowed():
+    from jireh.runtime.restricted_admission import restricted_profile_requested
+
+    return not restricted_profile_requested() and _restricted_client() is None
+
+
+def _require_geographic_award_runtime():
+    if not _geographic_award_runtime_allowed():
+        raise Http404()
+
+
+def _require_current_geographic_award(assessment, source, key, at):
+    """New commitments require current authority, not only historical replay."""
+    _require_geographic_award_runtime()
+    if getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE", False) is not True:
+        fail("geographic_award_integration_held")
+    _require_geographic_persistence()
+    original = assessment.submission
+    _geographic_policy_admission(original, source, assessment.policy, key, at)
+    proof = _residence_review(original, source, key)
+    try:
+        _, reviewer, grant = _actor(get_user_model().objects.get(pk=proof.reviewer_id),
+            original.application.school_id, PERMISSIONS["assess"])
+        _not_family(reviewer, original)
+        if grant.pk != proof.reviewer_grant_id:
+            fail("verifier_invalid")
+    except (PermissionDenied, Http404, get_user_model().DoesNotExist):
+        fail("verifier_invalid")
+    _assessment_evidence(assessment, key, configured=True)
+
+
 def _decision_checks(row, key):
     original = row.submission
     app = original.application
     _require_audits(app.school_id, app.academic_year_id, except_decision=row.pk)
     assessment = _assessment(row.assessment_id, original)
-    if assessment.policy.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA:
-        fail("geographic_award_integration_held")
+    geographic = assessment.policy.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA
+    if geographic:
+        _require_geographic_award_runtime()
     result = _assessment_evidence(assessment, key)
     state = _effective(original, key)
     head = _policy_head(app.school_id, app.academic_year_id)
@@ -867,6 +899,8 @@ def _decision_checks(row, key):
         fail("assessment_not_current")
     if policy["schema"] == DETAILED_POLICY_SCHEMA and not release and not _detailed_award_enabled(app):
         fail("detailed_policy_assessment_held")
+    if geographic and not release:
+        _require_current_geographic_award(assessment, state, key, timezone.now())
     _read_reason(row, key)
     remaining = [item for item in latest if item is not prior]
     student_total = sum(item.amount_cents for item in remaining if item.submission_id == original.pk
@@ -1057,8 +1091,9 @@ def record_student_bucket_decision(*, user, school_id, academic_year_id, applica
         fail("bucket_invalid")
     plain_reason = _reason(reason)
     assessment = _assessment(assessment_id, original)
-    if assessment.policy.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA:
-        fail("geographic_award_integration_held")
+    geographic = assessment.policy.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA
+    if geographic:
+        _require_geographic_award_runtime()
     prior_action = SyntheticStudentAidDecision.objects.filter(action_id=action_id).select_related("submission__application", "assessment__policy").first()
     if prior_action is not None:
         if (prior_action.submission_id != original.pk or prior_action.assessment_id != assessment_id
@@ -1071,6 +1106,8 @@ def record_student_bucket_decision(*, user, school_id, academic_year_id, applica
         if not (_is_current(assessment, state, _policy_head(school_id, academic_year_id), timezone.now()) and result["ready"]):
             if not prior_action.audit.metadata["release"]:
                 fail("assessment_not_current")
+        if geographic and not prior_action.audit.metadata["release"]:
+            _require_current_geographic_award(assessment, state, key, timezone.now())
         return prior_action
     prior = _latest(school_id, academic_year_id).filter(submission=original, selection_id=selection_id, bucket=bucket).first()
     if expected_revision != (prior.revision if prior else 0):
@@ -1183,11 +1220,23 @@ def _case_projection(original, user, key, *, director):
     app = original.application
     state = _effective(original, key)
     head = _policy_head(app.school_id, app.academic_year_id)
-    assessments = [_assessment_view(row, state, head, key) for row in SyntheticSubmittedAssessment.objects.select_related(
-        "submission__application", "policy__plan").filter(submission=original).exclude(
-            policy__policy_payload__schema=GEOGRAPHIC_POLICY_SCHEMA).order_by("-created_at", "-pk")]
-    # Internal geographic acceptance records are not exposed through the
-    # existing family/director decision projection until award integration.
+    assessment_rows = SyntheticSubmittedAssessment.objects.select_related(
+        "submission__application", "policy__plan").filter(submission=original)
+    geographic_history = SyntheticStudentAidDecision.objects.filter(submission=original,
+        assessment__policy__policy_payload__schema=GEOGRAPHIC_POLICY_SCHEMA)
+    # Preserve historical decisions and their supporting assessments even
+    # after a feature is disabled. Uncommitted previews remain internal.
+    if geographic_history.exists() and not _geographic_award_runtime_allowed():
+        raise Http404()
+    expose_geographic = (director and _geographic_award_runtime_allowed()
+        and getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE", False) is True
+        and original.actor_user_id != user.pk and not HouseholdAccess.objects.filter(
+            household_id=app.household_id, user_id=user.pk, is_active=True).exists())
+    if not expose_geographic:
+        assessment_rows = assessment_rows.filter(
+            ~Q(policy__policy_payload__schema=GEOGRAPHIC_POLICY_SCHEMA)
+            | Q(pk__in=geographic_history.values("assessment_id")))
+    assessments = [_assessment_view(row, state, head, key) for row in assessment_rows.order_by("-created_at", "-pk")]
     latest = assessments[0] if assessments else None
     rows = list(_latest(app.school_id, app.academic_year_id).filter(submission=original))
     by_slot = {(row.selection_id, row.bucket): row for row in rows}
@@ -1210,6 +1259,15 @@ def _case_projection(original, user, key, *, director):
     else:
         unavailable_reason = _assessment_blocker(original, state, head, key)
     can_assess = assessment_authorized and unavailable_reason is None
+    geographic_decision_ready = False
+    if (decide and expose_geographic and latest and latest["current"] and latest["ready"]
+            and latest["policy"].policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA):
+        try:
+            _require_current_geographic_award(latest["assessment"], state, key, timezone.now())
+        except (SubmittedAidError, PermissionDenied, Http404):
+            pass
+        else:
+            geographic_decision_ready = True
     results = {row["selection_id"]: row for row in latest["students"]} if latest else {}
     students = []
     for child in state["children"]:
@@ -1223,7 +1281,7 @@ def _case_projection(original, user, key, *, director):
             buckets.append({"bucket": bucket, "recommendation_cents": recommendations.get(bucket), "decision": decision,
                 "amount_cents": decision.amount_cents if decision else None, "revision": decision.revision if decision else 0,
                 "can_decide": bool(decide and latest and latest["current"] and latest["ready"]
-                                   and unavailable_reason is None), "can_release": can_release})
+                                   and (unavailable_reason is None or geographic_decision_ready)), "can_release": can_release})
         students.append({name: child[name] for name in ("selection_id", "student_id", "first_name", "last_name")} | {"buckets": buckets})
     current_ids = {row.pk for row in rows}
     history = []
