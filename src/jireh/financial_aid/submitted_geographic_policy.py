@@ -125,6 +125,15 @@ def select_geographic_allowance(payload, *, school_id, academic_year_id, context
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class GeographicDeductionDocument:
+    """Exact frozen fictional document cited for one reviewed deduction."""
+
+    source_item_id: str
+    document_id: UUID
+    document_sha256: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class ReviewedGeographicMonetaryBasis:
     """Explicit fictional review inputs; constructing this is not verification."""
 
@@ -134,9 +143,10 @@ class ReviewedGeographicMonetaryBasis:
     document_ids: tuple[UUID, ...]
     taxes: tuple[ApprovedDeduction, ...]
     additional: tuple[ApprovedDeduction, ...]
+    deduction_documents: tuple[GeographicDeductionDocument, ...]
 
 
-def _monetary_basis_payload(basis, evidence):
+def _monetary_basis_payload(basis, evidence, terms):
     if type(basis) is not ReviewedGeographicMonetaryBasis:
         fail("geographic_monetary_basis_invalid")
     if type(basis.document_ids) is not tuple or not basis.document_ids:
@@ -147,8 +157,8 @@ def _monetary_basis_payload(basis, evidence):
     # The bounded fictional document profile admits tax material only. A
     # residence document is never monetary evidence. Additional real document
     # categories require their own admission and verification rules.
-    docs = {row["id"] for row in evidence["documents"] if row["category"] == "FICTIONAL_TAX"}
-    if not set(ids) <= docs:
+    docs = {row["id"]: row for row in evidence["documents"] if row["category"] == "FICTIONAL_TAX"}
+    if not set(ids) <= set(docs):
         fail("geographic_monetary_documents_invalid")
 
     def deductions(lines):
@@ -160,9 +170,43 @@ def _monetary_basis_payload(basis, evidence):
             integer(line.annual_cents)
         return [asdict(line) for line in sorted(lines, key=lambda line: (line.category, line.source_item_id))]
 
+    taxes = deductions(basis.taxes)
+    additional = deductions(basis.additional)
+    # No additional-expense document profile has been admitted. A fictional
+    # tax document cannot substantiate an unrelated expense or its absence.
+    if additional or terms.additional_categories:
+        fail("geographic_additional_evidence_unavailable")
+    # An explicitly reviewed zero is a line with amount zero; omission is
+    # not a verified zero. Every permitted tax category needs one such line.
+    categories = [line.category for line in basis.taxes]
+    if len(set(categories)) != len(categories) or set(categories) != set(terms.tax_categories):
+        fail("geographic_deduction_categories_incomplete")
+
+    item_ids = {line.source_item_id for line in basis.taxes}
+    if len(item_ids) != len(basis.taxes):
+        fail("geographic_deduction_documents_invalid")
+    if type(basis.deduction_documents) is not tuple:
+        fail("geographic_deduction_documents_invalid")
+    reviewed = {}
+    for binding in basis.deduction_documents:
+        if type(binding) is not GeographicDeductionDocument:
+            fail("geographic_deduction_documents_invalid")
+        version(binding.source_item_id)
+        document_id = str(uuid_value(binding.document_id))
+        digest_value(binding.document_sha256)
+        if (binding.source_item_id not in item_ids or binding.source_item_id in reviewed
+                or document_id not in ids
+                or not compare_digest(binding.document_sha256, docs[document_id]["sha256"])):
+            fail("geographic_deduction_documents_invalid")
+        reviewed[binding.source_item_id] = {"source_item_id": binding.source_item_id,
+            "document_id": document_id, "document_sha256": binding.document_sha256}
+    if set(reviewed) != item_ids:
+        fail("geographic_deduction_documents_required")
+
     return {"income_cents": integer(basis.income_cents), "assets_cents": integer(basis.assets_cents),
             "deductible_liabilities_cents": integer(basis.deductible_liabilities_cents),
-            "document_ids": sorted(ids), "taxes": deductions(basis.taxes), "additional": deductions(basis.additional)}
+            "document_ids": sorted(ids), "taxes": taxes, "additional": additional,
+            "deduction_documents": [reviewed[item] for item in sorted(reviewed)]}
 
 
 def geographic_monetary_source_digest(*, payload, fixture, evidence, plan, basis, residence_review_sha256):
@@ -205,7 +249,9 @@ def geographic_monetary_source_digest(*, payload, fixture, evidence, plan, basis
         fail("selection_mismatch")
     cost = allocated_family_education_cost(plan, tuple(student.grade_band_code for student in students),
         tuple(student.allocated_sibling_discount_cents for student in students))
-    return sha256(canonical({"schema": "fictional-geographic-monetary-source-v1",
+    terms, _, _ = published_geographic_basis(payload["geographic"], school_id=fixture.school_id,
+        academic_year_id=fixture.academic_year_id)
+    return sha256(canonical({"schema": "fictional-geographic-monetary-source-v2",
         "policy_sha256": policy_sha, "source_sha256": source_sha, GEOGRAPHIC_CONTEXT: context,
         "fixture_id": str(uuid_value(fixture.fixture_id)), "fixture_revision": integer(fixture.fixture_revision, 1),
         "context_source_id": str(uuid_value(fixture.context_source_id)),
@@ -214,7 +260,7 @@ def geographic_monetary_source_digest(*, payload, fixture, evidence, plan, basis
         "tuition": [{"selection_id": str(student.selection_id), "grade": student.grade_band_code,
                      "discount_cents": student.allocated_sibling_discount_cents} for student in students],
         "net_tuition_cents": integer(cost.net_tuition_cents), "residence_review_sha256": residence_review_sha256,
-        "monetary_basis": _monetary_basis_payload(basis, evidence)})).hexdigest()
+        "monetary_basis": _monetary_basis_payload(basis, evidence, terms)})).hexdigest()
 
 
 def evaluate_geographic_monetary_candidate(*, payload, fixture, evidence, plan, basis, residence_review_sha256,
