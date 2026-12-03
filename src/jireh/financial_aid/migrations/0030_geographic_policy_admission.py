@@ -25,6 +25,7 @@ POLICY_EXTENSION = """
            OR jsonb_typeof(terms->'version') IS DISTINCT FROM 'string'
            OR terms->>'school_id' IS DISTINCT FROM p->'detailed_treatment'->>'school_id'
            OR terms->>'academic_year_id' IS DISTINCT FROM p->'detailed_treatment'->>'academic_year_id'
+           OR jsonb_typeof(terms->'allowance_breakdown_sha256') IS DISTINCT FROM 'string'
            OR jsonb_typeof(geographic->'terms_sha256') IS DISTINCT FROM 'string'
            OR geographic->>'terms_sha256' IS DISTINCT FROM
                encode(sha256(convert_to(jireh_sub_aid_canonical(terms),'UTF8')),'hex')
@@ -34,6 +35,7 @@ POLICY_EXTENSION = """
                'asset_contribution_bps','rounding','schedule_version','brackets'])
            OR jsonb_typeof(regional->'dataset_version') IS DISTINCT FROM 'string'
            OR COALESCE(regional->>'dataset_version', '') !~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+           OR jsonb_typeof(regional->'dataset_sha256') IS DISTINCT FROM 'string'
            OR jsonb_typeof(regional->'schedule_version') IS DISTINCT FROM 'string'
            OR COALESCE(regional->>'schedule_version', '') !~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
            OR COALESCE(regional->>'rounding', '') NOT IN ('FLOOR','HALF_UP','CEILING')
@@ -80,13 +82,17 @@ POLICY_EXTENSION = """
         IF (geographic->'housing') - 'bedrooms' IS DISTINCT FROM '{
             "dataset_version":"hud-fy2027-safmr","dataset_schema":"hud-fy2027-safmr-zip-area-cents-v1",
             "workbook_sha256":"532d862a0a95ebb6ef7ff35a9a12924d2451a5fc985ca57a83fc334f229f0a8a",
-            "extract_sha256":"15b242a812ae8d289bae2b93a83bfba66c8ad3911caaa838c26cdbf121e768f1"}'::jsonb
-           OR EXISTS (SELECT 1 FROM jsonb_array_elements(geographic->'aggregate_rows') row
-              WHERE jsonb_typeof(row) <> 'array' OR jsonb_array_length(row) <> 4
-                OR row->>0 IS DISTINCT FROM 'METRO38300M38300'
-                OR jireh_sub_aid_cents(row->1) < 1) THEN
+            "extract_sha256":"15b242a812ae8d289bae2b93a83bfba66c8ad3911caaa838c26cdbf121e768f1"}'::jsonb THEN
             RETURN false;
         END IF;
+        FOR r IN SELECT value FROM jsonb_array_elements(geographic->'aggregate_rows') LOOP
+            IF jsonb_typeof(r) <> 'array' OR jsonb_array_length(r) <> 4
+               OR r->>0 IS DISTINCT FROM 'METRO38300M38300' OR jireh_sub_aid_cents(r->1) < 1 THEN
+                RETURN false;
+            END IF;
+            PERFORM jireh_sub_aid_cents(r->2);
+            PERFORM jireh_sub_aid_cents(r->3);
+        END LOOP;
         SELECT jsonb_agg(row ORDER BY jireh_sub_aid_cents(row->1), jireh_sub_aid_cents(row->2))
           INTO aggregate_rows FROM jsonb_array_elements(geographic->'aggregate_rows') row;
         IF regional->>'dataset_sha256' IS DISTINCT FROM encode(sha256(convert_to(jireh_sub_aid_canonical(
@@ -115,6 +121,7 @@ POLICY_EXTENSION = """
                 IF NOT jireh_sub_aid_keys(line, ARRAY['dataset_version','dataset_sha256','annual_cents','categories'])
                    OR jsonb_typeof(line->'dataset_version') IS DISTINCT FROM 'string'
                    OR COALESCE(line->>'dataset_version', '') !~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'
+                   OR jsonb_typeof(line->'dataset_sha256') IS DISTINCT FROM 'string'
                    OR COALESCE(line->>'dataset_sha256', '') !~ '^[0-9a-f]{64}$'
                    OR jsonb_typeof(line->'categories') IS DISTINCT FROM 'array' THEN
                     RETURN false;
@@ -142,8 +149,12 @@ POLICY_EXTENSION = """
                 lines := lines || jsonb_build_array(jsonb_build_array(categories,
                     line->'dataset_version', line->'dataset_sha256', cents));
             END LOOP;
-            IF NOT housing_found OR NOT aggregate_rows @> jsonb_build_array(jsonb_build_array(
-                    component->'region_code', component->'adults', component->'children', subtotal)) THEN
+            -- Match the entire ordered row to distinguish adult and child counts.
+            IF NOT housing_found OR NOT EXISTS (
+                SELECT 1 FROM jsonb_array_elements(aggregate_rows)
+                 WHERE value = jsonb_build_array(component->'region_code', component->'adults',
+                                                 component->'children', subtotal)
+            ) THEN
                 RETURN false;
             END IF;
             -- Non-overlap makes every normalized line's first category unique.

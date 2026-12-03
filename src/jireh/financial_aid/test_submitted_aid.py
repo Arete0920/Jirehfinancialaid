@@ -848,7 +848,7 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
     def test_successor_policy_admits_bound_bennett_evidence_and_holds_calculation(self):
         self._exercise_detailed_submission(geographic=True, successor=True)
 
-    def _geographic_policy_payload(self):
+    def _geographic_policy_payload(self, *, children=2):
         from .geographic_need import (
             ExpenseCategory, GeographicAllowance, GeographicAllowanceBreakdown, GeographicNeedPolicy,
             allowance_breakdown_digest, geographic_policy_digest, geographic_policy_payload,
@@ -861,8 +861,8 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         housing = GeographicAllowance(FY2027_DATASET_VERSION, FY2027_DEMO_SHA256, 1824000,
             (ExpenseCategory.BASIC_UTILITIES, ExpenseCategory.SHELTER))
         food = GeographicAllowance("fictional-food-v1", "a" * 64, 1200000, (ExpenseCategory.FOOD_AT_HOME,))
-        breakdown = GeographicAllowanceBreakdown("METRO38300M38300", 2, 2, (housing, food))
-        total = ["METRO38300M38300", 2, 2, 3024000]
+        breakdown = GeographicAllowanceBreakdown("METRO38300M38300", 2, children, (housing, food))
+        total = ["METRO38300M38300", 2, children, 3024000]
         terms = GeographicNeedPolicy(
             str(self.scope["school_id"]), str(self.scope["academic_year_id"]), "fictional-geographic-policy-benchmark",
             date(2026, 10, 1), date(2027, 7, 1),
@@ -920,6 +920,43 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 terms["regional"]["brackets"][0]["rate_bps"] = 10001
                 invalid_terms["geographic"]["terms_sha256"] = sha256(canonical(terms)).hexdigest()
                 cursor.execute("SELECT jireh_sub_aid_policy_valid(%s::jsonb)", [json.dumps(invalid_terms)])
+                self.assertFalse(cursor.fetchone()[0])
+                different_counts = self._geographic_policy_payload(children=3)
+                cursor.execute("SELECT jireh_sub_aid_policy_valid(%s::jsonb)", [json.dumps(different_counts)])
+                self.assertTrue(cursor.fetchone()[0])
+                for scenario, row, invalid_integer in (("swapped counts", [3, 2, 3024000], False),
+                                                       ("noninteger representation", [2, 3, 3024000.0], True)):
+                    with self.subTest(scenario=scenario):
+                        mismatched = deepcopy(different_counts)
+                        geographic = mismatched["geographic"]
+                        geographic["aggregate_rows"][0][1:] = row
+                        terms = geographic["terms"]
+                        regional = terms["regional"]
+                        regional["dataset_sha256"] = digest([
+                            regional["dataset_version"], regional["dataset_year"], geographic["aggregate_rows"],
+                        ])
+                        geographic["terms_sha256"] = sha256(canonical(terms)).hexdigest()
+                        query = "SELECT jireh_sub_aid_policy_valid(%s::jsonb)"
+                        args = [json.dumps(mismatched)]
+                        if invalid_integer:
+                            with self.assertRaisesRegex(IntegrityError, "integer cents required"), transaction.atomic():
+                                cursor.execute(query, args)
+                        else:
+                            cursor.execute(query, args)
+                            self.assertFalse(cursor.fetchone()[0])
+                numeric_digest = deepcopy(payload)
+                geographic = numeric_digest["geographic"]
+                food = geographic["components"][0]["allowances"][1]
+                food["dataset_sha256"] = int("1" * 64)
+                terms = geographic["terms"]
+                terms["allowance_breakdown_sha256"] = digest([
+                    "geographic-allowance-breakdown-v1", [["METRO38300M38300", 2, 2, [
+                        [["basic_utilities", "shelter"], "hud-fy2027-safmr", geographic["housing"]["extract_sha256"], 1824000],
+                        [["food_at_home"], "fictional-food-v1", food["dataset_sha256"], 1200000],
+                    ]]],
+                ])
+                geographic["terms_sha256"] = sha256(canonical(terms)).hexdigest()
+                cursor.execute("SELECT jireh_sub_aid_policy_valid(%s::jsonb)", [json.dumps(numeric_digest)])
                 self.assertFalse(cursor.fetchone()[0])
                 cursor.execute("SELECT jireh_sub_assessment_result_valid('{}', %s::jsonb, '{}', '[]')",
                                [json.dumps(payload)])
