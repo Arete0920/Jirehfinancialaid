@@ -639,13 +639,41 @@ def needs_geographic_policy(evidence):
             or "residential_zip5" in evidence["answers"].get("financial_profile", {}).get("housing", {}))
 
 
-def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog, detailed_totals=None):
+def evaluate_geographic_assessment_candidate(*, payload, fixture, evidence, plan, basis,
+                                             residence_review_sha256, expected_fixture_sha256,
+                                             expected_policy_sha256, at, catalog):
+    """Evaluate all five categories using reviewed fictional geographic inputs.
+
+    No persistence or award authority. The caller establishes current case,
+    residence and verifier authority.
+    """
+    if type(payload) is not dict or payload.get("schema") != GEOGRAPHIC_POLICY_SCHEMA:
+        fail("geographic_policy_required")
+    try:
+        result, valid_until, derived = _evaluate_fixture(
+            payload=payload, fixture=fixture, evidence=evidence, plan=plan, at=at,
+            catalog=catalog, geographic_review=(basis, residence_review_sha256,
+                                               expected_fixture_sha256, expected_policy_sha256))
+        return DetailedSubmittedCandidate(result, valid_until, derived)
+    except (CandidateAssessmentError, QuestionnaireValidationError, AnnualSchoolPlanError,
+            TypeError, KeyError, AttributeError):
+        raise SubmittedAidError("submitted_aid_geographic_calculation_unavailable") from None
+
+
+def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog,
+                      detailed_totals=None, geographic_review=None):
     """Recompute exact recommendations from submitted answers and explicit allocations."""
     from .saved_fictional_need import _financial_totals
 
     validate_policy(payload)
-    detailed = payload["schema"] == DETAILED_POLICY_SCHEMA
-    if detailed and detailed_totals is None:
+    geographic = payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA
+    detailed = payload["schema"] in DETAILED_POLICY_SCHEMAS
+    if geographic:
+        if geographic_review is None or detailed_totals is not None:
+            fail("geographic_financial_evidence_required")
+    elif geographic_review is not None:
+        fail("geographic_policy_required")
+    elif detailed and detailed_totals is None:
         fail("detailed_policy_assessment_held")
     if detailed_totals is not None and needs_geographic_policy(evidence):
         fail("regional_need_residential_policy_unavailable")
@@ -688,23 +716,36 @@ def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog, detailed
             if explicit_costs else family_education_cost(plan, grades))
     if sum(row.allocated_sibling_discount_cents for row in students) != cost.discount_cents:
         fail("discount_allocation_invalid")
-    policy, balance_date = project_questionnaire_policy(payload, member_ids=fixture.authorized_member_ids)
-    if detailed_totals is None:
-        totals = _financial_totals(evidence["answers"], catalog=catalog,
-            context=SimpleNamespace(questionnaire_policy=policy, balance_date=balance_date))
+    if geographic:
+        from .submitted_geographic_policy import evaluate_geographic_monetary_candidate
+
+        basis, residence_digest, fixture_sha, policy_sha = geographic_review
+        need = evaluate_geographic_monetary_candidate(
+            payload=payload, fixture=fixture, evidence=evidence, plan=plan, basis=basis,
+            residence_review_sha256=residence_digest, expected_fixture_sha256=fixture_sha,
+            expected_policy_sha256=policy_sha, at=at)
+        if need.net_tuition_cents != cost.net_tuition_cents:
+            fail("geographic_tuition_mismatch")
+        totals = {"income": basis.income_cents, "assets": basis.assets_cents,
+                  "liabilities": basis.deductible_liabilities_cents, "expenses": 0}
     else:
-        # Private path reached only through the candidate's validated
-        # projection. Never combine legacy rows with detailed balances.
-        totals = {"income": detailed_totals.income_cents, "assets": detailed_totals.assets_cents,
-                  "liabilities": detailed_totals.deductible_liabilities_cents, "expenses": 0}
-    need_policy = payload["need"]
-    region = resolve_fictional_hud_area(geography=fixture.geography, crosswalk=fixture.crosswalk,
-        expected_hud_fiscal_year=need_policy["dataset_year"], expected_crosswalk_sha256=need_policy["crosswalk_sha256"])
-    need = calculate_fictional_regional_need(inputs=FictionalRegionalNeedInput(region, fixture.adults, fixture.children, True,
-        totals["income"], totals["assets"], totals["liabilities"], cost.net_tuition_cents), table=fixture.allowance_table,
-        policy=FictionalRegionalNeedPolicy(**{name: need_policy[name] for name in ("dataset_version", "dataset_year",
-            "dataset_sha256", "income_contribution_bps", "asset_contribution_bps", "rounding")}),
-        allow_zero_tuition=explicit_costs)
+        policy, balance_date = project_questionnaire_policy(payload, member_ids=fixture.authorized_member_ids)
+        if detailed_totals is None:
+            totals = _financial_totals(evidence["answers"], catalog=catalog,
+                context=SimpleNamespace(questionnaire_policy=policy, balance_date=balance_date))
+        else:
+            # Private path reached only through the candidate's validated
+            # projection. Never combine legacy rows with detailed balances.
+            totals = {"income": detailed_totals.income_cents, "assets": detailed_totals.assets_cents,
+                      "liabilities": detailed_totals.deductible_liabilities_cents, "expenses": 0}
+        need_policy = payload["need"]
+        region = resolve_fictional_hud_area(geography=fixture.geography, crosswalk=fixture.crosswalk,
+            expected_hud_fiscal_year=need_policy["dataset_year"], expected_crosswalk_sha256=need_policy["crosswalk_sha256"])
+        need = calculate_fictional_regional_need(inputs=FictionalRegionalNeedInput(region, fixture.adults, fixture.children, True,
+            totals["income"], totals["assets"], totals["liabilities"], cost.net_tuition_cents), table=fixture.allowance_table,
+            policy=FictionalRegionalNeedPolicy(**{name: need_policy[name] for name in ("dataset_version", "dataset_year",
+                "dataset_sha256", "income_contribution_bps", "asset_contribution_bps", "rounding")}),
+            allow_zero_tuition=explicit_costs)
     if sum(row.allocated_need_cents for row in students) != need.unmet_tuition_cents:
         fail("need_allocation_invalid")
     rules = payload["bucket_rules"]
@@ -752,11 +793,18 @@ def _evaluate_fixture(*, payload, fixture, evidence, plan, at, catalog, detailed
             student["recommendation_cents"] = None
             for bucket in student["buckets"]:
                 bucket["recommendation_cents"] = None
-    result_schema = ("synthetic-submitted-assessment-v3" if detailed else
+    result_schema = ("fictional-geographic-submitted-candidate-v1" if geographic else
+                     "synthetic-submitted-assessment-v3" if detailed else
                      "synthetic-submitted-assessment-v2" if explicit_costs else "synthetic-submitted-assessment-v1")
     result = {"schema": result_schema,
         "source_version": fixture.source_version,
         "policy_sha256": policy_digest(payload), "plan_id": str(fixture.plan_id), "school_budget_cents": plan.annual_aid_budget_cents,
         "ready": ready, "students": output, "household_recommendation_cents": total}
     valid_until = min(expirations) if ready else at + timedelta(seconds=payload["assessment_max_age_seconds"])
+    if geographic:
+        policy_end = datetime.combine(date.fromisoformat(payload["geographic"]["terms"]["effective_until"]),
+                                      datetime.min.time(), tzinfo=timezone.utc)
+        valid_until = min(valid_until, policy_end)
+        return result, valid_until, {"financial_totals": totals, "regional_need": asdict(need.regional),
+                                     "geographic_need": asdict(need) | {"on": need.on.isoformat()}}
     return result, valid_until, {"financial_totals": totals, "regional_need": asdict(need)}

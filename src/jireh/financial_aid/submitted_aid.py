@@ -600,12 +600,34 @@ def _geographic_policy_admission(original, source, policy, key, at):
         academic_year_id=app.academic_year_id, context=context, on=at.date())
 
 
-@transaction.atomic
 def preview_submitted_geographic_need(*, user, school_id, academic_year_id, application_id,
                                      expected_source_version, policy_id, fixture_id, expected_fixture_revision,
                                      expected_fixture_digest, monetary_basis, key=None):
     """Internal fictional preview only; no route, persistence or award authority."""
+    return _preview_submitted_geographic_candidate(
+        user=user, school_id=school_id, academic_year_id=academic_year_id, application_id=application_id,
+        expected_source_version=expected_source_version, policy_id=policy_id, fixture_id=fixture_id,
+        expected_fixture_revision=expected_fixture_revision, expected_fixture_digest=expected_fixture_digest,
+        monetary_basis=monetary_basis, assessment=False, key=key)
+
+
+def preview_submitted_geographic_assessment(*, user, school_id, academic_year_id, application_id,
+                                            expected_source_version, policy_id, fixture_id, expected_fixture_revision,
+                                            expected_fixture_digest, monetary_basis, key=None):
+    """Internal five-category candidate; never persists a recommendation or decision."""
+    return _preview_submitted_geographic_candidate(
+        user=user, school_id=school_id, academic_year_id=academic_year_id, application_id=application_id,
+        expected_source_version=expected_source_version, policy_id=policy_id, fixture_id=fixture_id,
+        expected_fixture_revision=expected_fixture_revision, expected_fixture_digest=expected_fixture_digest,
+        monetary_basis=monetary_basis, assessment=True, key=key)
+
+
+@transaction.atomic
+def _preview_submitted_geographic_candidate(*, user, school_id, academic_year_id, application_id,
+                                            expected_source_version, policy_id, fixture_id, expected_fixture_revision,
+                                            expected_fixture_digest, monetary_basis, assessment, key):
     from jireh.runtime.restricted_admission import restricted_profile_requested
+    from .submitted_aid_policy import evaluate_geographic_assessment_candidate
     from .submitted_geographic_policy import evaluate_geographic_monetary_candidate
 
     if restricted_profile_requested():
@@ -633,9 +655,11 @@ def preview_submitted_geographic_need(*, user, school_id, academic_year_id, appl
     residence = _residence_review(original, state, key)
     if residence is None:
         fail("geographic_residence_review_required")
-    result = evaluate_geographic_monetary_candidate(payload=policy.policy_payload, fixture=fixture, evidence=state,
+    inputs = dict(payload=policy.policy_payload, fixture=fixture, evidence=state,
         plan=policy.plan.as_plan(), basis=monetary_basis, residence_review_sha256=residence.evidence_authenticator,
         expected_fixture_sha256=expected_fixture_digest, expected_policy_sha256=policy.policy_sha256, at=at)
+    result = (evaluate_geographic_assessment_candidate(**inputs, catalog=_catalog()) if assessment
+              else evaluate_geographic_monetary_candidate(**inputs))
     _capture_verifier_bindings(fixture, original)
     return result
 
