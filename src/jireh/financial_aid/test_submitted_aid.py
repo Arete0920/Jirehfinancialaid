@@ -911,6 +911,16 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 self.assertTrue(cursor.fetchone()[0])
                 cursor.execute("SELECT jireh_sub_aid_policy_valid(%s::jsonb)", [json.dumps(tampered)])
                 self.assertFalse(cursor.fetchone()[0])
+                substituted = deepcopy(payload)
+                substituted["geographic"]["components"][0]["allowances"][0]["annual_cents"] += 1
+                cursor.execute("SELECT jireh_sub_aid_policy_valid(%s::jsonb)", [json.dumps(substituted)])
+                self.assertFalse(cursor.fetchone()[0])
+                invalid_terms = deepcopy(payload)
+                terms = invalid_terms["geographic"]["terms"]
+                terms["regional"]["brackets"][0]["rate_bps"] = 10001
+                invalid_terms["geographic"]["terms_sha256"] = sha256(canonical(terms)).hexdigest()
+                cursor.execute("SELECT jireh_sub_aid_policy_valid(%s::jsonb)", [json.dumps(invalid_terms)])
+                self.assertFalse(cursor.fetchone()[0])
                 cursor.execute("SELECT jireh_sub_assessment_result_valid('{}', %s::jsonb, '{}', '[]')",
                                [json.dumps(payload)])
                 self.assertFalse(cursor.fetchone()[0])

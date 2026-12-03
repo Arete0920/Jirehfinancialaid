@@ -589,6 +589,8 @@ def _geographic_policy_admission(original, source, policy, key, at):
     if ((binding["id"], binding["revision"], binding["sha256"]) !=
             (str(policy.pk), policy.revision, policy.policy_sha256) or policy.plan_id != original.plan_id):
         fail("geographic_policy_source_mismatch")
+    if context["residence"]["hud_reference"] is None:
+        fail("geographic_hud_dataset_mismatch")
     if _residence_review_held(app):
         fail("geographic_residence_review_required")
     proof = _residence_review(original, source, key)

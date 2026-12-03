@@ -63,7 +63,8 @@ def published_geographic_basis(payload, *, school_id, academic_year_id):
     housing_cents = hud.monthly_cents[bedrooms] * 12
     expected = [_HOUSING_CATEGORIES, housing["dataset_version"], housing["extract_sha256"], housing_cents]
     for (region, _, _), (rows, _, _) in components.items():
-        if region != hud.hud_area or expected not in rows:
+        if (region != hud.hud_area or expected not in rows
+                or any(row != expected for row in rows if row[1] == FY2027_DATASET_VERSION)):
             fail("geographic_housing_allowance_mismatch")
     return terms, components, housing_cents
 

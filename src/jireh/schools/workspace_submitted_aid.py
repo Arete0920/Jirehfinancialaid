@@ -32,6 +32,7 @@ _ASSESSMENT_MESSAGES = {
     "submitted_aid_geographic_residence_required": "A residential ZIP is required for this policy.",
     "submitted_aid_geographic_residence_review_required": "The current residential evidence requires school review.",
     "submitted_aid_geographic_policy_source_mismatch": "The geographic policy does not match this saved application revision.",
+    "submitted_aid_geographic_hud_dataset_mismatch": "No matching housing reference is available for this case.",
     "submitted_aid_geographic_policy_out_of_period": "The geographic policy is outside its effective dates.",
     "submitted_aid_geographic_household_allowance_unavailable": "No approved allowance covers this household composition.",
     "submitted_aid_geographic_review_pending": "The school must review the evidence for this geographic assessment.",
