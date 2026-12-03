@@ -48,7 +48,7 @@ class DirectorDatabaseTruthHTTPTests(TestCase):
         self.assertTrue(all(query["sql"].lstrip().upper().startswith("SELECT")
                             for query in sql))
         body = response.content.decode()
-        self.assertIn("Synthetic Christian Academy", body)
+        self.assertIn("Providence Christian Academy", body)
         self.assertIn("Draft household applications", body)
         self.assertIn("Fictional offered-aid records", body)
         self.assertIn("Not a live financial-aid report", body)
@@ -123,7 +123,7 @@ class DirectorDatabaseTruthHTTPTests(TestCase):
         grant.save(update_fields=["is_active"])
         denied = self.client.get(self.url())
         self.assertEqual(denied.status_code, 404)
-        self.assertNotIn("Synthetic Christian Academy", denied.content.decode())
+        self.assertNotIn("Providence Christian Academy", denied.content.decode())
 
     def test_disabled_runtime_and_untrusted_queries_fail_closed(self):
         self.client.force_login(self.demo["director_a"])
@@ -193,7 +193,7 @@ class DirectorDatabaseTruthHTTPTests(TestCase):
         summary = self.client.get(self.url())
         self.assertEqual(summary.status_code, 200)
         self.assertContains(summary, "Director workload")
-        self.assertContains(summary, "Synthetic Christian Academy")
+        self.assertContains(summary, "Providence Christian Academy")
 
     def test_integrity_failure_yields_unknown_not_zero(self):
         self.client.force_login(self.demo["director_a"])
