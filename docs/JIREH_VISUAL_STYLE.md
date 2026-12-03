@@ -1,6 +1,6 @@
 # Jireh visual system v2.0 — approved direction; implementation acceptance pending
 
-December 2, 2026. Owner approved the blue, gold and white brand board on December 2, 2026; final interactive acceptance is pending. The product remains independently branded. These are proposed Jireh colors, not Rediker's official brand specifications or an integration claim.
+December 2, 2026. Owner approved the blue, gold and white brand board on December 2, 2026; final interactive acceptance is pending. The product remains independently branded. These are Jireh's own design specifications; they do not establish external brand compatibility or an implemented integration.
 
 ## Design tokens
 

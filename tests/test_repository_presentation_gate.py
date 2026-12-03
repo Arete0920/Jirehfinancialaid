@@ -35,13 +35,71 @@ class PresentationGateTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertTrue(gate.matches(value))
 
-    def event(self, event_name, key, item):
+    def event(self, event_name, key, item, *, market_review=None):
         with tempfile.TemporaryDirectory() as tmp:
             event = Path(tmp) / 'event.json'
             event.write_text(json.dumps({key: item}), encoding='utf-8')
             env = {'GITHUB_EVENT_NAME': event_name, 'GITHUB_EVENT_PATH': str(event)}
-            return (gate.pr_violations(env) + gate.issue_violations(env)
-                    + gate.release_violations(env))
+            return (gate.pr_violations(env, market_review=market_review)
+                    + gate.issue_violations(env, market_review=market_review)
+                    + gate.release_violations(env, market_review=market_review))
+
+    def test_market_reference_review_is_contextual_and_preserves_existing_block(self):
+        review = []
+        self.assertEqual(gate._reference_violations(
+            'guide.md', 'FACTS and Clarity research; facts, fast and clarity.',
+            market_review=review), [])
+        self.assertEqual(len(review), 2)
+        self.assertTrue(all('guide.md:1:' in item for item in review))
+        self.assertEqual(gate._reference_violations(
+            'guide.md', 'facts, fast, clarity, financial_aid, database cursor',
+            market_review=[]), [])
+        self.assertTrue(gate._reference_violations(
+            'guide.md', 'AI-built', market_review=review))
+        self.assertEqual(len(review), 2)
+
+    def test_market_reference_review_covers_applicable_event_and_metadata(self):
+        review = []
+        self.assertEqual(self.event('pull_request', 'pull_request', {
+            'number': 42, 'title': 'Study Blackbaud', 'body': 'See TADS',
+        }, market_review=review), [])
+        self.assertEqual(self.event('issues', 'issue', {
+            'number': 43, 'title': 'Review Ravenna', 'body': None,
+            'author_association': 'OWNER',
+        }, market_review=review), [])
+        self.assertEqual(self.event('issues', 'issue', {
+            'number': 44, 'title': 'Rediker', 'body': None,
+            'author_association': 'NONE',
+        }, market_review=review), [])
+        self.assertEqual(self.event('release', 'release', {
+            'id': 42, 'name': 'Release', 'body': 'Review FAST', 'tag_name': 'v1',
+            'assets': [],
+        }, market_review=review), [])
+        self.assertEqual(gate.metadata_violations({
+            'name': 'Jirehfinancialaid', 'description': 'Reference Rediker',
+            'homepage': None, 'topics': ['schools'],
+        }, market_review=review), [])
+        self.assertEqual(len(review), 5)
+        for location in ('PR #42 title', 'PR #42 body', 'Issue #43 title',
+                         'Release 42 body', 'Repository description'):
+            self.assertTrue(any(location in finding for finding in review))
+
+    def test_market_reference_review_checks_tracked_filenames_and_staged_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.init_repo(root)
+            (root / 'Rediker-notes.md').write_text('See https://www.clarityschools.com',
+                                                   encoding='utf-8')
+            (root / 'docs').mkdir()
+            (root / 'docs' / 'REPOSITORY_PRESENTATION_AND_ATTRIBUTION_POLICY.md').write_text(
+                'FACTS policy example', encoding='utf-8')
+            self.stage(root)
+            (root / 'Rediker-notes.md').write_text('Neutral working copy', encoding='utf-8')
+            review = []
+            self.assertEqual(gate.tracked_violations(root, market_review=review), ([], 0))
+            self.assertEqual(len(review), 2)
+            self.assertTrue(any('filename' in item for item in review))
+            self.assertTrue(any('clarityschools' in item for item in review))
 
     def test_pr_title_and_body(self):
         errs = self.event('pull_request', 'pull_request', {

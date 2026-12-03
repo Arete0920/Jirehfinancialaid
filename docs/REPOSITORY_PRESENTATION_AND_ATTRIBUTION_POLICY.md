@@ -44,6 +44,37 @@ Preserve truth even where a reference is not presentation-neutral:
 
 Neutral wording must never erase a capability, algorithm, service relationship, legal obligation, or risk. Historical source should be referenced honestly, not retroactively sanitized.
 
+### Market research and external platform references
+
+Use independent product requirements and functional terminology in ordinary
+source, comments, filenames, sample interfaces, commit messages, pull-request
+titles and descriptions, review comments, issue guidance, release notes and
+maintained documentation. Avoid product imitation language, unnecessary named
+comparisons, promotional superiority claims and unsupported compatibility
+or affiliation claims. This applies to prospective partners as well as direct
+market alternatives; accurate contractual, technical and integration references
+remain necessary when relevant.
+
+Maintain factual, attributed market research in narrowly scoped research records
+and authorized buyer materials. Preserve source URLs, source identities, dates,
+methodology limitations, copyright and required licensing or other provenance.
+Do not copy proprietary materials into product code, remove required attribution,
+or disguise a third party's work as original. A generic description must remain
+truthful and technically complete. An owner-approved illustrative data label is
+not automatically a market comparison.
+
+The existing gate reports contextual review findings for selected market names
+and comparison terminology in tracked content, applicable PR/issue/release
+narratives and repository metadata. A reported term is not a violation by
+itself: acronyms may be ordinary technical language and cited research may be
+necessary. These findings require a documented human disposition before
+publication or acceptance; they do not silently grant exceptions, alter the
+existing blocking controls, or prove that every possible reference has been
+detected. Review new commit messages and first-party discussion comments
+manually; existing event checks do not cover those surfaces. Preserve historical
+records and supersede outdated guidance prospectively rather than editing
+provenance out of history.
+
 ## 5. Human decision and review authority
 
 The Jireh product owner controls product requirements, technical direction, scope, material acceptance, and release authorization. Contributors receive evidence-backed credit for identifiable substantive work; tool use does not automatically make a tool a product author.
@@ -78,6 +109,38 @@ The solo-owner review path must say when independent human review is **unavailab
 At main commit 7b37f910720c03ccb418cc2900ecbe6ff8879367, GitHub reported 306 tracked blobs, no submodules and no tracked visual media. The former extension-based gate excluded .github/CODEOWNERS and .gitignore; both were manually checked without findings. Repository name and description were neutral; topics and homepage were empty and no GitHub releases existed. The exact-main presentation run 45779629807 passed under the existing gate. The active Jireh-main-protection ruleset 27810515 requires the foundation context containing the gate and has no bypass actors.
 
 Review of the then-visible open issue and pull-request narratives found no matching presentation terms. Six closed pull requests (#1, #2, #3, #5, #7 and #8) contained factual coordination or provenance references before the November 23 policy. Preserve those records and the associated historical source references. This snapshot does not certify all historical comments, external materials, future repository metadata or a new candidate commit.
+
+### Reconciliation — December 2, 2026
+
+Protected main `daa6da8a93a372994f2d19e4b0a486a39c47bcfe` passed
+[repository presentation](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/47017206562),
+[foundation](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/47017206685)
+and [browser acceptance](https://github.com/Arete0920/Jirehfinancialaid/actions/runs/47017206737).
+The presentation job ran 15 control tests and reported no unreviewed blocking
+references or media/nontext/link objects. All 368 files in the existing
+rehearsal source matched the protected-main browser evidence manifest; the
+full tracked-object scan remains the GitHub job's evidence, not a manual
+checkout of the complete tree.
+
+Targeted review of 10 open issue titles/descriptions, 152 issue comments,
+40 recently updated pull-request narratives, and the then-current ten-file
+PR #232 patch and discussion found two coordination comments containing
+development-tool names (#43 comment 7358414700 and #48 comment 7241604472).
+Retain those factual records; use neutral workstream descriptions in new
+guidance. Historical PR #205's general qualification about unverified
+competitive superiority is not a prohibited claim and remains intact.
+No new matching terms were found in the inspected additions to PR #232.
+These counts describe the observed scope, not every historical comment or
+all branches.
+
+Named public methodology sources in `docs/GEOGRAPHIC_ASSESSMENT.md` are
+research evidence; retain citations and stated uncertainties. Do not change
+that file while its separate geographic-policy workstream is active.
+Neutralize unnecessary external-platform language in the visual style
+guide and the financial-intake introduction without changing requirements,
+methodology or provenance. Owner-directed sample labeling remains intact.
+The targeted search and existing gate cannot establish independent human
+review, universal semantic coverage, or compliance of all external files.
 
 ## 7. Acceptance criteria
 
