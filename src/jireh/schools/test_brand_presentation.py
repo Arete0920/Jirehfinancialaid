@@ -75,4 +75,4 @@ class BrandPresentationTests(TestCase):
     def test_presenter_uses_tagline_and_preserves_fictional_disclosure(self):
         source = (TEMPLATES / "demo_page.html").read_text(encoding="utf-8")
         self.assertIn("Faith · Family · Opportunity", source)
-        self.assertIn("LOCAL SYNTHETIC DEMO · NOT LIVE", source)
+        self.assertIn("SAMPLE DATA · NOT LIVE", source)

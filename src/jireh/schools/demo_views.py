@@ -49,7 +49,7 @@ def demo_config(request):
     b = School.objects.get(code=DEMO_SCHOOL_B_CODE)
     ya = AcademicYear.objects.get(school=a, name="2026-27")
     yb = AcademicYear.objects.get(school=b, name="2026-27")
-    ha = Household.objects.get(school=a, name="Sample Family")
+    ha = Household.objects.get(school=a, name="Bennett Family")
     hb = Household.objects.get(school=b, name="Unrelated Family")
     return JsonResponse(
         {

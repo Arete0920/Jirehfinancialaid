@@ -82,7 +82,7 @@ class CustomerWorkspaceTests(TestCase):
             HTTP_X_CSRFTOKEN=client.cookies["csrftoken"].value,
         )
         self.assertEqual(response.status_code, 200)
-        self.assertContains(self._get(client, "jireh_workspace"), "Sample Family")
+        self.assertContains(self._get(client, "jireh_workspace"), "Bennett Family")
         self.assertEqual(self._post(client, "jireh_workspace_logout").status_code, 200)
         self.assertEqual(self._get(client, "jireh_workspace_family", *self.scope).status_code, 403)
 
@@ -184,15 +184,15 @@ class CustomerWorkspaceTests(TestCase):
     def test_home_lists_explicit_grants_only(self):
         family = self._client("parent")
         page = self._get(family, "jireh_workspace")
-        self.assertContains(page, "Sample Family")
+        self.assertContains(page, "Bennett Family")
         self.assertNotContains(page, "Separate household")
-        self.assertNotContains(page, "Synthetic School B")
+        self.assertNotContains(page, "Covenant Christian Academy")
         self.assertNotContains(page, "School director</h2>")
         director = self._client("director_b")
         page = self._get(director, "jireh_workspace")
-        self.assertContains(page, "Synthetic School B")
-        self.assertNotContains(page, "Synthetic Christian Academy")
-        self.assertNotContains(page, "Sample Family")
+        self.assertContains(page, "Covenant Christian Academy")
+        self.assertNotContains(page, "Providence Christian Academy")
+        self.assertNotContains(page, "Bennett Family")
 
     def test_cross_school_same_child_and_role_denials(self):
         family = self._client("parent")
@@ -224,7 +224,7 @@ class CustomerWorkspaceTests(TestCase):
             actor=self.fixture["director_a"], school_id=self.scope[0],
             household_id=self.scope[1], subject_user_id=self.fixture["parent"].pk,
         )
-        self.assertNotContains(self._get(family, "jireh_workspace"), "Sample Family")
+        self.assertNotContains(self._get(family, "jireh_workspace"), "Bennett Family")
         self.assertEqual(self._get(family, "jireh_workspace_family", *self.scope).status_code, 404)
         self.assertEqual(self._post(family, "jireh_workspace_draft", *self.scope).status_code, 404)
         self.assertEqual(AidApplication.objects.count(), 0)
