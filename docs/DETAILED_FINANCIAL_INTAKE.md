@@ -1,7 +1,7 @@
 # Detailed financial intake — sprint extension
 
-Owner-directed expansion beyond generic financial categories, based on
-review of the specific fields in the owner-supplied competitor application
+Owner-directed expansion beyond generic financial categories, informed by
+review of application field coverage in owner-supplied market-research
 materials. No source forms, private data or proprietary wording are included.
 
 ## Delivery order and acceptance criteria

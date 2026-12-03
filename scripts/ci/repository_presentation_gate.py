@@ -56,6 +56,15 @@ BRANDING = re.compile(
 )
 
 
+# Distinctive commercial names and deliberately case-sensitive ambiguous acronyms.
+# These are review prompts, not evidence that a reference is improper.
+MARKET_REFERENCE = re.compile(
+    r'(?<![A-Za-z0-9])(?:FACTS|FAST|SSS|ISM|Clarity|'
+    r'(?i:blackbaud|tads|ravenna|rediker|clarityschools|solutionsbysss|isminc|factsmgt|competitors?))'
+    r'(?![A-Za-z0-9])',
+)
+
+
 def matches(text: str) -> list[tuple[int, str]]:
     """Return line numbers and matched terms; no sensitive file contents printed."""
     return [
@@ -71,15 +80,19 @@ def _reviewed(record: tuple[str, str] | None) -> bool:
                 all(isinstance(value, str) and value.strip() for value in record))
 
 
-def _reference_violations(location: str, text: str, *, filename: bool = False) -> list[str]:
+def _reference_violations(location: str, text: str, *, filename: bool = False,
+                          market_review: list[str] | None = None) -> list[str]:
     lines = [(0, text)] if filename else enumerate(text.splitlines(), 1)
     violations = []
     for number, line in lines:
+        label = f'{location}: filename' if filename else f'{location}:{number}'
+        if market_review is not None:
+            for match in MARKET_REFERENCE.finditer(line):
+                market_review.append(f'{label}: contextual market-reference review ({match.group()})')
         for match in BRANDING.finditer(line):
             term = match.group()
             key = (location, number, term.casefold(), hashlib.sha256(line.encode()).hexdigest())
             if not _reviewed(REVIEWED_REFERENCES.get(key)):
-                label = f'{location}: filename' if filename else f'{location}:{number}'
                 violations.append(f'{label}: unreviewed policy reference ({term})')
     return violations
 
@@ -102,9 +115,9 @@ def _decode_text(raw: bytes) -> str | None:
 
 
 def object_violations(rel: str, oid: str, mode: str,
-                      raw: bytes | None) -> tuple[list[str], bool]:
+                      raw: bytes | None, *, market_review: list[str] | None = None) -> tuple[list[str], bool]:
     """Apply the same exact-object controls to a tracked or packaged blob."""
-    violations = _reference_violations(rel, rel, filename=True)
+    violations = _reference_violations(rel, rel, filename=True, market_review=market_review)
     text = _decode_text(raw) if raw is not None else None
     requires_review = (
         text is None or mode not in {'100644', '100755'} or
@@ -113,11 +126,11 @@ def object_violations(rel: str, oid: str, mode: str,
     if requires_review and not _reviewed(REVIEWED_ASSETS.get((rel, oid))):
         violations.append(f'{rel}: media, nontext or link object requires recorded review ({oid})')
     if text is not None and rel not in CONTROL_EXCEPTIONS:
-        violations.extend(_reference_violations(rel, text))
+        violations.extend(_reference_violations(rel, text, market_review=market_review))
     return violations, requires_review
 
 
-def tracked_violations(root: Path) -> tuple[list[str], int]:
+def tracked_violations(root: Path, *, market_review: list[str] | None = None) -> tuple[list[str], int]:
     # Read the actual tracked Git objects, not mutable working-tree paths or symlink targets.
     listing = subprocess.check_output(['git', '-C', str(root), 'ls-files', '--stage', '-z'])
     entries = [entry for entry in listing.split(b'\0') if entry]
@@ -135,7 +148,7 @@ def tracked_violations(root: Path) -> tuple[list[str], int]:
         raw = None
         if mode != '160000':  # A gitlink names a commit, not a blob.
             raw = subprocess.check_output(['git', '-C', str(root), 'cat-file', 'blob', oid])
-        findings, requires_review = object_violations(rel, oid, mode, raw)
+        findings, requires_review = object_violations(rel, oid, mode, raw, market_review=market_review)
         violations.extend(findings)
         asset_count += int(requires_review)
     return violations, asset_count
@@ -172,7 +185,7 @@ def _required_text(value: object) -> str:
 
 
 def _narrative_violations(environ: dict[str, str], event_name: str,
-                          key: str, label: str) -> list[str]:
+                          key: str, label: str, *, market_review: list[str] | None = None) -> list[str]:
     if environ.get('GITHUB_EVENT_NAME') != event_name:
         return []
     try:
@@ -187,20 +200,20 @@ def _narrative_violations(environ: dict[str, str], event_name: str,
     except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
         return [f'Cannot verify {label} title/body ({type(exc).__name__})']
     return (
-        _reference_violations(f'{label} #{number} title', title) +
-        _reference_violations(f'{label} #{number} body', body)
+        _reference_violations(f'{label} #{number} title', title, market_review=market_review) +
+        _reference_violations(f'{label} #{number} body', body, market_review=market_review)
     )
 
 
-def pr_violations(environ: dict[str, str]) -> list[str]:
-    return _narrative_violations(environ, 'pull_request', 'pull_request', 'PR')
+def pr_violations(environ: dict[str, str], *, market_review: list[str] | None = None) -> list[str]:
+    return _narrative_violations(environ, 'pull_request', 'pull_request', 'PR', market_review=market_review)
 
 
-def issue_violations(environ: dict[str, str]) -> list[str]:
-    return _narrative_violations(environ, 'issues', 'issue', 'Issue')
+def issue_violations(environ: dict[str, str], *, market_review: list[str] | None = None) -> list[str]:
+    return _narrative_violations(environ, 'issues', 'issue', 'Issue', market_review=market_review)
 
 
-def release_violations(environ: dict[str, str]) -> list[str]:
+def release_violations(environ: dict[str, str], *, market_review: list[str] | None = None) -> list[str]:
     if environ.get('GITHUB_EVENT_NAME') != 'release':
         return []
     try:
@@ -216,7 +229,7 @@ def release_violations(environ: dict[str, str]) -> list[str]:
             raise ValueError('Invalid asset list')
         violations = []
         for field, value in fields.items():
-            violations.extend(_reference_violations(f'Release {release_id} {field}', value))
+            violations.extend(_reference_violations(f'Release {release_id} {field}', value, market_review=market_review))
         for asset in assets:
             if not isinstance(asset, dict):
                 raise ValueError('Invalid release asset')
@@ -224,7 +237,7 @@ def release_violations(environ: dict[str, str]) -> list[str]:
             name = _required_text(asset['name'])
             digest = _optional_text(asset.get('digest'))
             location = f'Release {release_id} asset {asset_id}'
-            violations.extend(_reference_violations(location, name))
+            violations.extend(_reference_violations(location, name, market_review=market_review))
             if (not re.fullmatch(r'sha256:[0-9a-f]{64}', digest) or
                     not _reviewed(REVIEWED_RELEASE_ASSETS.get((release_id, asset_id, digest)))):
                 violations.append(f'{location}: uploaded asset requires recorded exact-digest review')
@@ -233,7 +246,7 @@ def release_violations(environ: dict[str, str]) -> list[str]:
         return [f'Cannot verify release narrative/assets ({type(exc).__name__})']
 
 
-def metadata_violations(metadata: dict) -> list[str]:
+def metadata_violations(metadata: dict, *, market_review: list[str] | None = None) -> list[str]:
     try:
         fields = {
             'name': _required_text(metadata['name']),
@@ -248,7 +261,7 @@ def metadata_violations(metadata: dict) -> list[str]:
         return [
             finding
             for field, value in fields.items()
-            for finding in _reference_violations(f'Repository {field}', value)
+            for finding in _reference_violations(f'Repository {field}', value, market_review=market_review)
         ]
     except (ValueError, KeyError, TypeError) as exc:
         return [f'Cannot verify repository metadata ({type(exc).__name__})']
@@ -259,21 +272,25 @@ def main() -> int:
     parser.add_argument('--metadata-stdin', action='store_true',
                         help='Read repository metadata JSON from standard input')
     args = parser.parse_args()
+    market_review: list[str] = []
     try:
-        violations, asset_count = tracked_violations(ROOT)
+        violations, asset_count = tracked_violations(ROOT, market_review=market_review)
     except (OSError, UnicodeError, ValueError, subprocess.CalledProcessError) as exc:
         print(f'Repository presentation gate: unable to inspect Git index ({type(exc).__name__})')
         return 1
-    violations.extend(pr_violations(os.environ))
-    violations.extend(issue_violations(os.environ))
-    violations.extend(release_violations(os.environ))
+    violations.extend(pr_violations(os.environ, market_review=market_review))
+    violations.extend(issue_violations(os.environ, market_review=market_review))
+    violations.extend(release_violations(os.environ, market_review=market_review))
     if args.metadata_stdin:
         try:
             metadata = json.load(sys.stdin)
-            violations.extend(metadata_violations(metadata))
+            violations.extend(metadata_violations(metadata, market_review=market_review))
         except (OSError, UnicodeError, ValueError, TypeError) as exc:
             violations.append(f'Cannot read repository metadata ({type(exc).__name__})')
     print(f'Repository presentation gate: {asset_count} media, nontext or link objects subject to recorded review')
+    print(f'Repository presentation gate: {len(market_review)} contextual market-reference review finding(s)')
+    for finding in market_review:
+        print(f'REVIEW: {finding}')
     if violations:
         for violation in violations:
             print(violation)
