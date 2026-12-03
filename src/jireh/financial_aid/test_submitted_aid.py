@@ -849,6 +849,9 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         self._exercise_detailed_submission(geographic=True, successor=True)
 
     def _geographic_policy_payload(self, *, children=2):
+        from .detailed_financial_treatment import (
+            detailed_treatment_digest, detailed_treatment_from_payload, detailed_treatment_payload,
+        )
         from .geographic_need import (
             ExpenseCategory, GeographicAllowance, GeographicAllowanceBreakdown, GeographicNeedPolicy,
             allowance_breakdown_digest, geographic_policy_digest, geographic_policy_payload,
@@ -871,7 +874,18 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 "fictional-marginal-v1", (IncomeContributionBracket(0, None, 1000),)),
             0, allowance_breakdown_digest((breakdown,)), (ExpenseCategory.FEDERAL_INCOME_TAX,), (),
         )
-        return self.staged_detailed_payload() | {
+        staged = self.staged_detailed_payload()
+        treatment = detailed_treatment_from_payload(staged["detailed_treatment"],
+            expected_sha256=staged["detailed_treatment_sha256"], school_id=str(self.scope["school_id"]),
+            academic_year_id=str(self.scope["academic_year_id"]))
+        # Test-only policy exercises nonzero balances without admitting
+        # retirement assets or changing the distributed demonstration.
+        selected = {"assets.checking": "ASSET", "assets.savings": "ASSET", "debts.credit_cards": "LIABILITY"}
+        treatment = replace(treatment, fields=tuple(replace(field, disposition=selected.get(
+            field.path, field.disposition)) for field in treatment.fields))
+        return staged | {
+            "detailed_treatment": detailed_treatment_payload(treatment),
+            "detailed_treatment_sha256": detailed_treatment_digest(treatment),
             "schema": "synthetic-submitted-aid-policy-v4",
             "calculation_version": "fictional-geographic-need-v1",
             "geographic": {
@@ -1343,6 +1357,7 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                                               member_ids, tax_document, residence_document, residence_review):
         from datetime import datetime, timezone as utc_timezone
 
+        from .detailed_financial_treatment import DetailedFinancialComponent
         from .geographic_need import ApprovedDeduction, ExpenseCategory
         from .submitted_aid import preview_submitted_geographic_need
         from .submitted_geographic_policy import (
@@ -1358,8 +1373,15 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             students=tuple(SubmittedAidStudent(UUID(selection_id), "elementary", 0, 0, buckets)
                            for selection_id in submitted.selection_ids))
         proof = GeographicDeductionDocument("fictional-tax-line", tax_document.pk, tax_document.sha256)
-        basis = ReviewedGeographicMonetaryBasis(8600000, 0, 0, (tax_document.pk,),
-            (ApprovedDeduction("fictional-tax-line", ExpenseCategory.FEDERAL_INCOME_TAX, 500000),), (), (proof,))
+        components = (
+            DetailedFinancialComponent("assets", 0, (("checking", "VALUE", 120000),
+                ("savings", "VALUE", 250000)), 0, 370000, 0),
+            DetailedFinancialComponent("debts", 0, (("credit_cards", "VALUE", 380000),), 0, 0, 380000),
+            DetailedFinancialComponent("income", 0, (("wages", "VALUE", 8600000),), 8600000, 0, 0),
+        )
+        basis = ReviewedGeographicMonetaryBasis(8600000, 370000, 380000, (tax_document.pk,),
+            (ApprovedDeduction("fictional-tax-line", ExpenseCategory.FEDERAL_INCOME_TAX, 500000),), (), (proof,),
+            components)
 
         def pin(source, monetary):
             source_sha = geographic_monetary_source_digest(payload=record.policy_payload, fixture=source,
@@ -1414,9 +1436,24 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                          replace(basis, document_ids=(uuid4(),))):
             with self.subTest(monetary=monetary), self.assertRaises(SubmittedAidError):
                 preview(reviewed, monetary)
-        incorrect = replace(basis, income_cents=basis.income_cents + 1)
-        with self.assertRaisesRegex(SubmittedAidError, "geographic_monetary_totals_mismatch"):
-            preview(pin(base, incorrect), incorrect)
+        for name in ("income_cents", "assets_cents", "deductible_liabilities_cents"):
+            incorrect = replace(basis, **{name: getattr(basis, name) + 1})
+            with self.subTest(field=name), self.assertRaisesRegex(
+                    SubmittedAidError, "geographic_monetary_totals_mismatch"):
+                preview(pin(base, incorrect), incorrect)
+        offset = replace(components[0], fields=(("checking", "VALUE", 120001),
+                                                ("savings", "VALUE", 249999)))
+        incorrect = replace(basis, financial_components=(offset, *components[1:]))
+        with self.assertRaisesRegex(SubmittedAidError, "geographic_financial_evidence_required"):
+            preview(reviewed, incorrect)
+        for rows in ((offset, *components[1:]), components[1:], tuple(reversed(components)),
+                     (components[0], replace(components[1], row_index=1), components[2])):
+            incorrect = replace(basis, financial_components=rows)
+            with self.subTest(rows=len(rows)), self.assertRaisesRegex(
+                    SubmittedAidError, "geographic_monetary_components_mismatch"):
+                preview(pin(base, incorrect), incorrect)
+        with self.assertRaisesRegex(SubmittedAidError, "geographic_monetary_components_required"):
+            pin(base, replace(basis, financial_components=()))
         stale = replace(base, context_observed_at=at - timedelta(days=1), context_verified_at=at - timedelta(days=1))
         with self.assertRaisesRegex(SubmittedAidError, "geographic_financial_evidence_required"):
             preview(pin(stale, basis), basis)

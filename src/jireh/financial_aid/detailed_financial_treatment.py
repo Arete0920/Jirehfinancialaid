@@ -89,6 +89,23 @@ class DetailedFinancialTotals:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class DetailedFinancialComponent:
+    """One policy-selected group row, with exact normalized source amounts.
+
+    A row with index None records an explicitly absent repeated group.
+    Fields retain zero versus omission and the row totals reflect any secured
+    debt cap. These are calculation facts, not independent evidence.
+    """
+
+    group: str
+    row_index: int | None
+    fields: tuple[tuple[str, str, int | None], ...]
+    income_cents: int
+    assets_cents: int
+    deductible_liabilities_cents: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class DetailedNeedCandidate:
     totals: DetailedFinancialTotals
     regional_need: FictionalRegionalNeedCalculation
@@ -269,7 +286,16 @@ def _business_projection(profile, rules, policy):
 
 def project_detailed_finances(*, profile, policy, expected_policy_sha256,
                                school_id, academic_year_id, sources_distinct):
-    """Normalize one detailed profile only, never the legacy financial rows.
+    """Return the existing aggregate projection without changing its contract."""
+    totals, _ = project_detailed_finances_with_components(
+        profile=profile, policy=policy, expected_policy_sha256=expected_policy_sha256,
+        school_id=school_id, academic_year_id=academic_year_id, sources_distinct=sources_distinct)
+    return totals
+
+
+def project_detailed_finances_with_components(*, profile, policy, expected_policy_sha256,
+                                               school_id, academic_year_id, sources_distinct):
+    """Normalize a detailed profile and expose the exact policy-selected components.
 
     Required assessed values must be explicit unless the policy permits a
     section-level attestation that omitted amounts do not apply. Zero remains
@@ -291,34 +317,49 @@ def project_detailed_finances(*, profile, policy, expected_policy_sha256,
 
     profile = _business_projection(profile, rules, policy)
     totals = {_INCOME: 0, _ASSET: 0, _LIABILITY: 0}
-    for group in GROUPS:
-        selected = [(path.split(".", 1)[1], disposition)
-                    for path, disposition in rules.items()
-                    if path.startswith(group + ".") and disposition != _INFORMATIONAL]
+    components = []
+    for group in sorted(GROUPS):
+        selected = sorted((path.split(".", 1)[1], disposition)
+                          for path, disposition in rules.items()
+                          if path.startswith(group + ".") and disposition != _INFORMATIONAL)
         if not selected:
             continue
-        for row in _rows(profile, group):
+        rows = _rows(profile, group)
+        if not rows:
+            components.append(DetailedFinancialComponent(group, None,
+                tuple((field, "DECLARED_ABSENT", None) for field, _ in selected), 0, 0, 0))
+        for index, row in enumerate(rows):
+            subtotals = {_INCOME: 0, _ASSET: 0, _LIABILITY: 0}
+            fields = []
             secured = 0
             asset_value = 0
             for field, disposition in selected:
                 if not _applicable(group, field, row):
+                    fields.append((field, "NOT_APPLICABLE", None))
                     continue
                 if field not in row:
                     if (policy.missing_value_mode == "ATTESTED_NOT_APPLICABLE"
                             and group in COVERAGE_GROUPS and row.get("complete") == "YES"):
+                        fields.append((field, "ATTESTED_NOT_APPLICABLE", None))
                         continue
                     _fail("detailed_treatment_required_value_missing")
                 value = row[field]
+                fields.append((field, "VALUE", value))
                 if disposition in (_ASSET, _LIABILITY) and row.get("balance_date") != policy.balance_date.isoformat():
                     _fail("detailed_treatment_balance_date_mismatch")
                 if f"{group}.{field}" in _SECURED:
                     secured += value
                 else:
-                    totals[disposition] += value
+                    subtotals[disposition] += value
                     if disposition == _ASSET and field == "market_value":
                         asset_value = value
-            totals[_LIABILITY] += _deductible_secured_debt(secured, asset_value, policy.secured_debt_mode)
-    return DetailedFinancialTotals(policy.version, digest, totals[_INCOME], totals[_ASSET], totals[_LIABILITY])
+            subtotals[_LIABILITY] += _deductible_secured_debt(secured, asset_value, policy.secured_debt_mode)
+            components.append(DetailedFinancialComponent(group, index, tuple(fields),
+                subtotals[_INCOME], subtotals[_ASSET], subtotals[_LIABILITY]))
+            for disposition, amount in subtotals.items():
+                totals[disposition] += amount
+    return (DetailedFinancialTotals(policy.version, digest, totals[_INCOME], totals[_ASSET], totals[_LIABILITY]),
+            tuple(components))
 
 
 def calculate_detailed_need_candidate(*, profile, treatment, expected_treatment_sha256,

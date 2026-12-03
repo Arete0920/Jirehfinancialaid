@@ -9,7 +9,7 @@ from jireh.financial_aid.detailed_financial_profile import PROFILE_VERSION
 from jireh.financial_aid.detailed_financial_treatment import (
     DetailedFieldTreatment, DetailedFinancialTreatmentPolicy, calculate_detailed_need_candidate,
     detailed_treatment_digest, detailed_treatment_from_payload, detailed_treatment_paths,
-    detailed_treatment_payload, project_detailed_finances,
+    detailed_treatment_payload, project_detailed_finances, project_detailed_finances_with_components,
 )
 from jireh.financial_aid.regional_need import (
     FictionalLivingAllowance, FictionalLivingAllowanceTable, FictionalRegionalNeedPolicy,
@@ -113,6 +113,36 @@ class DetailedFinancialTreatmentTests(TestCase):
         data = profile()
         data["expenses"]["medical"] = 9999999
         self.assertEqual(self.project(data), result)
+
+    def test_components_preserve_exact_values_absence_and_secured_debt_cap(self):
+        rules = treatment()
+        data = profile()
+        params = dict(profile=data, policy=rules, expected_policy_sha256=detailed_treatment_digest(rules),
+                      school_id=_SCHOOL, academic_year_id=_YEAR, sources_distinct=True)
+        totals, components = project_detailed_finances_with_components(**params)
+        self.assertEqual(totals, self.project())
+        self.assertEqual(sum(row.income_cents for row in components), totals.income_cents)
+        self.assertEqual(sum(row.assets_cents for row in components), totals.assets_cents)
+        self.assertEqual(sum(row.deductible_liabilities_cents for row in components),
+                         totals.deductible_liabilities_cents)
+        rows = {(row.group, row.row_index): row for row in components}
+        self.assertIn(("interest_dividends", "VALUE", 0), rows["income", 0].fields)
+        self.assertEqual(rows["housing", 0].deductible_liabilities_cents, 100000)
+        self.assertIn(("mortgage_balance", "VALUE", 90000), rows["housing", 0].fields)
+        self.assertIn(("equity_loan_balance", "VALUE", 30000), rows["housing", 0].fields)
+        self.assertEqual(rows["properties", None].fields,
+                         (("market_value", "DECLARED_ABSENT", None),
+                          ("mortgage_balance", "DECLARED_ABSENT", None)))
+        self.assertEqual(rows["vehicles", 1].fields,
+                         (("loan_balance", "NOT_APPLICABLE", None), ("market_value", "NOT_APPLICABLE", None)))
+        omitted = profile()
+        del omitted["income"]["interest_dividends"]
+        omitted["income"]["complete"] = "YES"
+        attested = replace(rules, missing_value_mode="ATTESTED_NOT_APPLICABLE")
+        _, omitted_components = project_detailed_finances_with_components(**(params | {
+            "profile": omitted, "policy": attested, "expected_policy_sha256": detailed_treatment_digest(attested)}))
+        income = next(row for row in omitted_components if row.group == "income")
+        self.assertIn(("interest_dividends", "ATTESTED_NOT_APPLICABLE", None), income.fields)
 
     def test_exact_need_formula_applies_regional_allowance_once(self):
         rules = treatment()

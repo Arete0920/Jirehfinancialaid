@@ -9,7 +9,7 @@ from uuid import UUID
 
 from .annual_school_plan import allocated_family_education_cost
 from .assessment_contract import CandidateAssessmentError
-from .detailed_financial_treatment import project_detailed_finances
+from .detailed_financial_treatment import DetailedFinancialComponent, project_detailed_finances_with_components
 from .geographic_context import GEOGRAPHIC_CONTEXT, validate_frozen_geographic_context
 from .geographic_need import (
     ApprovedDeduction, ExpenseCategory, GeographicAllowance, GeographicAllowanceBreakdown,
@@ -144,6 +144,7 @@ class ReviewedGeographicMonetaryBasis:
     taxes: tuple[ApprovedDeduction, ...]
     additional: tuple[ApprovedDeduction, ...]
     deduction_documents: tuple[GeographicDeductionDocument, ...]
+    financial_components: tuple[DetailedFinancialComponent, ...]
 
 
 def _monetary_basis_payload(basis, evidence, terms):
@@ -203,10 +204,14 @@ def _monetary_basis_payload(basis, evidence, terms):
     if set(reviewed) != item_ids:
         fail("geographic_deduction_documents_required")
 
+    if (type(basis.financial_components) is not tuple or not basis.financial_components
+            or any(type(row) is not DetailedFinancialComponent for row in basis.financial_components)):
+        fail("geographic_monetary_components_required")
     return {"income_cents": integer(basis.income_cents), "assets_cents": integer(basis.assets_cents),
             "deductible_liabilities_cents": integer(basis.deductible_liabilities_cents),
             "document_ids": sorted(ids), "taxes": taxes, "additional": additional,
-            "deduction_documents": [reviewed[item] for item in sorted(reviewed)]}
+            "deduction_documents": [reviewed[item] for item in sorted(reviewed)],
+            "financial_components": [asdict(row) for row in basis.financial_components]}
 
 
 def geographic_monetary_source_digest(*, payload, fixture, evidence, plan, basis, residence_review_sha256):
@@ -251,7 +256,7 @@ def geographic_monetary_source_digest(*, payload, fixture, evidence, plan, basis
         tuple(student.allocated_sibling_discount_cents for student in students))
     terms, _, _ = published_geographic_basis(payload["geographic"], school_id=fixture.school_id,
         academic_year_id=fixture.academic_year_id)
-    return sha256(canonical({"schema": "fictional-geographic-monetary-source-v2",
+    return sha256(canonical({"schema": "fictional-geographic-monetary-source-v3",
         "policy_sha256": policy_sha, "source_sha256": source_sha, GEOGRAPHIC_CONTEXT: context,
         "fixture_id": str(uuid_value(fixture.fixture_id)), "fixture_revision": integer(fixture.fixture_revision, 1),
         "context_source_id": str(uuid_value(fixture.context_source_id)),
@@ -301,13 +306,18 @@ def evaluate_geographic_monetary_candidate(*, payload, fixture, evidence, plan, 
                 fail("geographic_financial_evidence_required")
         treatment = published_detailed_treatment(payload, school_id=fixture.school_id, academic_year_id=fixture.academic_year_id)
         profile = evidence["answers"]["financial_profile"]
-        totals = project_detailed_finances(profile=profile, policy=treatment,
+        totals, components = project_detailed_finances_with_components(profile=profile, policy=treatment,
             expected_policy_sha256=payload["detailed_treatment_sha256"], school_id=str(fixture.school_id),
             academic_year_id=str(fixture.academic_year_id),
             sources_distinct=profile.get("circumstances", {}).get("sources_distinct") == "YES")
         if (totals.income_cents, totals.assets_cents, totals.deductible_liabilities_cents) != (
                 basis.income_cents, basis.assets_cents, basis.deductible_liabilities_cents):
             fail("geographic_monetary_totals_mismatch")
+        # Canonical comparison distinguishes explicit zero, omission, field
+        # substitution and repeated row identity, even when sums are equal.
+        if not compare_digest(canonical([asdict(row) for row in components]),
+                              canonical([asdict(row) for row in basis.financial_components])):
+            fail("geographic_monetary_components_mismatch")
         attachment = payload["geographic"]
         context = evidence[GEOGRAPHIC_CONTEXT]
         select_geographic_allowance(attachment, school_id=fixture.school_id, academic_year_id=fixture.academic_year_id,
