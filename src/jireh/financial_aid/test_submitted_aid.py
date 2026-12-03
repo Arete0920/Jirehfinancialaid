@@ -1134,8 +1134,8 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                     from .submitted_geographic_policy import select_geographic_allowance
 
                     with self._successor_clock():
-                        self._post_signed_residence_review(director_scope, {"document_id": residence_document.pk},
-                                                           expect_geographic=True)
+                        residence_review = self._post_signed_residence_review(
+                            director_scope, {"document_id": residence_document.pk}, expect_geographic=True)
                         projection = read_director_aid_decisions(**director_scope)
                     self.assertEqual(projection["assessment_unavailable_reason"],
                                      "submitted_aid_geographic_financial_evidence_required")
@@ -1154,6 +1154,9 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                             expected_fixture_revision=fixture.fixture_revision,
                             expected_fixture_digest=fixture_digest(fixture))
                     self.assertFalse(SyntheticSubmittedAssessment.objects.filter(submission=submitted).exists())
+                    self._exercise_geographic_monetary_preview(
+                        director_scope, scope, submitted, record, frozen, member_ids, tax_document,
+                        residence_document, residence_review)
                     with self.assertRaisesRegex(SubmittedAidError, "geographic_policy_out_of_period"):
                         select_geographic_allowance(record.policy_payload["geographic"], school_id=record.school_id,
                             academic_year_id=record.academic_year_id, context=context, on=date(2027, 7, 1))
@@ -1335,6 +1338,85 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.assertTrue(historical["stale"])
             self.assertTrue(historical["ready"])
             self.assertEqual(snapshot_evidence(submitted, key)["answers"], answers)
+
+    def _exercise_geographic_monetary_preview(self, director_scope, family_scope, submitted, record, frozen,
+                                              member_ids, tax_document, residence_document, residence_review):
+        from datetime import datetime, timezone as utc_timezone
+
+        from .geographic_need import ApprovedDeduction, ExpenseCategory
+        from .submitted_aid import preview_submitted_geographic_need
+        from .submitted_geographic_policy import ReviewedGeographicMonetaryBasis, geographic_monetary_source_digest
+
+        at = datetime(2026, 12, 2, tzinfo=utc_timezone.utc)
+        observed = at - timedelta(minutes=1)
+        buckets = tuple(replace(row, observed_at=observed, verified_at=observed)
+                        for row in self.aid_fixture.students[0].buckets)
+        base = replace(self.aid_fixture, fixture_id=uuid4(), policy_id=record.pk, adults=2, children=2,
+            context_observed_at=observed, context_verified_at=observed, authorized_member_ids=member_ids,
+            students=tuple(SubmittedAidStudent(UUID(selection_id), "elementary", 0, 0, buckets)
+                           for selection_id in submitted.selection_ids))
+        basis = ReviewedGeographicMonetaryBasis(8600000, 0, 0, (tax_document.pk,),
+            (ApprovedDeduction("fictional-tax-line", ExpenseCategory.FEDERAL_INCOME_TAX, 500000),), ())
+
+        def pin(source, monetary):
+            source_sha = geographic_monetary_source_digest(payload=record.policy_payload, fixture=source,
+                evidence=frozen, plan=record.plan.as_plan(), basis=monetary,
+                residence_review_sha256=residence_review.evidence_authenticator)
+            return replace(source, students=tuple(replace(student, buckets=tuple(
+                replace(row, source_sha256=source_sha, document_ids=monetary.document_ids)
+                if row.bucket == "need" else row for row in student.buckets)) for student in source.students))
+
+        def preview(source, monetary, **changes):
+            args = dict(director_scope, expected_source_version=1, policy_id=record.pk, fixture_id=source.fixture_id,
+                expected_fixture_revision=source.fixture_revision, expected_fixture_digest=fixture_digest(source),
+                monetary_basis=monetary)
+            with self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES={source.fixture_id: source}), self._successor_clock():
+                return preview_submitted_geographic_need(**(args | changes))
+
+        reviewed = pin(base, basis)
+        result = preview(reviewed, basis)
+        self.assertEqual(result.net_tuition_cents, 2500000)
+        self.assertEqual(result.living_allowance_cents, 3024000)
+        self.assertEqual(result.available_income_cents, 5076000)
+        self.assertEqual(result.income_contribution_cents, 507600)
+        self.assertEqual(result.unmet_tuition_cents, 1992400)
+        self.assertFalse(SyntheticSubmittedAssessment.objects.filter(submission=submitted).exists())
+        self.assertFalse(SyntheticStudentAidDecision.objects.filter(assessment__submission=submitted).exists())
+        for monetary in (replace(basis, income_cents=basis.income_cents + 1),
+                         replace(basis, taxes=()),
+                         replace(basis, document_ids=(residence_document.pk,)),
+                         replace(basis, document_ids=(uuid4(),))):
+            with self.subTest(monetary=monetary), self.assertRaises(SubmittedAidError):
+                preview(reviewed, monetary)
+        incorrect = replace(basis, income_cents=basis.income_cents + 1)
+        with self.assertRaisesRegex(SubmittedAidError, "geographic_monetary_totals_mismatch"):
+            preview(pin(base, incorrect), incorrect)
+        stale = replace(base, context_observed_at=at - timedelta(days=1), context_verified_at=at - timedelta(days=1))
+        with self.assertRaisesRegex(SubmittedAidError, "geographic_financial_evidence_required"):
+            preview(pin(stale, basis), basis)
+        duplicate_tax = replace(basis, taxes=basis.taxes * 2)
+        unapproved_tax = replace(basis, taxes=(replace(basis.taxes[0], category=ExpenseCategory.STATE_INCOME_TAX),))
+        for monetary in (duplicate_tax, unapproved_tax):
+            with self.subTest(monetary=monetary), self.assertRaises(SubmittedAidError):
+                preview(pin(base, monetary), monetary)
+        unverified_student = replace(reviewed.students[-1], buckets=tuple(
+            replace(row, state="unverified", verified_at=None, verified_by_user_id=None)
+            if row.bucket == "need" else row for row in reviewed.students[-1].buckets))
+        with self.assertRaisesRegex(SubmittedAidError, "geographic_financial_evidence_required"):
+            preview(replace(reviewed, students=(*reviewed.students[:-1], unverified_student)), basis)
+        wrong_verifier = replace(reviewed, context_verified_by_user_id=self.fixture["director_b"].pk)
+        with self.assertRaisesRegex(SubmittedAidError, "verifier_invalid"):
+            preview(wrong_verifier, basis)
+        with self.assertRaisesRegex(SubmittedAidError, "fixture_changed"):
+            preview(reviewed, basis, expected_fixture_digest="0" * 64)
+        with self.assertRaisesRegex(SubmittedAidError, "source_changed"):
+            preview(reviewed, basis, expected_source_version=2)
+        with self.assertRaises((PermissionDenied, Http404)):
+            preview(reviewed, basis, user=family_scope["user"])
+        with self.assertRaises((PermissionDenied, Http404)):
+            preview(reviewed, basis, user=self.fixture["director_b"])
+        with self._successor_clock():
+            self.assertFalse(read_director_aid_decisions(**director_scope)["can_assess"])
 
     def _successor_clock(self):
         from datetime import datetime, timezone as utc_timezone

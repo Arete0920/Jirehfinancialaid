@@ -600,6 +600,46 @@ def _geographic_policy_admission(original, source, policy, key, at):
         academic_year_id=app.academic_year_id, context=context, on=at.date())
 
 
+@transaction.atomic
+def preview_submitted_geographic_need(*, user, school_id, academic_year_id, application_id,
+                                     expected_source_version, policy_id, fixture_id, expected_fixture_revision,
+                                     expected_fixture_digest, monetary_basis, key=None):
+    """Internal fictional preview only; no route, persistence or award authority."""
+    from jireh.runtime.restricted_admission import restricted_profile_requested
+    from .submitted_geographic_policy import evaluate_geographic_monetary_candidate
+
+    if restricted_profile_requested():
+        raise Http404()
+    _enabled()
+    _, current, _ = _actor(user, school_id, PERMISSIONS["assess"])
+    app, original = _case(school_id, academic_year_id, application_id)
+    _not_family(current, original)
+    _require_audits(school_id, academic_year_id)
+    key = _key(key)
+    integer(expected_source_version, 1)
+    integer(expected_fixture_revision, 1)
+    digest_value(expected_fixture_digest)
+    policy = _policy(policy_id, school_id, academic_year_id)
+    state = _effective(original, key)
+    head = _policy_head(school_id, academic_year_id)
+    if (state["withdrawn"] or state["version"] != expected_source_version
+            or head is None or head.pk != policy.pk or policy.policy_payload["schema"] != GEOGRAPHIC_POLICY_SCHEMA):
+        fail("source_changed")
+    fixture = _registry_fixture(fixture_id)
+    _fixture_binding(fixture, SimpleNamespace(fixture_id=fixture_id, fixture_revision=expected_fixture_revision,
+        source_version=expected_source_version, policy_id=policy.pk, plan_id=original.plan_id), original)
+    at = timezone.now()
+    _geographic_policy_admission(original, state, policy, key, at)
+    residence = _residence_review(original, state, key)
+    if residence is None:
+        fail("geographic_residence_review_required")
+    result = evaluate_geographic_monetary_candidate(payload=policy.policy_payload, fixture=fixture, evidence=state,
+        plan=policy.plan.as_plan(), basis=monetary_basis, residence_review_sha256=residence.evidence_authenticator,
+        expected_fixture_sha256=expected_fixture_digest, expected_policy_sha256=policy.policy_sha256, at=at)
+    _capture_verifier_bindings(fixture, original)
+    return result
+
+
 def _evaluate_bound_assessment(*, policy, fixture, source, original, key, at, writing=False):
     payload = policy.policy_payload
     if payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA:
