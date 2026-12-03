@@ -844,10 +844,81 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
     def test_bennett_household_freezes_geographic_original_and_keeps_assessment_held(self):
         self._exercise_detailed_submission(geographic=True)
 
+    @override_settings(JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True)
+    def test_successor_policy_admits_bound_bennett_evidence_and_holds_calculation(self):
+        self._exercise_detailed_submission(geographic=True, successor=True)
+
+    def _geographic_policy_payload(self):
+        from .geographic_need import (
+            ExpenseCategory, GeographicAllowance, GeographicAllowanceBreakdown, GeographicNeedPolicy,
+            allowance_breakdown_digest, geographic_policy_digest, geographic_policy_payload,
+        )
+        from .hud_safmr import (
+            FY2027_DATASET_VERSION, FY2027_DEMO_SHA256, FY2027_NORMALIZED_SCHEMA, FY2027_WORKBOOK_SHA256,
+        )
+        from .regional_need import FictionalGraduatedNeedPolicy, IncomeContributionBracket
+
+        housing = GeographicAllowance(FY2027_DATASET_VERSION, FY2027_DEMO_SHA256, 1824000,
+            (ExpenseCategory.BASIC_UTILITIES, ExpenseCategory.SHELTER))
+        food = GeographicAllowance("fictional-food-v1", "a" * 64, 1200000, (ExpenseCategory.FOOD_AT_HOME,))
+        breakdown = GeographicAllowanceBreakdown("METRO38300M38300", 2, 2, (housing, food))
+        total = ["METRO38300M38300", 2, 2, 3024000]
+        terms = GeographicNeedPolicy(
+            str(self.scope["school_id"]), str(self.scope["academic_year_id"]), "fictional-geographic-policy-benchmark",
+            date(2026, 10, 1), date(2027, 7, 1),
+            FictionalGraduatedNeedPolicy("fictional-aggregate-v1", 2027,
+                digest(["fictional-aggregate-v1", 2027, [total]]), 0, "HALF_UP",
+                "fictional-marginal-v1", (IncomeContributionBracket(0, None, 1000),)),
+            0, allowance_breakdown_digest((breakdown,)), (ExpenseCategory.FEDERAL_INCOME_TAX,), (),
+        )
+        return self.staged_detailed_payload() | {
+            "schema": "synthetic-submitted-aid-policy-v4",
+            "calculation_version": "fictional-geographic-need-v1",
+            "geographic": {
+                "terms": geographic_policy_payload(terms), "terms_sha256": geographic_policy_digest(terms),
+                "housing": {"bedrooms": 2, "dataset_version": FY2027_DATASET_VERSION,
+                    "dataset_schema": FY2027_NORMALIZED_SCHEMA,
+                    "workbook_sha256": FY2027_WORKBOOK_SHA256, "extract_sha256": FY2027_DEMO_SHA256},
+                "aggregate_rows": [total], "components": [json.loads(json.dumps(asdict(breakdown)))],
+            },
+        }
+
+    @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True)
+    def test_successor_publication_rejects_disabled_profile_and_substituted_dataset(self):
+        from importlib import import_module
+        from django.apps import apps
+        from django.db.migrations.exceptions import IrreversibleError
+
+        payload = self._geographic_policy_payload()
+        settings_key = "JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE"
+        with self.settings(**{settings_key: False}):
+            with self.assertRaisesRegex(SubmittedAidError, "geographic_policy_publication_held"):
+                self.next_policy(payload)
+        with self.settings(**{settings_key: True}):
+            tampered = deepcopy(payload)
+            tampered["geographic"]["aggregate_rows"][0][-1] += 1
+            with self.assertRaises(SubmittedAidError):
+                self.next_policy(tampered)
+            record = self.next_policy(payload)
+        record.refresh_from_db()
+        self.assertEqual(record.policy_sha256, policy_digest(payload))
+        migration = import_module("jireh.financial_aid.migrations.0030_geographic_policy_admission")
+        with self.assertRaisesRegex(IrreversibleError, "Retain geographic policy history"):
+            migration.restore_guards(apps, connection.schema_editor())
+        if connection.vendor == "postgresql":
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT jireh_sub_aid_policy_valid(%s::jsonb)", [json.dumps(payload)])
+                self.assertTrue(cursor.fetchone()[0])
+                cursor.execute("SELECT jireh_sub_aid_policy_valid(%s::jsonb)", [json.dumps(tampered)])
+                self.assertFalse(cursor.fetchone()[0])
+                cursor.execute("SELECT jireh_sub_assessment_result_valid('{}', %s::jsonb, '{}', '[]')",
+                               [json.dumps(payload)])
+                self.assertFalse(cursor.fetchone()[0])
+
     @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_DETAILED_AWARD_ACCEPTANCE=True)
-    def _exercise_detailed_submission(self, *, geographic):
+    def _exercise_detailed_submission(self, *, geographic, successor=False):
         from jireh.schools.models import Household
         from jireh.schools.services import link_student_to_household
         from .detailed_financial_profile import PROFILE_VERSION
@@ -879,7 +950,7 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.plan = FictionalSchoolPlanRevision.objects.create(school_id=self.scope["school_id"],
                 academic_year_id=self.scope["academic_year_id"], created_by=self.fixture["director_a"],
                 revision=2, plan_payload=asdict(plan) | {"grade_bands": [asdict(band) for band in plan.grade_bands]})
-        record = self.next_policy(self.staged_detailed_payload())
+        record = self.next_policy(self._geographic_policy_payload() if successor else self.staged_detailed_payload())
         user = get_user_model().objects.create_user(username="fictional-detailed-submission-parent")
         household = Household.objects.create(school_id=record.school_id,
             name="Bennett Family" if geographic else "Fictional detailed submission")
@@ -994,10 +1065,15 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 self.assertEqual(submitted.plan.as_plan().grade_bands[0].tuition_cents * 2, 2500000)
                 self.assertNotIn(b"15146", bytes(submitted.evidence_ciphertext))
                 director_scope = {**self.director_scope, "application_id": draft.pk}
-                projection = read_director_aid_decisions(**director_scope)
+                if successor:
+                    with self._successor_clock():
+                        projection = read_director_aid_decisions(**director_scope)
+                else:
+                    projection = read_director_aid_decisions(**director_scope)
                 self.assertFalse(projection["can_assess"])
                 self.assertEqual(projection["assessment_unavailable_reason"],
-                                 "submitted_aid_regional_need_residential_policy_unavailable")
+                    "submitted_aid_geographic_residence_review_required" if successor
+                    else "submitted_aid_regional_need_residential_policy_unavailable")
                 summary = projection["geographic_summary"]
                 self.assertEqual(summary["zip5"], "15146")
                 self.assertEqual(summary["evidence_status"], "applicant_reported")
@@ -1007,6 +1083,38 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 from .synthetic_amendments import read_effective_director_submission
                 with self.assertRaises(Http404):
                     read_effective_director_submission(**(director_scope | {"user": self.fixture["director_b"]}), key=key)
+                if successor:
+                    from .submitted_geographic_policy import select_geographic_allowance
+
+                    with self._successor_clock():
+                        self._post_signed_residence_review(director_scope, {"document_id": residence_document.pk},
+                                                           expect_geographic=True)
+                        projection = read_director_aid_decisions(**director_scope)
+                    self.assertEqual(projection["assessment_unavailable_reason"],
+                                     "submitted_aid_geographic_financial_evidence_required")
+                    self.assertEqual(projection["geographic_policy_admission"]["housing_annual_cents"], 1824000)
+                    self.assertEqual(projection["geographic_policy_admission"]["allowance_annual_cents"], 3024000)
+                    family = read_family_aid_decisions(**scope)
+                    self.assertIsNone(family["geographic_policy_admission"])
+                    self.assertEqual(family["assessment_unavailable_reason"], "submitted_aid_geographic_review_pending")
+                    fixture = replace(self.aid_fixture, fixture_id=uuid4(), household_id=household.pk,
+                        application_id=draft.pk, submission_id=submitted.pk, plan_id=record.plan_id)
+                    self.use_fixture(fixture)
+                    with self._successor_clock(), self.assertRaisesRegex(
+                            SubmittedAidError, "geographic_financial_evidence_required"):
+                        record_submitted_assessment(**director_scope, action_id=uuid4(), policy_id=record.pk,
+                            expected_source_version=1, fixture_id=fixture.fixture_id,
+                            expected_fixture_revision=fixture.fixture_revision,
+                            expected_fixture_digest=fixture_digest(fixture))
+                    self.assertFalse(SyntheticSubmittedAssessment.objects.filter(submission=submitted).exists())
+                    with self.assertRaisesRegex(SubmittedAidError, "geographic_policy_out_of_period"):
+                        select_geographic_allowance(record.policy_payload["geographic"], school_id=record.school_id,
+                            academic_year_id=record.academic_year_id, context=context, on=date(2027, 7, 1))
+                    replacement = self.next_policy(self.staged_detailed_payload())
+                    historical = snapshot_evidence(submitted, key)["geographic_context"]
+                    self.assertEqual(historical["policy"]["id"], str(record.pk))
+                    self.assertNotEqual(historical["policy"]["sha256"], replacement.policy_sha256)
+                    return
                 self._exercise_residence_review(director_scope, scope, submitted, residence_document, tax_document,
                                                 answers, policy, key)
                 return
@@ -1181,6 +1289,13 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.assertTrue(historical["ready"])
             self.assertEqual(snapshot_evidence(submitted, key)["answers"], answers)
 
+    def _successor_clock(self):
+        from datetime import datetime, timezone as utc_timezone
+        from types import SimpleNamespace
+
+        at = datetime(2026, 12, 2, tzinfo=utc_timezone.utc)
+        return patch("jireh.financial_aid.submitted_aid.timezone", SimpleNamespace(now=lambda: at))
+
     def _exercise_residence_review(self, director_scope, scope, submitted, residence_document, tax_document,
                                    answers, policy, key):
         from importlib import import_module
@@ -1288,7 +1403,7 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             }))
         self.assertEqual(read_submitted_residence_review(**director_scope, source_version=2).pk, second.pk)
 
-    def _post_signed_residence_review(self, director_scope, review_args):
+    def _post_signed_residence_review(self, director_scope, review_args, *, expect_geographic=False):
         from urllib.parse import urlencode
 
         from cryptography.hazmat.primitives.asymmetric import ec
@@ -1341,7 +1456,11 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.assertEqual(client.post(url, urlencode(fields), **headers).status_code, 403)
             response = client.post(url, urlencode(fields), HTTP_X_CSRFTOKEN=signature.token(client), **headers)
             self.assertEqual(response.status_code, 302, response.content)
-            self.assertContains(signature.get(client, page_url), "Supported by the fictional residence document")
+            reviewed = signature.get(client, page_url)
+            self.assertContains(reviewed, "Supported by the fictional residence document")
+            if expect_geographic:
+                self.assertContains(reviewed, "$18,240.00")
+                self.assertContains(reviewed, "The financial amounts still require authorized evidence.")
         return read_submitted_residence_review(**director_scope, source_version=1)
 
     @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True)

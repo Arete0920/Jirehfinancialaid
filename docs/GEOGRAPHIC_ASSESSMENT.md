@@ -250,8 +250,28 @@ Income and asset contributions share the existing total rounding rule. The
 in-scope income contribution is rounded under that rule and the asset line
 receives the rounding remainder so both lines reconcile to the total.
 
-This candidate requires a caller to establish verified residence, authorized
-deduction evidence, the eligible net asset basis, and tuition after discounts.
-Publication, verification and approval still use the submitted-case hold
-until the successor policy can be sealed into the school-year workflow.
-The regression rates, thresholds and asset protection are synthetic.
+### Successor school-year policy admission
+
+The existing policy journal can record a V4 revision in the disposable
+acceptance profile with explicit publication permission and the geographic
+policy flag. The revision pins the calculation terms, independent aggregate
+allowance data, normalized component allowances and the FY2027 HUD workbook
+and extract. The aggregate and component amounts must reconcile for each
+household basis. The initial extract admits its one published HUD area and
+requires the housing component to match the policy bedroom count and include
+basic utilities.
+
+New V4 applications carry the exact collection revision into their encrypted
+submission and corrections. The assessment workflow checks that revision,
+the tuition plan, effective period, matching authenticated residence review
+and household allowance row before showing the admitted amounts to a director.
+A later publication leaves the stored policy attached to the historical
+record. Older V3 geographic records stay on their existing hold until an
+explicit reassessment path is available.
+
+The Bennett regression uses the published $18,240 annual two-bedroom housing
+amount and a synthetic $12,000 food component. The food amount, rates, and
+asset assumptions exercise policy validation. The submitted assessment
+stays on hold for authorized monetary evidence. The restricted deployment
+journal keeps its existing policy admission rules. Commercial policy approval
+and deployment certification remain under issues #46 and #48.

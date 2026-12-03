@@ -477,10 +477,10 @@ def save_fictional_questionnaire(
     _require_bound_policy(binding, policy)
     if row is None:
         from .submitted_aid import _policy_head
-        from .submitted_aid_policy import DETAILED_POLICY_SCHEMA
+        from .submitted_aid_policy import DETAILED_POLICY_SCHEMAS
 
         head = _policy_head(draft.school_id, draft.academic_year_id)
-        if head is not None and head.policy_payload.get("schema") == DETAILED_POLICY_SCHEMA:
+        if head is not None and head.policy_payload.get("schema") in DETAILED_POLICY_SCHEMAS:
             required = _resolve_policy_reference(str(head.pk), head.policy_sha256, draft, policy.member_ids)
             if required != policy:
                 raise QuestionnaireValidationError("questionnaire_policy_binding_mismatch")

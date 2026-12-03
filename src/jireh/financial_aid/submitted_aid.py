@@ -1,7 +1,7 @@
 """Scoped fictional assessments and atomic submitted student/bucket decisions."""
 from dataclasses import replace
 from functools import wraps
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 from hmac import compare_digest, digest as hmac_digest
 import json
@@ -35,7 +35,8 @@ from .submitted_aid_policy import (
     BUCKETS, PERMISSIONS, SubmittedAidError, SubmittedAidFixture, canonical, digest_value, evaluate_fixture,
     exact, fail, fixture_digest, fixture_from_json, fixture_json, household_cost_supported, integer, instant, policy_digest,
     project_questionnaire_policy, uuid_string, uuid_value, validate_policy, version,
-    DETAILED_POLICY_SCHEMA, published_detailed_treatment, evaluate_published_detailed_fixture,
+    DETAILED_POLICY_SCHEMA, DETAILED_POLICY_SCHEMAS, GEOGRAPHIC_POLICY_SCHEMA,
+    published_detailed_treatment, evaluate_published_detailed_fixture,
     needs_geographic_policy,
 )
 from .submission_contract import SubmissionContractError
@@ -333,7 +334,8 @@ def _policy_head(school_id, year_id):
 
 
 def _validate_detailed_policy_scope(payload, school_id, year_id, *, writing=False):
-    if payload.get("schema") != DETAILED_POLICY_SCHEMA:
+    schema = payload.get("schema")
+    if schema not in DETAILED_POLICY_SCHEMAS:
         return
     published_detailed_treatment(payload, school_id=school_id, academic_year_id=year_id)
     if writing:
@@ -342,6 +344,16 @@ def _validate_detailed_policy_scope(payload, school_id, year_id, *, writing=Fals
         if (restricted_profile_requested()
                 or getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is not True):
             fail("detailed_policy_publication_held")
+        if schema == GEOGRAPHIC_POLICY_SCHEMA:
+            from .submitted_geographic_policy import published_geographic_basis
+
+            if getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE", False) is not True:
+                fail("geographic_policy_publication_held")
+            terms, _, _ = published_geographic_basis(payload["geographic"], school_id=school_id, academic_year_id=year_id)
+            year = AcademicYear.objects.get(pk=year_id, school_id=school_id)
+            if (terms.effective_from < year.start_date
+                    or terms.effective_until - timedelta(days=1) > year.end_date):
+                fail("geographic_policy_period_invalid")
 
 
 def _policy(row_id, school_id, year_id):
@@ -563,8 +575,34 @@ def _detailed_award_enabled(app):
             and getattr(settings, "JIREH_SYNTHETIC_DETAILED_AWARD_ACCEPTANCE", False) is True)
 
 
+def _geographic_policy_admission(original, source, policy, key, at):
+    from .submitted_geographic_policy import select_geographic_allowance
+
+    app = original.application
+    if (not detailed_submission_enabled(app)
+            or getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE", False) is not True):
+        fail("geographic_policy_assessment_held")
+    context = source.get(GEOGRAPHIC_CONTEXT)
+    if context is None or context["residence"]["zip5"] is None:
+        fail("geographic_residence_required")
+    binding = context["policy"]
+    if ((binding["id"], binding["revision"], binding["sha256"]) !=
+            (str(policy.pk), policy.revision, policy.policy_sha256) or policy.plan_id != original.plan_id):
+        fail("geographic_policy_source_mismatch")
+    if _residence_review_held(app):
+        fail("geographic_residence_review_required")
+    proof = _residence_review(original, source, key)
+    if proof is None or proof.effective_on > at.date():
+        fail("geographic_residence_review_required")
+    return select_geographic_allowance(policy.policy_payload["geographic"], school_id=app.school_id,
+        academic_year_id=app.academic_year_id, context=context, on=at.date())
+
+
 def _evaluate_bound_assessment(*, policy, fixture, source, original, key, at, writing=False):
     payload = policy.policy_payload
+    if payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA:
+        _geographic_policy_admission(original, source, policy, key, at)
+        fail("geographic_financial_evidence_required")
     if payload["schema"] != DETAILED_POLICY_SCHEMA:
         if writing and "financial_profile" in source["answers"]:
             fail("detailed_policy_source_mismatch")
@@ -1031,7 +1069,18 @@ def _case_projection(original, user, key, *, director):
     decide = bool(writable and separate and aid_authorized(user, app.school_id, PERMISSIONS["decide"]))
     assessment_authorized = bool(writable and separate and not state["withdrawn"]
         and aid_authorized(user, app.school_id, PERMISSIONS["assess"]))
-    unavailable_reason = _assessment_blocker(original, state, head, key)
+    geographic_admission = None
+    if head is not None and head.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA and not state["withdrawn"]:
+        unavailable_reason = "submitted_aid_geographic_review_pending"
+        if director:
+            try:
+                geographic_admission = _geographic_policy_admission(original, state, head, key, timezone.now())
+            except SubmittedAidError as error:
+                unavailable_reason = str(error)
+            else:
+                unavailable_reason = "submitted_aid_geographic_financial_evidence_required"
+    else:
+        unavailable_reason = _assessment_blocker(original, state, head, key)
     can_assess = assessment_authorized and unavailable_reason is None
     results = {row["selection_id"]: row for row in latest["students"]} if latest else {}
     students = []
@@ -1090,6 +1139,7 @@ def _case_projection(original, user, key, *, director):
                 "source_digest": _residence_source_digest(original, state), "document_id": doc["id"]}
     return {"original_submission": original, "source_version": state["version"], "withdrawn": state["withdrawn"],
         "geographic_summary": geographic_summary, "residence_review_source": residence_review_source,
+        "geographic_policy_admission": geographic_admission if director else None,
         "current_policy": head, "assessment": latest, "assessments": assessments, "students": students,
         "approved_total_cents": sum(row.amount_cents for row in rows),
         "recommended_total_cents": latest["totals"]["recommendation_cents"] if latest and latest["current"] else None,
