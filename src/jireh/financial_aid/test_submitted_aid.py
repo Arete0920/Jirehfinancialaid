@@ -1345,7 +1345,9 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
 
         from .geographic_need import ApprovedDeduction, ExpenseCategory
         from .submitted_aid import preview_submitted_geographic_need
-        from .submitted_geographic_policy import ReviewedGeographicMonetaryBasis, geographic_monetary_source_digest
+        from .submitted_geographic_policy import (
+            GeographicDeductionDocument, ReviewedGeographicMonetaryBasis, geographic_monetary_source_digest,
+        )
 
         at = datetime(2026, 12, 2, tzinfo=utc_timezone.utc)
         observed = at - timedelta(minutes=1)
@@ -1355,8 +1357,9 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             context_observed_at=observed, context_verified_at=observed, authorized_member_ids=member_ids,
             students=tuple(SubmittedAidStudent(UUID(selection_id), "elementary", 0, 0, buckets)
                            for selection_id in submitted.selection_ids))
+        proof = GeographicDeductionDocument("fictional-tax-line", tax_document.pk, tax_document.sha256)
         basis = ReviewedGeographicMonetaryBasis(8600000, 0, 0, (tax_document.pk,),
-            (ApprovedDeduction("fictional-tax-line", ExpenseCategory.FEDERAL_INCOME_TAX, 500000),), ())
+            (ApprovedDeduction("fictional-tax-line", ExpenseCategory.FEDERAL_INCOME_TAX, 500000),), (), (proof,))
 
         def pin(source, monetary):
             source_sha = geographic_monetary_source_digest(payload=record.policy_payload, fixture=source,
@@ -1380,6 +1383,29 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         self.assertEqual(result.available_income_cents, 5076000)
         self.assertEqual(result.income_contribution_cents, 507600)
         self.assertEqual(result.unmet_tuition_cents, 1992400)
+        zero = replace(basis, taxes=(replace(basis.taxes[0], annual_cents=0),))
+        zero_result = preview(pin(base, zero), zero)
+        self.assertEqual(zero_result.taxes_cents, 0)
+        self.assertEqual(zero_result.available_income_cents, 5576000)
+        self.assertEqual(zero_result.unmet_tuition_cents, 1942400)
+        with self.assertRaisesRegex(SubmittedAidError, "geographic_financial_evidence_required"):
+            preview(reviewed, zero)
+        with self.assertRaisesRegex(SubmittedAidError, "geographic_deduction_categories_incomplete"):
+            pin(base, replace(basis, taxes=(), deduction_documents=()))
+        with self.assertRaisesRegex(SubmittedAidError, "geographic_deduction_documents_required"):
+            pin(base, replace(basis, deduction_documents=()))
+        for binding in (replace(proof, document_sha256="0" * 64),
+                        replace(proof, document_id=residence_document.pk),
+                        replace(proof, document_id=uuid4()),
+                        replace(proof, source_item_id="unreviewed-line")):
+            with self.subTest(binding=binding), self.assertRaisesRegex(
+                    SubmittedAidError, "geographic_deduction_documents_invalid"):
+                pin(base, replace(basis, deduction_documents=(binding,)))
+        with self.assertRaisesRegex(SubmittedAidError, "geographic_deduction_documents_invalid"):
+            pin(base, replace(basis, deduction_documents=(proof, proof)))
+        extra = ApprovedDeduction("fictional-extra", ExpenseCategory.CHILDCARE, 10000)
+        with self.assertRaisesRegex(SubmittedAidError, "geographic_additional_evidence_unavailable"):
+            pin(base, replace(basis, additional=(extra,)))
         self.assertFalse(SyntheticSubmittedAssessment.objects.filter(submission=submitted).exists())
         self.assertFalse(SyntheticStudentAidDecision.objects.filter(assessment__submission=submitted).exists())
         for monetary in (replace(basis, income_cents=basis.income_cents + 1),
