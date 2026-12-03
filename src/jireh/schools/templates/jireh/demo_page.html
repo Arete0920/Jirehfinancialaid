@@ -4,17 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<title>Jireh | Synthetic Family Demonstration</title>
+<title>Jireh | Family Demonstration</title>
 <style nonce="{{ csp_nonce }}">
 :root{font-family:var(--jireh-body);color:var(--jireh-ink);background:var(--jireh-ivory);font-synthesis:none}
 *{box-sizing:border-box}body{margin:0}button{font:inherit;cursor:pointer}button:disabled{cursor:not-allowed;opacity:.6}
 header{background:var(--jireh-evergreen);color:white;padding:21px max(24px,calc((100vw - 1080px)/2));display:flex;justify-content:space-between;align-items:center;gap:16px}
 .brand{font-size:26px;letter-spacing:.08em;font-weight:780}.brand span{color:var(--jireh-gold)}.overline{font-size:11px;text-transform:uppercase;letter-spacing:.15em;color:var(--jireh-evergreen)}
-.pill{font-size:12px;background:#2d6256;border-radius:20px;padding:8px 13px;white-space:nowrap}
+.pill{font-size:12px;background:var(--jireh-accent);border-radius:20px;padding:8px 13px;white-space:nowrap}
 main{max-width:1080px;margin:30px auto;padding:0 22px 48px}.intro{display:flex;gap:24px;justify-content:space-between;align-items:start;margin-bottom:22px}
 h1{font-size:clamp(25px,4vw,38px);letter-spacing:-.04em;margin:0 0 10px}h2{font-size:20px;margin:0 0 16px}h3{font-size:15px;margin:0 0 9px}p{color:var(--jireh-muted);line-height:1.5;margin:0 0 12px}
 .notice{background:#fff8e9;border:1px solid #e8d9b4;border-radius:12px;padding:14px 16px;font-size:13px;max-width:380px;line-height:1.5;color:#6d5730}
-.layout{display:grid;grid-template-columns:260px minmax(0,1fr);gap:20px}.panel{background:white;border:1px solid var(--jireh-border);border-radius:16px;padding:23px;box-shadow:0 6px 24px #143c2510}
+.layout{display:grid;grid-template-columns:260px minmax(0,1fr);gap:20px}.panel{background:white;border:1px solid var(--jireh-border);border-radius:16px;padding:23px;box-shadow:0 2px 12px #25384A0D}
 .sidebar{height:max-content}.step{display:flex;align-items:center;gap:11px;padding:12px;border-radius:11px;font-weight:600;font-size:14px;color:var(--jireh-muted)}
 .step .num{flex:none;width:26px;height:26px;display:grid;place-items:center;background:var(--jireh-sage);border-radius:50%;color:var(--jireh-evergreen);font-size:12px}
 .step.active{background:var(--jireh-sage);color:var(--jireh-evergreen)}.step.active .num{background:var(--jireh-evergreen);color:white}
@@ -29,18 +29,18 @@ h1{font-size:clamp(25px,4vw,38px);letter-spacing:-.04em;margin:0 0 10px}h2{font-
 .metric{padding:17px;background:var(--jireh-ivory);border:1px solid var(--jireh-border);border-radius:13px}
 .metric strong{display:block;font-size:22px;color:var(--jireh-evergreen)}.metric span{font-size:12px;color:var(--jireh-muted)}
 .child{display:flex;justify-content:space-between;align-items:center;padding:13px;border:1px solid var(--jireh-border);border-radius:10px;margin:9px 0}
-.child-name{font-weight:650}.chip{background:var(--jireh-sage);color:#44602a;padding:5px 9px;border-radius:12px;font-size:12px}
-#events{background:var(--jireh-ink);color:var(--jireh-sage);padding:14px;border-radius:10px;min-height:100px;max-height:255px;overflow:auto;white-space:pre-wrap;font:12px/1.6 ui-monospace,SFMono-Regular,monospace}
-#events div{padding:3px 0;border-bottom:1px solid #ffffff16}.good{color:#8fe0b2}.bad{color:#ffd38e}.hidden{display:none!important}
+.child-name{font-weight:650}.chip{background:var(--jireh-sage);color:var(--jireh-primary);padding:5px 9px;border-radius:12px;font-size:12px}
+#events{background:var(--jireh-background);color:var(--jireh-text);border:1px solid var(--jireh-border);padding:14px;border-radius:10px;min-height:100px;max-height:255px;overflow:auto;white-space:pre-wrap;font:12px/1.6 ui-monospace,SFMono-Regular,monospace}
+#events div{padding:3px 0;border-bottom:1px solid var(--jireh-border)}.good{color:var(--jireh-success)}.bad{color:var(--jireh-warning)}.hidden{display:none!important}
 footer{max-width:1080px;margin:auto;padding:12px 22px 35px;font-size:12px;color:var(--jireh-muted)}
 @media(max-width:760px){header{padding:17px 22px}.intro{display:block}.notice{max-width:none;margin-top:14px}.layout{grid-template-columns:1fr}.sidebar{display:flex;flex-wrap:wrap;gap:7px}.sidebar .separator{display:none}.step{padding:8px}.persona{grid-template-columns:1fr}.grid{grid-template-columns:1fr}.panel{padding:17px}}
 {% include "jireh/brand_tokens.html" %}
 </style>
 </head>
 <body>
-<header><div>{% include "jireh/brand_logo.html" %}<p class="brand-tagline">Faithful stewardship. Greater opportunity.</p></div><div class="pill">LOCAL SYNTHETIC DEMO · NOT LIVE</div></header>
+<header><div>{% include "jireh/brand_logo.html" %}<p class="brand-tagline">Faith · Family · Opportunity</p></div><div class="pill">SAMPLE DATA · NOT LIVE</div></header>
 <main>
-<div class="intro"><div><div class="overline">Financial aid · 2026–27</div><h1>Family application walkthrough</h1><p>Experience the verified draft and school-access workflow with fictional people and institutions.</p></div><div class="notice"><strong>Local fictional demo.</strong> Use the seeded examples to explore drafts, receipts, assessment previews and the fixed $250 demonstration offer. All scenarios use disposable data. Real intake, final submission, binding awards and payment are outside this demo’s scope.</div></div>
+<div class="intro"><div><div class="overline">Financial aid · 2026–27</div><h1>Explore Jireh Financial Aid</h1><p>Follow a family application and see how your school reviews financial aid.</p></div><div class="notice"><strong>Estrella illustrative data only.</strong> Use the seeded examples to explore drafts, receipts, assessment previews and the fixed $250 demonstration offer. All scenarios use disposable data. Real intake, final submission, binding awards and payment are outside this demo’s scope.</div></div>
 <details class="panel" id="presenter-guide" style="margin-bottom:20px">
 <summary><strong>Presenter guide — manual, no autoplay</strong></summary>
 <p class="small">Allow 12–15 minutes, pausing for questions and saved-record verification. This checklist is not an application status or an automated workflow.</p>
@@ -68,7 +68,7 @@ footer{max-width:1080px;margin:auto;padding:12px 22px 35px;font-size:12px;color:
 <div class="step" data-step="6"><span class="num">6</span> Fictional receipt</div>
 <div class="step" data-step="7"><span class="num">7</span> Fictional $250 offer</div>
 <div class="separator"></div>
-<p class="small">Every action below calls the actual test-only Django API. The second synthetic school demonstrates that permissions cannot cross tenant boundaries.</p>
+<p class="small">Every action below calls the actual test-only Django API. The second sample school demonstrates that permissions cannot cross tenant boundaries.</p>
 </aside>
 <section class="panel" aria-live="polite">
 <h2>Choose who you are viewing as</h2>
@@ -125,7 +125,7 @@ footer{max-width:1080px;margin:auto;padding:12px 22px 35px;font-size:12px;color:
 <p>Review saved test school readiness and aid-director grant counts. This panel does not create, provision, activate, integrate, bill or edit schools.</p>
 <div class="actions"><a class="button secondary" href="/local-demo/platform-operations/" id="operator-summary-link">View fictional school readiness</a></div>
 </div>
-<div class="separator"></div><h3>Test activity</h3><div id="events" role="log" aria-label="Synthetic demonstration activity log"><div>Choose a persona to begin. No real data is used.</div></div>
+<div class="separator"></div><h3>Test activity</h3><div id="events" role="log" aria-label="Sample demonstration activity log"><div>Choose a persona to begin. No real data is used.</div></div>
 </section></div>
 </main><footer>Jireh Financial Aid · Standalone development prototype · Local synthetic data only · Production release: NO-GO</footer>
 <script nonce="{{ csp_nonce }}">
@@ -269,7 +269,7 @@ footer{max-width:1080px;margin:auto;padding:12px 22px 35px;font-size:12px;color:
       $("family").classList.toggle("hidden",!family);
       $("director").classList.toggle("hidden",family||operator);
       $("operator").classList.toggle("hidden",!operator);
-      $("identity").textContent=family?"Sample Family":operator?"Arete platform operator":role==="local-demo-director-a"?"School A director":"School B director";
+      $("identity").textContent=family?"Bennett Family":operator?"Arete platform operator":role==="local-demo-director-a"?"School A director":"School B director";
       $("authstatus").textContent="Synthetic session active";
       log("Authenticated "+$("identity").textContent);
       if(family){$("school-name").textContent=primary().name;$("draft-status").textContent="Not loaded";await loadHousehold();}

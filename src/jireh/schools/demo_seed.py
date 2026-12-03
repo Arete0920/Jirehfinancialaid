@@ -48,10 +48,10 @@ def seed_synthetic_browser_demo(*, grant_family_access=True, grant_first_directo
     )
 
     school_a = School.objects.create(
-        code=DEMO_SCHOOL_A_CODE, name="Synthetic Christian Academy",
+        code=DEMO_SCHOOL_A_CODE, name="Providence Christian Academy",
     )
     school_b = School.objects.create(
-        code=DEMO_SCHOOL_B_CODE, name="Synthetic School B",
+        code=DEMO_SCHOOL_B_CODE, name="Covenant Christian Academy",
     )
     year_a = AcademicYear.objects.create(
         school=school_a, name="2026-27",
@@ -62,16 +62,16 @@ def seed_synthetic_browser_demo(*, grant_family_access=True, grant_first_directo
         start_date=date(2026, 8, 1), end_date=date(2027, 6, 30),
     )
     household_a = Household.objects.create(
-        school=school_a, name="Sample Family",
+        school=school_a, name="Bennett Family",
     )
     household_b = Household.objects.create(
         school=school_b, name="Unrelated Family",
     )
     student_a1 = Student.objects.create(
-        school=school_a, first_name="Jordan", last_name="Sample",
+        school=school_a, first_name="Jordan", last_name="Bennett",
     )
     student_a2 = Student.objects.create(
-        school=school_a, first_name="Taylor", last_name="Sample",
+        school=school_a, first_name="Taylor", last_name="Bennett",
     )
     student_b = Student.objects.create(
         school=school_b, first_name="Alex", last_name="Example",

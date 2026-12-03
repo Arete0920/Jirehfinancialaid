@@ -51,14 +51,14 @@ class LocalOperationsPreviewTests(TestCase):
         self.assertTrue(all(q["sql"].lstrip().upper().startswith("SELECT") for q in queries))
         html = response.content.decode()
         for value in (
-            "School readiness overview", "Synthetic Christian Academy",
-            "Synthetic School B", "2026-27", "Fictional seed only",
+            "School readiness overview", "Providence Christian Academy",
+            "Covenant Christian Academy", "2026-27", "Fictional seed only",
             "Not configured", "Not a provisioning system",
         ):
             self.assertIn(value, html)
-        self.assertNotIn("Sample Family", html)
+        self.assertNotIn("Bennett Family", html)
         self.assertNotIn("Unrelated Family", html)
-        self.assertNotIn("Jordan Sample", html)
+        self.assertNotIn("Jordan Bennett", html)
 
     def test_empty_preparation_summary_does_not_claim_success(self):
         self.client.force_login(self.records["operator"])
@@ -145,7 +145,7 @@ class LocalOperationsPreviewTests(TestCase):
         self.assertEqual(page.status_code, 503)
         self.assertNotIn(str(receipt.pk), page.content.decode())
         self.assertNotIn("STARTED", page.content.decode())
-        self.assertNotIn("Synthetic Christian Academy", page.content.decode())
+        self.assertNotIn("Providence Christian Academy", page.content.decode())
 
     def test_preparation_database_failure_is_generic(self):
         self.client.force_login(self.records["operator"])
@@ -198,7 +198,7 @@ class LocalOperationsPreviewTests(TestCase):
         AcademicYear.objects.filter(school=self.records["school_b"]).delete()
         response = self.client.get(self.url())
         self.assertEqual(response.status_code, 503)
-        self.assertNotIn("Synthetic Christian Academy", response.content.decode())
+        self.assertNotIn("Providence Christian Academy", response.content.decode())
 
     def test_director_revocation_changes_saved_count(self):
         self.client.force_login(self.records["operator"])

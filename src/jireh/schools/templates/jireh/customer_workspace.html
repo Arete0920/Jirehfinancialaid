@@ -12,8 +12,8 @@ main{max-width:1000px;margin:auto;padding:24px 20px 48px}h1,h2,h3{line-height:1.
 p{margin:0 0 14px}a{color:var(--jireh-evergreen)}a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid var(--jireh-focus);outline-offset:3px}
 .panel{background:white;border:1px solid var(--jireh-border);border-radius:12px;padding:22px;margin:16px 0}.notice{background:#fff8e9;color:#624c27;border:1px solid #e8d9b4;padding:13px 16px;border-radius:10px;margin-bottom:24px}
 button,.button{background:var(--jireh-evergreen);color:white;border:0;border-radius:7px;padding:10px 16px;font:inherit;font-weight:650;cursor:pointer;text-decoration:none;display:inline-block}
-button.secondary{background:var(--jireh-sage);color:var(--jireh-evergreen)}button:disabled{opacity:.6;cursor:not-allowed}header button{background:transparent;color:white;border:1px solid var(--jireh-border)}
-label{display:block;font-weight:650;margin-top:12px}input,select,textarea{font:inherit;border:1px solid var(--jireh-control-border);border-radius:6px;padding:10px;width:100%;margin:5px 0 14px}input[type=checkbox]{width:auto;margin:0 8px}.financial-row{padding:12px 0;border-bottom:1px solid var(--jireh-border)}.errorlist{color:var(--jireh-error)}
+button.secondary{background:var(--jireh-sage);color:var(--jireh-evergreen)}button:disabled{opacity:.6;cursor:not-allowed}header button{background:var(--jireh-surface);color:var(--jireh-primary);border:1px solid var(--jireh-control-border)}
+label{display:block;font-weight:650;margin-top:12px}input,select,textarea{font:inherit;border:1px solid var(--jireh-control-border);border-radius:6px;padding:10px;width:100%;margin:5px 0 14px}input[type=checkbox]{width:auto;margin:0 8px}.financial-row{padding:16px 0;border-bottom:1px solid var(--jireh-border)}.errorlist{color:var(--jireh-error)}
 .household-member{min-width:0}.member-reference{overflow-wrap:anywhere}
 #questionnaire-navigation[hidden],#questionnaire-actions[hidden],#questionnaire-mode[hidden],[data-questionnaire-step][hidden],#questionnaire-save-next[hidden],#expense-converter[hidden]{display:none}
 .expense-converter{border:1px solid var(--jireh-border);padding:12px;margin:16px 0;border-radius:8px}
@@ -24,8 +24,8 @@ label{display:block;font-weight:650;margin-top:12px}input,select,textarea{font:i
 .profile-readback dt{font-size:14px;color:var(--jireh-muted)}.profile-readback dd{margin:4px 0;font-weight:650}
 #questionnaire-navigation{background:white;border:1px solid var(--jireh-border);border-radius:12px;padding:16px;margin:16px 0}
 .questionnaire-steps,.questionnaire-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.questionnaire-steps button{background:var(--jireh-sage);color:var(--jireh-evergreen);text-align:left;font-size:14px}
-.questionnaire-steps button[aria-current="step"]{background:var(--jireh-evergreen);color:white}
+.questionnaire-steps button{background:var(--jireh-surface);color:var(--jireh-primary);border:1px solid var(--jireh-border);text-align:left;font-size:14px}
+.questionnaire-steps button[aria-current="step"]{background:var(--jireh-primary);color:white;border-color:var(--jireh-primary)}
 #questionnaire-progress{font-weight:650;margin-bottom:12px}
 .questionnaire-controls{margin:16px 0}
 #questionnaire-save-state{margin:12px 0;color:var(--jireh-muted)}
@@ -52,7 +52,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% endif %}
 </header>
 <main>
-<div class="notice"><strong>Acceptance workspace — fictional records only.</strong> This is not a live customer service. Enter fictional records only. {% if submitted or final_submission or final_submission_enabled %}Real financial data, documents, submissions, binding awards and payments are prohibited.{% else %}Real financial data, documents, final submission, binding awards and payments are prohibited.{% endif %}</div>
+<div class="notice"><strong>Sample Data — Estrella illustrative data only.</strong> Use fictional records only. This is not a live customer service. {% if submitted or final_submission or final_submission_enabled %}Real financial data, documents, submissions, binding awards and payments are prohibited.{% else %}Real financial data, documents, final submission, binding awards and payments are prohibited.{% endif %}</div>
 {% if local_presenter %}<p><a href="{% url 'jireh_local_demo' %}">Return to presenter guide</a></p>{% endif %}
 <div id="message" role="alert" aria-live="polite"></div>
 {% if submission_receipt %}
@@ -77,7 +77,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <h2 id="submitted-aid-heading">Submitted aid assessment and school decisions</h2>
 {% if submitted_aid.geographic_summary %}
 {% with geography=submitted_aid.geographic_summary %}
-<h3>Residential evidence</h3>
+<h3>Proof of residence</h3>
 <p>{% if geography.zip5 %}ZIP {{ geography.zip5 }} · {% if geography.evidence_status == "fictional_document_supported" %}Supported by the fictional residence document{% else %}Applicant-reported{% endif %}{% else %}Residential ZIP unavailable{% endif %}</p>
 {% if geography.evidence_status == "review_unavailable" %}<p class="notice">Residence review evidence is unavailable.</p>{% endif %}
 {% if geography.evidence_effective_on %}<p>Fictional evidence effective {{ geography.evidence_effective_on }}</p>{% endif %}
@@ -105,7 +105,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if not submitted_aid.assessment.current %}<p class="notice">This assessment is historical or no longer current. Its recommendation is retained for reference. Recorded decisions remain in totals until an authorized adjustment or release.</p>{% elif not submitted_aid.assessment.ready %}<p>Evidence is unresolved. The assessment has no recommendation.</p>{% endif %}
 {% else %}<p>No submitted aid assessment has been recorded.</p>{% endif %}
 {% for student in submitted_aid.students %}<h3>{{ student.first_name }} {{ student.last_name }}</h3>
-<div class="table-wrap"><table data-aid-student="{{ student.selection_id }}"><thead><tr><th>Bucket</th><th>Saved recommendation</th><th>Recorded fictional school decision</th><th>Revision</th>{% if mode == "case" %}<th>Action</th>{% endif %}</tr></thead><tbody>
+<div class="table-wrap"><table data-aid-student="{{ student.selection_id }}"><thead><tr><th>Aid category</th><th>Recommended aid</th><th>Recorded fictional school decision</th><th>Revision</th>{% if mode == "case" %}<th>Action</th>{% endif %}</tr></thead><tbody>
 {% for slot in student.buckets %}<tr data-aid-bucket="{{ slot.bucket }}"><td>{{ slot.label }}</td><td>{% if slot.has_recommendation %}{{ slot.recommendation }}{% else %}Unavailable{% endif %}</td><td>{% if slot.has_decision %}{{ slot.amount }}{% else %}Not recorded{% endif %}</td><td>{% if slot.has_decision %}{{ slot.revision }}{% else %}—{% endif %}</td>
 {% if mode == "case" %}<td>{% if slot.can_decide %}<a href="{% url 'jireh_workspace_student_aid_decision' school.pk year.pk submitted_aid.application_id submitted_aid.assessment.id student.selection_id slot.bucket %}">{% if slot.has_decision %}Adjust decision{% else %}Record decision{% endif %}</a>{% endif %}{% if slot.can_release %} <a href="{% url 'jireh_workspace_student_aid_decision' school.pk year.pk submitted_aid.application_id slot.decision.assessment_id student.selection_id slot.bucket %}">Review release</a>{% endif %}{% if not slot.can_decide and not slot.can_release %}Read-only{% endif %}</td>{% endif %}</tr>{% endfor %}
 </tbody></table></div>{% endfor %}
@@ -150,7 +150,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if scopes_truncated %}<p class="muted">Showing up to 100 assigned scopes per role. Contact support for additional assignments.</p>{% endif %}
 {% elif mode == "family" %}
 <p><a href="{% url 'jireh_workspace' %}">Your workspace</a></p>
-<h1>Annual financial aid application</h1><p>{{ household.school.name }} · {{ year.name }} · {{ household.name }}</p>
+<h1>Apply for financial aid</h1><p>{{ household.school.name }} · {{ year.name }} · {{ household.name }}</p>
 <section class="panel"><h2>Application status</h2>
 {% if draft %}
 {% if submitted %}<p class="tag" id="draft-state">{% if submission_withdrawn %}WITHDRAWN — history retained{% else %}SUBMITTED — read-only{% endif %}</p><p class="muted">Reference: {{ draft.id }}</p>
@@ -210,7 +210,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <button type="submit">Record fictional collection consent</button></form>
 {% endif %}</section>
 {% endif %}
-<section class="panel"><h2>Financial information and submission</h2>
+<section class="panel"><h2>Your household finances</h2>
 {% if draft and questionnaire_enabled %}
 {% if submitted %}<p>Read the financial information saved with your submitted application.</p>
 {% else %}
@@ -422,7 +422,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <nav id="questionnaire-navigation" aria-label="Financial questionnaire sections" hidden>
 <p id="questionnaire-progress" role="status" aria-live="polite"></p>
 <div class="questionnaire-steps" id="questionnaire-steps"></div>
-<p class="muted">Moving between sections keeps your edits on this page. Select Save to keep them for your next visit.</p>
+<p class="muted">You can move between sections. Save your changes before leaving.</p>
 <button type="button" class="secondary" id="questionnaire-review-all" aria-pressed="false">Review all sections</button>
 </nav>
 {% if amendment_editor and profile_policy_bound %}
@@ -573,7 +573,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p>Latest recorded student/bucket amounts: <strong id="submitted-aid-school-total">{{ submitted_aid_summary.allocated }}</strong>.</p>
 {% if submitted_aid_summary.policy %}<p>Policy {{ submitted_aid_summary.policy.version }} · school plan revision {{ submitted_aid_summary.plan_revision }} · budget {{ submitted_aid_summary.budget }} · remaining {{ submitted_aid_summary.remaining }}</p>{% else %}<p>No current policy budget is available. Recorded decisions are retained.</p>{% endif %}
 {% if submitted_aid_summary.overallocated %}<p class="notice">Recorded decisions exceed the current fictional budget. An authorized adjustment is required.</p>{% endif %}
-<div class="table-wrap"><table><thead><tr><th>Bucket</th><th>Recorded amount</th></tr></thead><tbody>{% for bucket in submitted_aid_summary.buckets %}<tr><td>{{ bucket.label }}</td><td>{{ bucket.amount }}</td></tr>{% endfor %}</tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Aid category</th><th>Recorded amount</th></tr></thead><tbody>{% for bucket in submitted_aid_summary.buckets %}<tr><td>{{ bucket.label }}</td><td>{{ bucket.amount }}</td></tr>{% endfor %}</tbody></table></div>
 <p class="muted">Adjustments replace a student/bucket amount. Corrected or withdrawn submissions do not automatically release recorded amounts. These totals exclude the fixed offer rehearsal and draft need decisions.</p></section>{% endif %}
 {% if fictional_summary %}
 <section class="panel" aria-labelledby="fictional-report-heading">
@@ -608,7 +608,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if not assessment_view.ready %}<p class="notice">Evidence is unresolved. No recommendation is available; unavailable amounts are not zero.</p>{% endif %}
 {% for student in assessment_view.students %}<section class="panel"><h2>{{ student.first_name }} {{ student.last_name }}</h2>
 <p>Tuition {{ student.tuition }} · sibling discount {{ student.sibling_discount }} · required fees {{ student.required_fee }} · cost ceiling {{ student.cost_ceiling }}</p>
-<div class="table-wrap"><table><thead><tr><th>Bucket</th><th>Evidence status</th><th>Saved recommendation</th></tr></thead><tbody>{% for bucket in student.buckets %}<tr><td>{{ bucket.label }}</td><td>{{ bucket.state }}</td><td>{% if bucket.has_recommendation %}{{ bucket.recommendation }}{% else %}Unavailable{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>Aid category</th><th>Evidence status</th><th>Recommended aid</th></tr></thead><tbody>{% for bucket in student.buckets %}<tr><td>{{ bucket.label }}</td><td>{{ bucket.state }}</td><td>{% if bucket.has_recommendation %}{{ bucket.recommendation }}{% else %}Unavailable{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 </section>{% endfor %}<p>Household recommendation: {% if assessment_view.ready %}{{ assessment_view.recommendation }}{% else %}Unavailable{% endif %}. A recommendation is separate from a recorded school decision.</p>
 {% elif mode == "submitted_aid_decision" %}
 <p><a href="{% url 'jireh_workspace_case' school.pk year.pk application_id %}">Return to application case</a></p>

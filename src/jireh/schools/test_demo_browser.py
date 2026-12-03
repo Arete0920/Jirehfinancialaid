@@ -78,7 +78,7 @@ class SyntheticBrowserDemoHTTPTests(TestCase):
         self.assertEqual(page.status_code, 200)
         html = page.content.decode()
         for expected in (
-            "LOCAL SYNTHETIC DEMO",
+            "SAMPLE DATA",
             "NOT LIVE",
             "Family applicant",
             "Create / resume annual draft",
@@ -99,7 +99,7 @@ class SyntheticBrowserDemoHTTPTests(TestCase):
         client = self._login(DEMO_PARENT)
         conf = self._scope(client)
         self.assertEqual(conf["persona"], DEMO_PARENT)
-        self.assertEqual(conf["school_a"]["name"], "Synthetic Christian Academy")
+        self.assertEqual(conf["school_a"]["name"], "Providence Christian Academy")
         self.assertNotEqual(conf["school_a"]["id"], conf["school_b"]["id"])
 
     def test_real_session_family_and_director_browser_endpoints(self):

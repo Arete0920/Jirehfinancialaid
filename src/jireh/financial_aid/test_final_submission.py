@@ -129,7 +129,7 @@ class FinalSubmissionTests(FinalSubmissionFixture, TestCase):
         self.assertEqual(evidence["children"], [{
             "selection_id": str(selection.pk), "student_id": str(self.fixture["student_a1"].pk),
             "household_student_id": str(selection.household_student_id), "generation": 1,
-            "first_name": "Jordan", "last_name": "Sample",
+            "first_name": "Jordan", "last_name": "Bennett",
         }])
         self.assertEqual(evidence["documents"], [{
             "id": str(document.pk), "version": document.version, "category": "FICTIONAL_TAX",

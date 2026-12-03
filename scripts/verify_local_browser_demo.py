@@ -107,7 +107,7 @@ def verify_customer_workspace(sync_playwright, expect, output, runner):
             sign_in("local-demo-family", via_presenter=False)
             expect(page.get_by_role("heading", name="Family applications")).to_be_visible()
             expect(page.get_by_role("heading", name="School director")).to_have_count(0)
-            page.get_by_role("link", name=re.compile("Sample Family")).click()
+            page.get_by_role("link", name=re.compile("Bennett Family")).click()
             family_url = page.url
             expect(page.locator("#draft-state")).to_have_text("No draft exists for this year.")
 
@@ -128,14 +128,14 @@ def verify_customer_workspace(sync_playwright, expect, output, runner):
             save_students = page.get_by_role("button", name="Save selected students", exact=True)
             expect(save_students).to_be_disabled()
             all_students = page.get_by_role("checkbox", name="Select all available students")
-            jordan = page.get_by_role("checkbox", name="Include Jordan Sample", exact=True)
-            taylor = page.get_by_role("checkbox", name="Include Taylor Sample", exact=True)
+            jordan = page.get_by_role("checkbox", name="Include Jordan Bennett", exact=True)
+            taylor = page.get_by_role("checkbox", name="Include Taylor Bennett", exact=True)
             jordan.check()
             expect(taylor).not_to_be_checked()
             expect(all_students).not_to_be_checked()
             all_students.check()
             expect(jordan).to_be_checked()
-            expect(page.get_by_role("checkbox", name="Include Taylor Sample", exact=True)).to_be_checked()
+            expect(page.get_by_role("checkbox", name="Include Taylor Bennett", exact=True)).to_be_checked()
             expect(page.locator("#selected-count")).to_have_text("0 selected")
             for width in (320, 390, 768, 1280):
                 page.set_viewport_size({"width": width, "height": 900})
@@ -275,7 +275,7 @@ def verify_customer_workspace(sync_playwright, expect, output, runner):
 
             sign_in("local-demo-director-a")
             expect(page.get_by_role("heading", name="Family applications")).to_have_count(0)
-            page.get_by_role("link", name=re.compile("Synthetic Christian Academy")).click()
+            page.get_by_role("link", name=re.compile("Providence Christian Academy")).click()
             director_a_url = page.url
             expect(page.locator("#draft-total")).to_have_text("1")
             expect(page.locator("#household-total")).to_have_text("1")
@@ -325,7 +325,7 @@ def verify_customer_workspace(sync_playwright, expect, output, runner):
             sign_out()
 
             sign_in("local-demo-director-b")
-            page.get_by_role("link", name=re.compile("Synthetic School B")).click()
+            page.get_by_role("link", name=re.compile("Covenant Christian Academy")).click()
             expect(page.locator("#draft-total")).to_have_text("0")
             assert page.request.get(director_a_url).status == 404
             assert page.request.get(case_url).status == 404
@@ -614,7 +614,7 @@ def main():
             )
             page = context.new_page()
             page.goto(BASE + "/local-demo/", wait_until="networkidle")
-            expect(page.get_by_text("LOCAL SYNTHETIC DEMO")).to_be_visible()
+            expect(page.get_by_text("SAMPLE DATA")).to_be_visible()
             expect(page.locator('.step[aria-current="step"]')).to_contain_text("Choose a persona")
 
             # The presenter guide is a manual checklist, not an authorization or
@@ -664,7 +664,7 @@ def main():
 
             page.get_by_role("button", name="Family applicant").click()
             expect(page.locator("#authstatus")).to_have_text("Synthetic session active")
-            expect(page.locator("#school-name")).to_have_text("Synthetic Christian Academy")
+            expect(page.locator("#school-name")).to_have_text("Providence Christian Academy")
             expect(page.locator('.step[aria-current="step"]')).to_contain_text("View household")
             # CROWN saved-record truth: a successful POST is not proof that
             # the annual draft was persisted. A fictional forged response must
@@ -846,7 +846,7 @@ def main():
             print("CHROMIUM WORKLOAD A: family denied, director scoped, count 1/1/2, cross-school denied", flush=True)
             assert summary_status(operations_url) == 403, "Director saw an operator report"
             verify_director_report(
-                "Synthetic Christian Academy", ("1", "1", "2", "1", "0", "$0.00"),
+                "Providence Christian Academy", ("1", "1", "2", "1", "0", "$0.00"),
                 "director-workload-before-offer.png",
             )
 
@@ -951,7 +951,7 @@ def main():
             )
             page.screenshot(path=str(output / "director-journey.png"), full_page=True)
             verify_director_report(
-                "Synthetic Christian Academy", ("1", "1", "2", "1", "1", "$250.00"),
+                "Providence Christian Academy", ("1", "1", "2", "1", "1", "$250.00"),
                 "director-workload-after-offer.png",
             )
             page.get_by_role("button", name="Family applicant").click()
@@ -988,7 +988,7 @@ def main():
             )
             page.screenshot(path=str(output / "other-school-journey.png"), full_page=True)
             verify_director_report(
-                "Synthetic School B", ("0", "0", "0", "0", "0", "$0.00"),
+                "Covenant Christian Academy", ("0", "0", "0", "0", "0", "$0.00"),
                 "director-workload-school-b.png",
             )
             page.get_by_role("button", name="Arete platform operator").click()
@@ -1001,10 +1001,10 @@ def main():
             expect(page.get_by_role("heading", name="School readiness overview")).to_be_visible()
             expect(page.locator('table[aria-label="Saved synthetic school inventory"] tbody tr')).to_have_count(2)
             expect(page.get_by_text("Not a provisioning system.")).to_be_visible()
-            expect(page.get_by_text("Synthetic Christian Academy")).to_be_visible()
-            expect(page.get_by_text("Synthetic School B")).to_be_visible()
+            expect(page.get_by_text("Providence Christian Academy")).to_be_visible()
+            expect(page.get_by_text("Covenant Christian Academy")).to_be_visible()
             inventory = page.get_by_role("table", name="Saved synthetic school inventory")
-            for school_name in ("Synthetic Christian Academy", "Synthetic School B"):
+            for school_name in ("Providence Christian Academy", "Covenant Christian Academy"):
                 row = inventory.get_by_role("row").filter(has_text=school_name)
                 expect(row.get_by_role("cell", name="2026-27", exact=True)).to_be_visible()
                 expect(row.get_by_role("cell", name="Fictional seed only", exact=True)).to_be_visible()

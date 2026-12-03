@@ -46,7 +46,7 @@ records shown here are fictional; no real application or payment is processed."
 
 | Chapter | Presenter action | Required observation before continuing |
 | --- | --- | --- |
-| 1. Family draft (2 min) | Select **Family applicant**, create/resume the annual draft, select both children; sign in again. | Synthetic Christian Academy; one saved DRAFT; both selections persist. |
+| 1. Family draft (2 min) | Select **Family applicant**, create/resume the annual draft, select both children; sign in again. | Providence Christian Academy; one saved DRAFT; both selections persist. |
 | 2. Fictional intake (2 min) | Select a fixed example scenario and **Validate fictional questionnaire**. On supported Linux/WSL2 with the pinned crypto dependencies, add, read and delete the fixed fictional PDF. | Example validation only, no answers saved; encrypted sample independently read and deleted. No real upload control or production scanning claim. |
 | 3. Receipt and tenant boundary (2 min) | Verify School B access and CSRF denial, then attest and select **Record fictional receipt**. | Cross-school 404, missing-CSRF 403, independently verified receipt; application remains DRAFT. |
 | 4. Director review (3 min) | Select **School A director**, open **View selected children**, preview both fixed assessment scenarios, and record the fictional $250 need offer once. | Two child links; $92.00 Modest and $159.67 Moderate test-policy previews; $250 independently verified fictional offer, not a recommendation derived from either preview. |
@@ -72,10 +72,10 @@ exact-candidate evidence and separate owner approval.
 
 | Chapter | Presenter action | Required saved observation |
 | --- | --- | --- |
-| 1. Family workspace | Choose **Family applicant**, then **Open family financial workspace** and Sample Family. Create the annual draft, check **Select all available students**, and choose **Save selected students**. Verify Jordan and Taylor are both included. | One DRAFT, two included children; no second login. |
+| 1. Family workspace | Choose **Family applicant**, then **Open family financial workspace** and Bennett Family. Create the annual draft, check **Select all available students**, and choose **Save selected students**. Verify Jordan and Taylor are both included. | One DRAFT, two included children; no second login. |
 | 2. Fictional financial information | Open the financial questionnaire. Use the fictional inputs below; save, reopen and verify the persisted values. | A saved revision and the same four financial sections. |
 | 3. Documents and review | Download the generated sample PDF from Manage supporting documents, select that same sample and save it. Download the saved PDF to verify it, then review the application. Confirm the saved fictional review and record the fictional rehearsal receipt. | Current review confirmed; fictional receipt recorded; final submission unavailable; $55 annual fee is disclosure only. |
-| 4. School director | Sign out, choose Return to presenter guide, select **School A director**, then **Open director financial workspace** and Synthetic Christian Academy. Open the saved case. | One household draft, two selected links, current assessment evidence and a calculated fictional need when all prerequisites are met. No combined binding recommendation. |
+| 4. School director | Sign out, choose Return to presenter guide, select **School A director**, then **Open director financial workspace** and Providence Christian Academy. Open the saved case. | One household draft, two selected links, current assessment evidence and a calculated fictional need when all prerequisites are met. No combined binding recommendation. |
 | 5. Nonbinding decision and readback | Record a fictional need decision of $2,000 only when the current calculation and budget permit it; inspect the decision journal and simulated budget. Sign out, return to the presenter, choose Family applicant and reopen the same household. | The family reads its own $2,000.00 fictional decision; the draft remains DRAFT. No payment or tuition credit. |
 | 6. Separate school and Arete registry | Sign out and return to the guide. Choose School B director and inspect its scoped workspace; then return to the guide and choose Arete platform operator and View fictional school readiness. | School B has no School A cases. The local operations view shows only the fictional registry and preparation status. It has no provisioning or activation controls. |
 
@@ -223,7 +223,7 @@ does **not** authorize deployment, real-family intake, payment, or school onboar
 
 | Sequence | Presenter action | Permitted observation |
 | --- | --- | --- |
-| 1 | Start the demo on a trusted workstation; open `http://127.0.0.1:8765/local-demo/` | Explicit LOCAL SYNTHETIC DEMO / NOT LIVE disclosure |
+| 1 | Start the demo on a trusted workstation; open `http://127.0.0.1:8765/local-demo/` | Explicit SAMPLE DATA / NOT LIVE disclosure |
 | 2 | Select **Family applicant** | Synthetic sign-in, authorized School A household and its two linked children |
 | 3 | Select **Create / resume annual draft**, then choose both children | One school/year DRAFT and two idempotent linked-child selections |
 | 4 | Select **Family applicant** again | The existing DRAFT and both selected children reappear after sign-in |

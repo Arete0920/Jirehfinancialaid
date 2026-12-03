@@ -391,7 +391,7 @@ class SubmittedAidReaderTests(SubmittedAidReaderFixture, TestCase):
         self.assertContains(initial, "No submitted aid assessment has been recorded.")
         assessment = self.http_assessment()
         detail = self.get(self.director_client, self.aid_url("submitted_assessment", assessment.pk))
-        for text in ("Marketing/enrollment", "$0.00", "Current assessment", "Jordan Sample"):
+        for text in ("Marketing/enrollment", "$0.00", "Current assessment", "Jordan Bennett"):
             self.assertContains(detail, text)
         before = self.case_data()
         self.assertEqual(before["recommended_total_cents"], 145000)
