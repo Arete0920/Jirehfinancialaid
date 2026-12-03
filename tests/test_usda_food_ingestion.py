@@ -4,6 +4,27 @@ from scripts.normalize_usda_food_costs import monthly_rows
 
 
 class UsdaFoodIngestionTests(TestCase):
+    def test_thrifty_preserves_its_age_groups_and_excludes_the_reference_family_total(self):
+        document = """
+        U.S. Average, October 2026
+        Child:
+        6-8 years $48.30 $209.30
+        Female:
+        14-19 years $60.10 $260.50
+        20-50 years $58.70 $254.20
+        Male:
+        20-50 years $73.70 $319.10
+        Reference Family:4
+        and Two Children, 6–8 and 9–11 years $236.50 $1,024.60
+        """
+        self.assertEqual(monthly_rows(document, thrifty=True), {
+            "child": {"6-8 years": [20930]},
+            "female": {"14-19 years": [26050], "20-50 years": [25420]},
+            "male": {"20-50 years": [31910]},
+        })
+        with self.assertRaisesRegex(ValueError, "age band"):
+            monthly_rows(document.replace("20-50 years", "19-50 years"), thrifty=True)
+
     def test_monthly_values_use_integer_cents_and_keep_published_groups(self):
         document = """
         U.S. Average, October 2026
