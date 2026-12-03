@@ -203,21 +203,42 @@ remain pending. The legacy assessment hold continues to apply.
 The November 2026 issue of the October 2026 U.S. average food-at-home report
 is available as an offline, deterministic normalized source for review.
 `scripts/normalize_usda_food_costs.py` verifies the original PDF checksum and
-all 15 published age-and-sex groups. It stores monthly amounts for the
-Low-Cost, Moderate-Cost and Liberal plans as integers and preserves the
-official household-size adjustments. The normalized SHA-256 is
+all 15 published age-and-sex groups in each report. It stores monthly amounts
+as integer cents and preserves the official household-size adjustments. The
+Low-Cost, Moderate-Cost and Liberal output retains its normalized SHA-256
 `7ea7f390f5946ccac8f8af119ca26df848706c244c24b62b417d028e2c8cc13a`.
+The separate Thrifty output is
+`d79ffd0c4dfacf10d92bebcff9e030a350ef3ee1e04fa46ece2fc238d07d620d`.
 
-For illustration only, the published female and male 19–50 groups and child
-groups 6–8 and 9–11 yield $1,129.00 per month on the Low-Cost plan and
-$1,392.70 on the Moderate-Cost plan. The difference is $3,164.40 annually
-for four people at the published base household size. A larger allowance
-would reduce available income by up to that amount before brackets and floors.
-The Liberal plan totals $1,684.60 per month. The policy decision and privacy
-review of how applicants map to source categories remain pending. The source
-covers food prepared at home only. Food away from home and household supplies
-are separate and the same food-at-home costs cannot be admitted again from BLS.
-[October 2026 USDA report](https://www.fns.usda.gov/sites/default/files/resource-files/CostofFoodOct2026LowModLib.pdf)
+For illustration, consider one adult in each published female and male group,
+both ages 20–50, and one child in each of the 6–8 and 9–11 groups. Thrifty
+uses its 20–50 group. The other plans use their 19–50 group. No size adjustment
+applies to four people. The Thrifty comparison matches USDA's published
+reference family total.
+
+| October 2026 source plan | Monthly | Annual |
+| --- | ---: | ---: |
+| Thrifty | $1,024.60 | $12,295.20 |
+| Low-Cost | $1,129.00 | $13,548.00 |
+| Moderate-Cost | $1,392.70 | $16,712.40 |
+| Liberal | $1,684.60 | $20,215.20 |
+
+The Low-Cost plan prices food $1,252.80 higher per year than Thrifty.
+Moderate-Cost is a further $3,164.40 higher. The allowance difference flows to
+available income before brackets and floors. Product and privacy approval of
+the food plan and demographic mapping remains pending. These sources cover
+food prepared at home, so any allowance based on them excludes the same BLS
+food expenses. Food away from home and household supplies are separate.
+[USDA Thrifty report](https://www.fns.usda.gov/sites/default/files/resource-files/CostofFoodOct2026Thrifty.pdf),
+[USDA Low-Cost, Moderate-Cost and Liberal report](https://www.fns.usda.gov/sites/default/files/resource-files/CostofFoodOct2026LowModLib.pdf)
+
+The ZIP 15146 two-bedroom housing allowance is $3,240 higher annually than
+the one-bedroom reference and $5,040 lower than the three-bedroom reference.
+Bedroom eligibility materially affects available income before any marginal
+contribution is applied. For the Bennett checking and savings balances of
+$3,700, each percentage point of asset contribution would be $37 annually
+before a protection allowance and result rounding. The bedroom rule, asset
+protection and contribution rate remain separate policy decisions.
 
 The authenticated Bennett regression uses the two fictional school names,
 two Bennett students, $86,000 aggregate annual wages, reported $2,150 rent
@@ -229,6 +250,47 @@ representation that preserves their coverage. The fictional street address
 and individual wage attribution also await suitable evidence fields.
 The regression verifies submission and authorized readback with geographic
 need held under the legacy collection policy.
+
+## Normalized BLS expenditure benchmarks
+
+`scripts/normalize_bls_ce_benchmarks.py` checks the four original workbook
+hashes above and writes deterministic local JSON for nine expenditure items.
+The 2025 tables were released October 29, 2026. They provide 288 observations
+across 32 separately published consumer-unit groups. Each observation retains
+its source column and item row, annual mean and standard error in exact cents,
+and relative standard error in basis points. Blanks and suppressed values stay
+unavailable. BLS cautions against treating estimates with a relative standard
+error of 25% or more as precise. BLS adjusted survey weights for missed
+collection in October and November 2025.
+
+| Published group | Housekeeping supplies mean (RSE) | Apparel and services mean (RSE) |
+| --- | ---: | ---: |
+| Northeast, all consumer units | $924 (8.04%) | $2,320 (8.02%) |
+| United States, four people | $1,026 (6.69%) | $2,816 (11.29%) |
+
+These figures describe separate populations. They cannot be combined to derive
+an estimate for a four-person household in the Northeast or for a specific ZIP.
+Reported means include choices beyond basic needs. Apparel and housekeeping
+means may inform an allowable basket once its coverage is defined. Public and
+other transportation needs a policy definition of eligible travel. Insurance
+and medical services require review against verified premiums and covered
+expenses. The food-at-home item is available for comparison with USDA.
+It must be excluded from any allowance that already uses USDA food costs.
+HUD-covered utilities are outside this extract. No benchmarks are loaded by the
+assessment runtime. Any policy use requires product and school approval.
+
+BLS identifies its published tabular data as public-domain material and requests
+source attribution. The normalized schema is `bls-ce-expenditure-benchmarks-v1`.
+Its SHA-256 is `ad4b158bf7995a348a52e2808415d07b6740a67f8814dbf66771a0922238dd9f`,
+verified by repeat ingestion of the four original workbooks.
+[BLS tables](https://www.bls.gov/cex/tables.htm),
+[2025 release](https://www.bls.gov/cex/notices/2026/annual-data-release-2025.htm),
+[Annual news release](https://www.bls.gov/news.release/cesan.nr0.htm),
+[BLS use and attribution](https://www.bls.gov/opub/copyright-information.htm)
+
+```sh
+python scripts/normalize_bls_ce_benchmarks.py workbook-directory bls-ce-benchmarks.json
+```
 
 ## Geographic arithmetic and policy terms
 
