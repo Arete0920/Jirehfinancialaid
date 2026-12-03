@@ -1,19 +1,33 @@
 """Admit versioned geographic inputs from a published fictional policy and frozen case."""
 
-from datetime import date
+from dataclasses import asdict, dataclass
+from datetime import date, timedelta
+from hashlib import sha256
 from hmac import compare_digest
+from types import SimpleNamespace
+from uuid import UUID
 
+from .annual_school_plan import allocated_family_education_cost
 from .assessment_contract import CandidateAssessmentError
+from .detailed_financial_treatment import project_detailed_finances
+from .geographic_context import GEOGRAPHIC_CONTEXT, validate_frozen_geographic_context
 from .geographic_need import (
-    ExpenseCategory, GeographicAllowance, GeographicAllowanceBreakdown,
-    _breakdown_index, geographic_policy_from_payload,
+    ApprovedDeduction, ExpenseCategory, GeographicAllowance, GeographicAllowanceBreakdown,
+    _breakdown_index, calculate_geographic_need, geographic_policy_from_payload,
 )
 from .hud_safmr import (
     FY2027_DATASET_VERSION, FY2027_DEMO_ROWS, FY2027_DEMO_SHA256,
     FY2027_EFFECTIVE_FROM, FY2027_EFFECTIVE_UNTIL, FY2027_NORMALIZED_SCHEMA, FY2027_WORKBOOK_SHA256,
 )
-from .regional_need import FictionalLivingAllowance, FictionalLivingAllowanceTable, _living_allowance_index
-from .submitted_aid_policy import SubmittedAidError, exact, fail, integer
+from .household_declarations import validate_household_declaration_shape
+from .regional_need import (
+    FictionalLivingAllowance, FictionalLivingAllowanceTable, FictionalRegionalNeedInput, _living_allowance_index,
+)
+from .submitted_aid_policy import (
+    BUCKETS, GEOGRAPHIC_POLICY_SCHEMA, SubmittedAidBucketEvidence, SubmittedAidError, SubmittedAidFixture,
+    SubmittedAidStudent, _evidence_state, canonical, detailed_candidate_source_digest, digest_value, exact, fail,
+    fixture_digest, instant, integer, policy_digest, published_detailed_treatment, uuid_value, version,
+)
 
 
 _HUD_PIN = {
@@ -108,3 +122,164 @@ def select_geographic_allowance(payload, *, school_id, academic_year_id, context
         "bedrooms": bedrooms, "housing_dataset_version": reference["dataset_version"],
         "allowance_dataset_version": terms.regional.dataset_version,
     }
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ReviewedGeographicMonetaryBasis:
+    """Explicit fictional review inputs; constructing this is not verification."""
+
+    income_cents: int
+    assets_cents: int
+    deductible_liabilities_cents: int
+    document_ids: tuple[UUID, ...]
+    taxes: tuple[ApprovedDeduction, ...]
+    additional: tuple[ApprovedDeduction, ...]
+
+
+def _monetary_basis_payload(basis, evidence):
+    if type(basis) is not ReviewedGeographicMonetaryBasis:
+        fail("geographic_monetary_basis_invalid")
+    if type(basis.document_ids) is not tuple or not basis.document_ids:
+        fail("geographic_monetary_documents_required")
+    ids = [str(uuid_value(value)) for value in basis.document_ids]
+    if len(set(ids)) != len(ids):
+        fail("geographic_monetary_documents_invalid")
+    # The bounded fictional document profile admits tax material only. A
+    # residence document is never monetary evidence. Additional real document
+    # categories require their own admission and verification rules.
+    docs = {row["id"] for row in evidence["documents"] if row["category"] == "FICTIONAL_TAX"}
+    if not set(ids) <= docs:
+        fail("geographic_monetary_documents_invalid")
+
+    def deductions(lines):
+        if type(lines) is not tuple or any(type(line) is not ApprovedDeduction
+                or type(line.category) is not ExpenseCategory for line in lines):
+            fail("geographic_monetary_basis_invalid")
+        for line in lines:
+            version(line.source_item_id)
+            integer(line.annual_cents)
+        return [asdict(line) for line in sorted(lines, key=lambda line: (line.category, line.source_item_id))]
+
+    return {"income_cents": integer(basis.income_cents), "assets_cents": integer(basis.assets_cents),
+            "deductible_liabilities_cents": integer(basis.deductible_liabilities_cents),
+            "document_ids": sorted(ids), "taxes": deductions(basis.taxes), "additional": deductions(basis.additional)}
+
+
+def geographic_monetary_source_digest(*, payload, fixture, evidence, plan, basis, residence_review_sha256):
+    """Identity of exact review inputs for a private need-evidence assertion.
+
+    The caller must independently authenticate the frozen case, published
+    plan, residence receipt and monetary review. A content digest grants no
+    permission and does not establish the correctness of a financial amount.
+    """
+    if type(payload) is not dict or payload.get("schema") != GEOGRAPHIC_POLICY_SCHEMA:
+        fail("geographic_policy_required")
+    if type(fixture) is not SubmittedAidFixture or type(evidence) is not dict:
+        fail("fixture_invalid")
+    digest_value(residence_review_sha256)
+    policy_sha = policy_digest(payload)
+    source_sha = detailed_candidate_source_digest(fixture=fixture, evidence=evidence, attachment_sha256=policy_sha)
+    context = evidence.get(GEOGRAPHIC_CONTEXT)
+    if type(context) is not dict or evidence.get("withdrawn", False) is not False:
+        fail("geographic_policy_source_mismatch")
+    if (context["source_version"] != fixture.source_version
+            or evidence.get("version", fixture.source_version) != fixture.source_version
+            or context["policy"]["id"] != str(fixture.policy_id) or context["policy"]["sha256"] != policy_sha):
+        fail("geographic_policy_source_mismatch")
+    answers = evidence["answers"]
+    validate_household_declaration_shape(answers["household"]["members"],
+                                         authorized_member_ids=fixture.authorized_member_ids)
+    validate_frozen_geographic_context(evidence, answers=answers, policy=SimpleNamespace(
+        pk=fixture.policy_id, revision=integer(context["policy"]["revision"], 1),
+        version=context["policy"]["version"], policy_sha256=policy_sha, policy_payload=payload),
+        questionnaire_revision=integer(context["questionnaire_revision"], 1), source_version=fixture.source_version)
+    household = context["household"]
+    if (integer(fixture.adults, 1), integer(fixture.children)) != (
+            household["resident_adults"], household["resident_dependents"]):
+        fail("geographic_monetary_household_mismatch")
+    if (type(fixture.students) is not tuple or not fixture.students or len(fixture.students) > fixture.children
+            or any(type(student) is not SubmittedAidStudent for student in fixture.students)):
+        fail("fixture_invalid")
+    students = sorted(fixture.students, key=lambda student: str(uuid_value(student.selection_id)))
+    if [str(student.selection_id) for student in students] != context["tuition_selection_ids"]:
+        fail("selection_mismatch")
+    cost = allocated_family_education_cost(plan, tuple(student.grade_band_code for student in students),
+        tuple(student.allocated_sibling_discount_cents for student in students))
+    return sha256(canonical({"schema": "fictional-geographic-monetary-source-v1",
+        "policy_sha256": policy_sha, "source_sha256": source_sha, GEOGRAPHIC_CONTEXT: context,
+        "fixture_id": str(uuid_value(fixture.fixture_id)), "fixture_revision": integer(fixture.fixture_revision, 1),
+        "context_source_id": str(uuid_value(fixture.context_source_id)),
+        "context_source_revision": integer(fixture.context_source_revision, 1),
+        "member_ids": list(fixture.authorized_member_ids), "plan": asdict(plan),
+        "tuition": [{"selection_id": str(student.selection_id), "grade": student.grade_band_code,
+                     "discount_cents": student.allocated_sibling_discount_cents} for student in students],
+        "net_tuition_cents": integer(cost.net_tuition_cents), "residence_review_sha256": residence_review_sha256,
+        "monetary_basis": _monetary_basis_payload(basis, evidence)})).hexdigest()
+
+
+def evaluate_geographic_monetary_candidate(*, payload, fixture, evidence, plan, basis, residence_review_sha256,
+                                           expected_fixture_sha256, expected_policy_sha256, at):
+    """Calculate a household need preview after independently authorized review.
+
+    The stored server-owned fixture must contain fresh need assertions for
+    every selected student, each binding the identical monetary source. No
+    award or submitted assessment is created; the existing runtime hold stays.
+    """
+    try:
+        digest_value(expected_fixture_sha256)
+        digest_value(expected_policy_sha256)
+        if not compare_digest(fixture_digest(fixture), expected_fixture_sha256):
+            fail("fixture_changed")
+        if not compare_digest(policy_digest(payload), expected_policy_sha256):
+            fail("geographic_policy_source_mismatch")
+        source_sha = geographic_monetary_source_digest(payload=payload, fixture=fixture, evidence=evidence,
+            plan=plan, basis=basis, residence_review_sha256=residence_review_sha256)
+        instant(at)
+        if not instant(fixture.context_observed_at) <= instant(fixture.context_verified_at) <= at:
+            fail("fixture_invalid")
+        integer(fixture.context_verified_by_user_id, 1)
+        context_stale = fixture.context_observed_at + timedelta(seconds=payload["context_max_age_seconds"]) <= at
+        for student in fixture.students:
+            if (type(student.buckets) is not tuple or len(student.buckets) != len(BUCKETS)
+                    or any(type(row) is not SubmittedAidBucketEvidence for row in student.buckets)
+                    or {row.bucket for row in student.buckets} != set(BUCKETS)):
+                fail("evidence_invalid")
+            for row in student.buckets:
+                if row.state in ("ready", "ineligible"):
+                    integer(row.verified_by_user_id, 1)
+            need = next(row for row in student.buckets if row.bucket == "need")
+            state, _ = _evidence_state(need, rule=payload["bucket_rules"]["need"], fixture=fixture,
+                documents={row["id"] for row in evidence["documents"]}, at=at, context_stale=context_stale)
+            if (state != "ready" or need.source_sha256 != source_sha
+                    or set(need.document_ids) != set(basis.document_ids)):
+                fail("geographic_financial_evidence_required")
+        treatment = published_detailed_treatment(payload, school_id=fixture.school_id, academic_year_id=fixture.academic_year_id)
+        profile = evidence["answers"]["financial_profile"]
+        totals = project_detailed_finances(profile=profile, policy=treatment,
+            expected_policy_sha256=payload["detailed_treatment_sha256"], school_id=str(fixture.school_id),
+            academic_year_id=str(fixture.academic_year_id),
+            sources_distinct=profile.get("circumstances", {}).get("sources_distinct") == "YES")
+        if (totals.income_cents, totals.assets_cents, totals.deductible_liabilities_cents) != (
+                basis.income_cents, basis.assets_cents, basis.deductible_liabilities_cents):
+            fail("geographic_monetary_totals_mismatch")
+        attachment = payload["geographic"]
+        context = evidence[GEOGRAPHIC_CONTEXT]
+        select_geographic_allowance(attachment, school_id=fixture.school_id, academic_year_id=fixture.academic_year_id,
+                                    context=context, on=at.date())
+        terms, _, _ = published_geographic_basis(attachment, school_id=fixture.school_id, academic_year_id=fixture.academic_year_id)
+        table = FictionalLivingAllowanceTable(terms.regional.dataset_version, terms.regional.dataset_year,
+            tuple(FictionalLivingAllowance(*row) for row in attachment["aggregate_rows"]))
+        students = fixture.students
+        cost = allocated_family_education_cost(plan, tuple(student.grade_band_code for student in students),
+            tuple(student.allocated_sibling_discount_cents for student in students))
+        return calculate_geographic_need(inputs=FictionalRegionalNeedInput(context["residence"]["hud_reference"]["area"],
+            fixture.adults, fixture.children, True, basis.income_cents, basis.assets_cents,
+            basis.deductible_liabilities_cents, cost.net_tuition_cents), table=table, policy=terms,
+            school_id=str(fixture.school_id), academic_year_id=str(fixture.academic_year_id),
+            expected_policy_sha256=attachment["terms_sha256"], on=at.date(),
+            breakdowns=tuple(_component_row(row) for row in attachment["components"]),
+            taxes=basis.taxes, additional=basis.additional)
+    except SubmittedAidError:
+        raise
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise SubmittedAidError("submitted_aid_geographic_calculation_unavailable") from None
