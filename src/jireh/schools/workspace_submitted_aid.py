@@ -29,6 +29,15 @@ _ASSESSMENT_MESSAGES = {
         "An approved geographic assessment policy is required for this evidence.",
     "submitted_aid_detailed_policy_assessment_held": "Detailed assessment is unavailable for this application.",
     "submitted_aid_detailed_policy_source_mismatch": "The current school policy does not match the saved detailed financial evidence.",
+    "submitted_aid_geographic_residence_required": "A residential ZIP is required for this policy.",
+    "submitted_aid_geographic_residence_review_required": "The current residential evidence requires school review.",
+    "submitted_aid_geographic_policy_source_mismatch": "The geographic policy does not match this saved application revision.",
+    "submitted_aid_geographic_hud_dataset_mismatch": "No matching housing reference is available for this case.",
+    "submitted_aid_geographic_policy_out_of_period": "The geographic policy is outside its effective dates.",
+    "submitted_aid_geographic_household_allowance_unavailable": "No approved allowance covers this household composition.",
+    "submitted_aid_geographic_review_pending": "The school must review the evidence for this geographic assessment.",
+    "submitted_aid_geographic_financial_evidence_required":
+        "The geographic inputs are ready. The financial amounts still require authorized evidence.",
 }
 
 
@@ -101,6 +110,15 @@ def aid_readback(projection):
     names = {row["selection_id"]: f'{row["first_name"]} {row["last_name"]}' for row in students}
     current_assessments = {str(view["assessment"].pk): view["current"] for view in projection["assessments"]}
     residence_source = projection["residence_review_source"]
+    geographic = projection["geographic_policy_admission"]
+    reason = projection["assessment_unavailable_reason"]
+    message = _ASSESSMENT_MESSAGES.get(reason)
+    if geographic is not None:
+        message = (f"Fictional annual housing and included utilities {_money(geographic['housing_annual_cents'])}. "
+                   f"Total annual living allowance {_money(geographic['allowance_annual_cents'])}. "
+                   "The financial amounts still require authorized evidence.")
+    if message is None and reason and reason.startswith("submitted_aid_geographic_"):
+        message = "The geographic policy or its source data are unavailable for this case."
     history = [{**_decision(entry["decision"]), "kind": entry["kind"],
                 "student_name": names[str(entry["decision"].selection_id)],
                 "source_version": entry["source_version"], "policy_version": entry["policy_version"],
@@ -109,10 +127,11 @@ def aid_readback(projection):
     return {"application_id": str(original.application_id), "submission_id": str(original.pk),
             "source_version": projection["source_version"], "withdrawn": projection["withdrawn"],
             "geographic_summary": projection["geographic_summary"],
+            "geographic_policy_admission": geographic,
             "residence_review": {**residence_source, "action_id": str(uuid4())} if residence_source else None,
             "current_policy": _policy(projection["current_policy"]), "can_assess": projection["can_assess"],
-            "assessment_unavailable_reason": projection["assessment_unavailable_reason"],
-            "assessment_unavailable_message": _ASSESSMENT_MESSAGES.get(projection["assessment_unavailable_reason"]),
+            "assessment_unavailable_reason": reason,
+            "assessment_unavailable_message": message,
             "assessment": _assessment(projection["assessment"]),
             "assessments": [_assessment(view) for view in projection["assessments"]],
             "students": students, "history": history,

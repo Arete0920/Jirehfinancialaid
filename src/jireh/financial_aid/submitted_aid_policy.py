@@ -29,6 +29,8 @@ PERMISSIONS = {"configure": "configure_synthetic_aid_policy", "assess": "assess_
                "decide": "decide_synthetic_student_aid"}
 MAX_CENTS = 9223372036854775807
 DETAILED_POLICY_SCHEMA = "synthetic-submitted-aid-policy-v3"
+GEOGRAPHIC_POLICY_SCHEMA = "synthetic-submitted-aid-policy-v4"
+DETAILED_POLICY_SCHEMAS = (DETAILED_POLICY_SCHEMA, GEOGRAPHIC_POLICY_SCHEMA)
 _SECTIONS = ("income", "assets", "liabilities", "expenses")
 _ROUNDING = ("FLOOR", "HALF_UP", "CEILING")
 
@@ -102,7 +104,7 @@ def published_detailed_treatment(payload, *, school_id, academic_year_id):
     """Resolve the exact staged treatment against its persisted school/year."""
     from .detailed_financial_treatment import detailed_treatment_from_payload
 
-    if type(payload) is not dict or payload.get("schema") != DETAILED_POLICY_SCHEMA:
+    if type(payload) is not dict or payload.get("schema") not in DETAILED_POLICY_SCHEMAS:
         fail("detailed_policy_required")
     uuid_value(school_id)
     uuid_value(academic_year_id)
@@ -121,6 +123,18 @@ def published_detailed_treatment(payload, *, school_id, academic_year_id):
 
 
 def validate_policy(payload):
+    if type(payload) is dict and payload.get("schema") == GEOGRAPHIC_POLICY_SCHEMA:
+        from .submitted_geographic_policy import published_geographic_basis
+
+        if payload.get("calculation_version") != "fictional-geographic-need-v1" or "geographic" not in payload:
+            fail("geographic_policy_attachment_invalid")
+        base = {key: value for key, value in payload.items() if key != "geographic"}
+        base.update(schema=DETAILED_POLICY_SCHEMA, calculation_version="synthetic-arithmetic-v3")
+        validate_policy(base)
+        binding = base["detailed_treatment"]
+        published_geographic_basis(payload["geographic"], school_id=uuid_string(binding["school_id"]),
+                                   academic_year_id=uuid_string(binding["academic_year_id"]))
+        return deepcopy(payload)
     if type(payload) is dict and payload.get("schema") == DETAILED_POLICY_SCHEMA:
         if (payload.get("calculation_version") != "synthetic-arithmetic-v3"
                 or "detailed_treatment" not in payload or "detailed_treatment_sha256" not in payload):
@@ -230,7 +244,7 @@ def project_questionnaire_policy(payload, *, member_ids):
         tuple(tuple(financial["categories"][section]) for section in _SECTIONS),
         member_ids,
         detailed_treatment_sha256=(approved["detailed_treatment_sha256"]
-                                   if approved["schema"] == DETAILED_POLICY_SCHEMA else None),
+                                   if approved["schema"] in DETAILED_POLICY_SCHEMAS else None),
     )
     return policy, date.fromisoformat(financial["balance_date"])
 
@@ -256,7 +270,7 @@ def validate_detailed_policy_attachment(payload, *, parent_policy_payload, paren
     for value in (expected_parent_sha256, expected_attachment_sha256,
                   payload["parent_policy_sha256"], payload["treatment_sha256"]):
         digest_value(value)
-    if (type(parent_policy_payload) is not dict or parent_policy_payload.get("schema") == DETAILED_POLICY_SCHEMA
+    if (type(parent_policy_payload) is not dict or parent_policy_payload.get("schema") in DETAILED_POLICY_SCHEMAS
             or uuid_string(payload["parent_policy_id"]) != parent_policy_id
             or payload["parent_policy_sha256"] != expected_parent_sha256
             or policy_digest(parent_policy_payload) != expected_parent_sha256):
@@ -281,7 +295,7 @@ def household_cost_supported(payload, student_count):
     validate_policy(payload)
     if type(student_count) is not int or student_count < 1:
         fail("integer_invalid")
-    if payload["schema"] == DETAILED_POLICY_SCHEMA:
+    if payload["schema"] in DETAILED_POLICY_SCHEMAS:
         return False  # Staged intake only; submitted assessment remains held.
     return payload["schema"] == "synthetic-submitted-aid-policy-v2" or student_count <= 2
 

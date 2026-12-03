@@ -112,7 +112,7 @@ def _valid_household(adults, children):
     return type(adults) is int and adults >= 1 and type(children) is int and children >= 0
 
 
-def _living_allowance(table, policy, inputs):
+def _living_allowance_index(table, policy):
     if (
         type(table) is not FictionalLivingAllowanceTable
         or not _valid_identifier(table.dataset_version)
@@ -146,6 +146,11 @@ def _living_allowance(table, policy, inputs):
     if sha256(payload.encode("ascii")).hexdigest() != policy.dataset_sha256:
         _reject("regional_need_dataset_digest_mismatch")
 
+    return allowances
+
+
+def _living_allowance(table, policy, inputs):
+    allowances = _living_allowance_index(table, policy)
     key = (inputs.region_code, inputs.adults, inputs.children)
     if key not in allowances:
         _reject("regional_need_allowance_unavailable")
