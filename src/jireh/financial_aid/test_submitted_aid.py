@@ -1561,9 +1561,15 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 with self.assertRaisesRegex(SubmittedAidError, "geographic_assessment_persistence_held"):
                     record_submitted_assessment(**args)
             with self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_ASSESSMENT_ACCEPTANCE=True):
-                with patch("jireh.runtime.restricted_admission.restricted_profile_requested", return_value=True):
-                    with self.assertRaises(Http404):
+                from jireh.runtime.restricted_transition_client import RestrictedTransitionUnavailable
+
+                # An unconfigured restricted profile is rejected before case
+                # authorization. Keep the established runtime failure contract.
+                with patch("jireh.runtime.restricted_admission.restricted_profile_requested", return_value=True), \
+                        patch("jireh.runtime.restricted_admission.restricted_profile_configured", return_value=False):
+                    with self.assertRaises(RestrictedTransitionUnavailable):
                         record_submitted_assessment(**args)
+                self.assertFalse(SyntheticSubmittedAssessment.objects.filter(submission=submitted).exists())
                 persisted = record_submitted_assessment(**args)
                 self.assertEqual(record_submitted_assessment(**args).pk, persisted.pk)
                 self.assertEqual(persisted.result_payload["schema"], "synthetic-submitted-assessment-v4")
