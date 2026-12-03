@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 from hashlib import sha256
 from hmac import compare_digest
+import json
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -26,7 +27,7 @@ from .regional_need import (
 from .submitted_aid_policy import (
     BUCKETS, GEOGRAPHIC_POLICY_SCHEMA, SubmittedAidBucketEvidence, SubmittedAidError, SubmittedAidFixture,
     SubmittedAidStudent, _evidence_state, canonical, detailed_candidate_source_digest, digest_value, exact, fail,
-    fixture_digest, instant, integer, policy_digest, published_detailed_treatment, uuid_value, version,
+    fixture_digest, instant, integer, policy_digest, published_detailed_treatment, uuid_string, uuid_value, version,
 )
 
 
@@ -212,6 +213,73 @@ def _monetary_basis_payload(basis, evidence, terms):
             "document_ids": sorted(ids), "taxes": taxes, "additional": additional,
             "deduction_documents": [reviewed[item] for item in sorted(reviewed)],
             "financial_components": [asdict(row) for row in basis.financial_components]}
+
+
+def geographic_monetary_basis_payload(*, payload, fixture, evidence, basis):
+    """Canonical JSON-compatible review inputs for a future encrypted record."""
+    terms, _, _ = published_geographic_basis(payload["geographic"], school_id=fixture.school_id,
+        academic_year_id=fixture.academic_year_id)
+    return json.loads(canonical(_monetary_basis_payload(basis, evidence, terms)))
+
+
+def geographic_monetary_basis_from_payload(value, *, payload, fixture, evidence):
+    """Reconstruct the exact reviewed input contract, never grant authority."""
+    exact(value, ("income_cents", "assets_cents", "deductible_liabilities_cents", "document_ids",
+                  "taxes", "additional", "deduction_documents", "financial_components"))
+    for name in ("document_ids", "taxes", "additional", "deduction_documents", "financial_components"):
+        if type(value[name]) is not list:
+            fail("geographic_monetary_basis_invalid")
+
+    def deduction(row):
+        exact(row, ("source_item_id", "category", "annual_cents"))
+        version(row["source_item_id"])
+        if type(row["category"]) is not str:
+            fail("geographic_monetary_basis_invalid")
+        try:
+            category = ExpenseCategory(row["category"])
+        except ValueError:
+            fail("geographic_monetary_basis_invalid")
+        return ApprovedDeduction(row["source_item_id"], category, integer(row["annual_cents"]))
+
+    bindings = []
+    for row in value["deduction_documents"]:
+        exact(row, ("source_item_id", "document_id", "document_sha256"))
+        version(row["source_item_id"])
+        digest_value(row["document_sha256"])
+        bindings.append(GeographicDeductionDocument(row["source_item_id"], uuid_string(row["document_id"]),
+                                                   row["document_sha256"]))
+    components = []
+    for row in value["financial_components"]:
+        exact(row, ("group", "row_index", "fields", "income_cents", "assets_cents",
+                    "deductible_liabilities_cents"))
+        version(row["group"])
+        if row["row_index"] is not None:
+            integer(row["row_index"])
+        if type(row["fields"]) is not list or not row["fields"]:
+            fail("geographic_monetary_basis_invalid")
+        fields = []
+        for field in row["fields"]:
+            if type(field) is not list or len(field) != 3:
+                fail("geographic_monetary_basis_invalid")
+            name, state, amount = field
+            version(name)
+            if state == "VALUE":
+                integer(amount)
+            elif state not in ("DECLARED_ABSENT", "NOT_APPLICABLE", "ATTESTED_NOT_APPLICABLE") or amount is not None:
+                fail("geographic_monetary_basis_invalid")
+            fields.append((name, state, amount))
+        components.append(DetailedFinancialComponent(row["group"], row["row_index"], tuple(fields),
+            integer(row["income_cents"]), integer(row["assets_cents"]),
+            integer(row["deductible_liabilities_cents"])))
+    basis = ReviewedGeographicMonetaryBasis(
+        integer(value["income_cents"]), integer(value["assets_cents"]),
+        integer(value["deductible_liabilities_cents"]), tuple(uuid_string(item) for item in value["document_ids"]),
+        tuple(deduction(row) for row in value["taxes"]), tuple(deduction(row) for row in value["additional"]),
+        tuple(bindings), tuple(components))
+    normalized = geographic_monetary_basis_payload(payload=payload, fixture=fixture, evidence=evidence, basis=basis)
+    if not compare_digest(canonical(value), canonical(normalized)):
+        fail("geographic_monetary_basis_invalid")
+    return basis
 
 
 def geographic_monetary_source_digest(*, payload, fixture, evidence, plan, basis, residence_review_sha256):
