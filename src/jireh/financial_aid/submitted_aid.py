@@ -664,11 +664,41 @@ def _preview_submitted_geographic_candidate(*, user, school_id, academic_year_id
     return result
 
 
-def _evaluate_bound_assessment(*, policy, fixture, source, original, key, at, writing=False):
+def _require_geographic_persistence():
+    from jireh.runtime.restricted_admission import restricted_profile_requested
+
+    if restricted_profile_requested() or _restricted_client() is not None:
+        raise Http404()
+    if getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_ASSESSMENT_ACCEPTANCE", False) is not True:
+        fail("geographic_assessment_persistence_held")
+
+
+def _evaluate_bound_assessment(*, policy, fixture, source, original, key, at, writing=False,
+                               geographic_basis=None, geographic_review=None):
     payload = policy.policy_payload
     if payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA:
-        _geographic_policy_admission(original, source, policy, key, at)
-        fail("geographic_financial_evidence_required")
+        from .submitted_aid_policy import evaluate_geographic_assessment_candidate, replay_geographic_assessment_candidate
+
+        if writing:
+            _geographic_policy_admission(original, source, policy, key, at)
+        if (geographic_basis is None) == (geographic_review is None):
+            fail("geographic_financial_evidence_required")
+        if writing:
+            _require_geographic_persistence()
+        proof = _residence_review(original, source, key)
+        if proof is None or proof.created_at > at or proof.effective_on > at.date():
+            fail("geographic_residence_review_required")
+        inputs = dict(payload=payload, fixture=fixture, evidence=source, plan=policy.plan.as_plan(),
+            residence_review_sha256=proof.evidence_authenticator, expected_fixture_sha256=fixture_digest(fixture),
+            expected_policy_sha256=policy.policy_sha256, at=at, catalog=_catalog())
+        candidate = (evaluate_geographic_assessment_candidate(**inputs, basis=geographic_basis)
+                     if geographic_review is None else
+                     replay_geographic_assessment_candidate(**inputs, review=geographic_review))
+        # Persist a distinct result schema. The nonpersistent preview cannot be
+        # inserted as a submitted record or used for an award.
+        return candidate.result | {"schema": "synthetic-submitted-assessment-v4"}, candidate.valid_until, candidate.derived
+    if geographic_basis is not None or geographic_review is not None:
+        fail("geographic_policy_required")
     if payload["schema"] != DETAILED_POLICY_SCHEMA:
         if writing and "financial_profile" in source["answers"]:
             fail("detailed_policy_source_mismatch")
@@ -714,9 +744,11 @@ def _assessment_evidence(row, key, *, configured=False):
         fail("source_changed")
     if row.assessed_at < (source["decision"].created_at if source["decision"] else original.created_at):
         fail("time_invalid")
+    if type(data["derived"]) is not dict:
+        fail("integrity_failed")
     result, valid_until, derived = _evaluate_bound_assessment(
         policy=policy, fixture=fixture, source=source, original=original, key=key,
-        at=row.assessed_at, writing=configured)
+        at=row.assessed_at, writing=configured, geographic_review=data["derived"].get("geographic_review"))
     if (canonical(result) != canonical(row.result_payload) or canonical(result) != canonical(data["result"])
             or canonical(derived) != canonical(data["derived"]) or row.valid_until != valid_until):
         fail("integrity_failed")
@@ -805,6 +837,8 @@ def _decision_checks(row, key):
     app = original.application
     _require_audits(app.school_id, app.academic_year_id, except_decision=row.pk)
     assessment = _assessment(row.assessment_id, original)
+    if assessment.policy.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA:
+        fail("geographic_award_integration_held")
     result = _assessment_evidence(assessment, key)
     state = _effective(original, key)
     head = _policy_head(app.school_id, app.academic_year_id)
@@ -930,7 +964,7 @@ def record_synthetic_aid_policy(*, user, school_id, academic_year_id, plan_id, a
 @transaction.atomic
 def record_submitted_assessment(*, user, school_id, academic_year_id, application_id, action_id,
                                 expected_source_version, policy_id, fixture_id, expected_fixture_revision,
-                                expected_fixture_digest, key=None):
+                                expected_fixture_digest, key=None, monetary_basis=None):
     _enabled()
     _, current, grant = _actor(user, school_id, PERMISSIONS["assess"])
     app, original = _case(school_id, academic_year_id, application_id)
@@ -949,6 +983,11 @@ def record_submitted_assessment(*, user, school_id, academic_year_id, applicatio
         fail("source_changed")
     if original.plan_id is None or original.plan_id != policy.plan_id:
         fail("plan_mismatch")
+    geographic = policy.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA
+    if geographic and monetary_basis is not None:
+        _require_geographic_persistence()
+    if not geographic and monetary_basis is not None:
+        fail("geographic_policy_required")
     prior = SyntheticSubmittedAssessment.objects.filter(action_id=action_id).select_related("submission__application", "policy__plan").first()
     if prior is not None:
         if (prior.submission_id != original.pk or prior.actor_user_id != current.pk or prior.source_version != expected_source_version
@@ -957,7 +996,17 @@ def record_submitted_assessment(*, user, school_id, academic_year_id, applicatio
         captured = _assessment_plaintext(prior, key)
         if not compare_digest(captured["fixture_digest"], expected_fixture_digest):
             fail("action_conflict")
-        _assessment_evidence(prior, key)
+        if geographic:
+            from .submitted_geographic_policy import geographic_monetary_basis_payload
+
+            _require_geographic_persistence()
+            if monetary_basis is None:
+                fail("geographic_financial_evidence_required")
+            reviewed = geographic_monetary_basis_payload(payload=policy.policy_payload,
+                fixture=_registry_fixture(fixture_id), evidence=state, basis=monetary_basis)
+            if canonical(reviewed) != canonical(captured["derived"]["geographic_review"]["basis"]):
+                fail("action_conflict")
+        _assessment_evidence(prior, key, configured=geographic)
         return prior
     fixture = _registry_fixture(fixture_id)
     selected_digest = fixture_digest(fixture)
@@ -969,7 +1018,8 @@ def record_submitted_assessment(*, user, school_id, academic_year_id, applicatio
         action_id=action_id, fixture_id=fixture_id, fixture_revision=fixture.fixture_revision, assessed_at=now)
     _fixture_binding(fixture, row, original)
     result, row.valid_until, derived = _evaluate_bound_assessment(
-        policy=policy, fixture=fixture, source=state, original=original, key=key, at=now, writing=True)
+        policy=policy, fixture=fixture, source=state, original=original, key=key, at=now, writing=True,
+        geographic_basis=monetary_basis)
     row.result_payload = result
     verifier_bindings = _capture_verifier_bindings(fixture, original)
     plain = canonical({"schema": "synthetic-submitted-assessment-evidence-v1", "fixture": fixture_json(fixture),
@@ -1007,6 +1057,8 @@ def record_student_bucket_decision(*, user, school_id, academic_year_id, applica
         fail("bucket_invalid")
     plain_reason = _reason(reason)
     assessment = _assessment(assessment_id, original)
+    if assessment.policy.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA:
+        fail("geographic_award_integration_held")
     prior_action = SyntheticStudentAidDecision.objects.filter(action_id=action_id).select_related("submission__application", "assessment__policy").first()
     if prior_action is not None:
         if (prior_action.submission_id != original.pk or prior_action.assessment_id != assessment_id
@@ -1058,10 +1110,17 @@ def _assessment_view(row, state, head, key):
 
 @transaction.atomic
 def read_submitted_assessment(*, user, school_id, academic_year_id, application_id, assessment_id, key=None):
-    _actor(user, school_id)
+    _, current, _ = _actor(user, school_id)
     _, original = _case(school_id, academic_year_id, application_id)
     key = _key(key)
-    return _assessment_view(_assessment(assessment_id, original), _effective(original, key),
+    assessment = _assessment(assessment_id, original)
+    if assessment.policy.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA:
+        from jireh.runtime.restricted_admission import restricted_profile_requested
+
+        if restricted_profile_requested() or _restricted_client() is not None:
+            raise Http404()
+        _not_family(current, original)
+    return _assessment_view(assessment, _effective(original, key),
         _policy_head(school_id, academic_year_id), key)
 
 
@@ -1125,7 +1184,10 @@ def _case_projection(original, user, key, *, director):
     state = _effective(original, key)
     head = _policy_head(app.school_id, app.academic_year_id)
     assessments = [_assessment_view(row, state, head, key) for row in SyntheticSubmittedAssessment.objects.select_related(
-        "submission__application", "policy__plan").filter(submission=original).order_by("-created_at", "-pk")]
+        "submission__application", "policy__plan").filter(submission=original).exclude(
+            policy__policy_payload__schema=GEOGRAPHIC_POLICY_SCHEMA).order_by("-created_at", "-pk")]
+    # Internal geographic acceptance records are not exposed through the
+    # existing family/director decision projection until award integration.
     latest = assessments[0] if assessments else None
     rows = list(_latest(app.school_id, app.academic_year_id).filter(submission=original))
     by_slot = {(row.selection_id, row.bucket): row for row in rows}

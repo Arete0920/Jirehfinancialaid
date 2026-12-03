@@ -1168,7 +1168,7 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                             expected_fixture_revision=fixture.fixture_revision,
                             expected_fixture_digest=fixture_digest(fixture))
                     self.assertFalse(SyntheticSubmittedAssessment.objects.filter(submission=submitted).exists())
-                    self._exercise_geographic_monetary_preview(
+                    persisted = self._exercise_geographic_monetary_preview(
                         director_scope, scope, submitted, record, frozen, member_ids, tax_document,
                         residence_document, residence_review)
                     with self.assertRaisesRegex(SubmittedAidError, "geographic_policy_out_of_period"):
@@ -1178,6 +1178,9 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                     historical = snapshot_evidence(submitted, key)["geographic_context"]
                     self.assertEqual(historical["policy"]["id"], str(record.pk))
                     self.assertNotEqual(historical["policy"]["sha256"], replacement.policy_sha256)
+                    historical_assessment = read_submitted_assessment(**director_scope, assessment_id=persisted.pk)
+                    self.assertFalse(historical_assessment["current"])
+                    self.assertEqual(historical_assessment["totals"]["recommendation_cents"], 290000)
                     return
                 self._exercise_residence_review(director_scope, scope, submitted, residence_document, tax_document,
                                                 answers, policy, key)
@@ -1542,6 +1545,83 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             preview(reviewed, basis, user=self.fixture["director_b"])
         with self._successor_clock():
             self.assertFalse(read_director_aid_decisions(**director_scope)["can_assess"])
+
+        # Persistence must follow actual policy/submission/receipt creation
+        # times; use a fresh verifier observation in the active fixture period.
+        persisted_at = timezone.now()
+        fresh = replace(allocated, context_observed_at=persisted_at, context_verified_at=persisted_at,
+            students=tuple(replace(student, buckets=tuple(replace(row, observed_at=persisted_at,
+                verified_at=persisted_at) for row in student.buckets)) for student in allocated.students))
+        fresh = pin(fresh, basis)
+        args = dict(director_scope, action_id=uuid4(), expected_source_version=1, policy_id=record.pk,
+            fixture_id=fresh.fixture_id, expected_fixture_revision=fresh.fixture_revision,
+            expected_fixture_digest=fixture_digest(fresh), monetary_basis=basis)
+        with self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES={fresh.fixture_id: fresh}):
+            with self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_ASSESSMENT_ACCEPTANCE=False):
+                with self.assertRaisesRegex(SubmittedAidError, "geographic_assessment_persistence_held"):
+                    record_submitted_assessment(**args)
+            with self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_ASSESSMENT_ACCEPTANCE=True):
+                from jireh.runtime.restricted_transition_client import RestrictedTransitionUnavailable
+
+                # An unconfigured restricted profile is rejected before case
+                # authorization. Keep the established runtime failure contract.
+                with patch("jireh.runtime.restricted_admission.restricted_profile_requested", return_value=True), \
+                        patch("jireh.runtime.restricted_admission.restricted_profile_configured", return_value=False):
+                    with self.assertRaises(RestrictedTransitionUnavailable):
+                        record_submitted_assessment(**args)
+                self.assertFalse(SyntheticSubmittedAssessment.objects.filter(submission=submitted).exists())
+                persisted = record_submitted_assessment(**args)
+                self.assertEqual(record_submitted_assessment(**args).pk, persisted.pk)
+                self.assertEqual(persisted.result_payload["schema"], "synthetic-submitted-assessment-v4")
+                self.assertEqual(persisted.result_payload["household_recommendation_cents"], 290000)
+                with self.assertRaisesRegex(SubmittedAidError, "action_conflict"):
+                    record_submitted_assessment(**(args | {"monetary_basis": replace(
+                        basis, taxes=(replace(basis.taxes[0], annual_cents=0),))}))
+                with self.assertRaisesRegex(SubmittedAidError, "source_changed"):
+                    record_submitted_assessment(**(args | {"expected_source_version": 2}))
+                with self.assertRaises((PermissionDenied, Http404)):
+                    record_submitted_assessment(**(args | {"user": family_scope["user"]}))
+                with self.assertRaisesRegex(SubmittedAidError, "geographic_award_integration_held"):
+                    record_student_bucket_decision(**director_scope, action_id=uuid4(), assessment_id=persisted.pk,
+                        selection_id=UUID(submitted.selection_ids[0]), bucket="need", expected_revision=0,
+                        amount_cents=10000, reason="Fictional award must remain held")
+        with self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES={},
+                           JIREH_SYNTHETIC_GEOGRAPHIC_ASSESSMENT_ACCEPTANCE=False):
+            view = read_submitted_assessment(**director_scope, assessment_id=persisted.pk)
+            self.assertTrue(view["ready"])
+            self.assertEqual(view["totals"]["recommendation_cents"], 290000)
+            self.assertIsNone(read_director_aid_decisions(**director_scope)["assessment"])
+            self.assertIsNone(read_family_aid_decisions(**family_scope)["assessment"])
+            with self.assertRaises((PermissionDenied, Http404)):
+                read_submitted_assessment(**(director_scope | {"user": family_scope["user"]}),
+                                          assessment_id=persisted.pk)
+        self.assertEqual(SyntheticSubmittedAssessment.objects.filter(submission=submitted).count(), 1)
+        self.assertNotIn(b"8600000", bytes(persisted.evidence_ciphertext))
+        self.assertFalse(SyntheticStudentAidDecision.objects.filter(assessment=persisted).exists())
+        if connection.vendor == "postgresql":
+            from importlib import import_module
+            from django.apps import apps
+            from django.db.migrations.exceptions import IrreversibleError
+
+            migration = import_module("jireh.financial_aid.migrations.0031_geographic_assessment_records")
+            with self.assertRaisesRegex(IrreversibleError, "Retain geographic assessment history"):
+                migration.restore_guards(apps, connection.schema_editor())
+            with connection.cursor() as cursor:
+                sql = "SELECT jireh_sub_assessment_result_valid(%s::jsonb,%s::jsonb,%s::jsonb,%s::jsonb)"
+                values = [json.dumps(persisted.result_payload), json.dumps(record.policy_payload),
+                          json.dumps(record.plan.plan_payload), json.dumps(submitted.selection_ids)]
+                cursor.execute(sql, values)
+                self.assertTrue(cursor.fetchone()[0])
+                for schema in ("fictional-geographic-submitted-candidate-v1", "synthetic-submitted-assessment-v3"):
+                    cursor.execute(sql, [json.dumps(persisted.result_payload | {"schema": schema}), *values[1:]])
+                    self.assertFalse(cursor.fetchone()[0])
+            # Bypass Django model hooks to exercise the independent award guard.
+            with self.assertRaisesRegex(IntegrityError, "Geographic award integration remains held"), transaction.atomic():
+                SyntheticStudentAidDecision.objects.bulk_create([SyntheticStudentAidDecision(
+                    submission=submitted, assessment=persisted, selection_id=UUID(submitted.selection_ids[0]),
+                    bucket="need", revision=1, amount_cents=10000, actor_user_id=persisted.actor_user_id,
+                    actor_grant_id=persisted.actor_grant_id, action_id=uuid4(), reason_ciphertext=b"x" * 29)])
+        return persisted
 
     def _successor_clock(self):
         from datetime import datetime, timezone as utc_timezone
