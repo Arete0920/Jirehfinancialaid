@@ -1359,7 +1359,7 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
 
         from .detailed_financial_treatment import DetailedFinancialComponent
         from .geographic_need import ApprovedDeduction, ExpenseCategory
-        from .submitted_aid import preview_submitted_geographic_need
+        from .submitted_aid import preview_submitted_geographic_assessment, preview_submitted_geographic_need
         from .submitted_geographic_policy import (
             GeographicDeductionDocument, ReviewedGeographicMonetaryBasis, geographic_monetary_source_digest,
         )
@@ -1391,12 +1391,13 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 replace(row, source_sha256=source_sha, document_ids=monetary.document_ids)
                 if row.bucket == "need" else row for row in student.buckets)) for student in source.students))
 
-        def preview(source, monetary, **changes):
+        def preview(source, monetary, *, assessment=False, **changes):
             args = dict(director_scope, expected_source_version=1, policy_id=record.pk, fixture_id=source.fixture_id,
                 expected_fixture_revision=source.fixture_revision, expected_fixture_digest=fixture_digest(source),
                 monetary_basis=monetary)
             with self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES={source.fixture_id: source}), self._successor_clock():
-                return preview_submitted_geographic_need(**(args | changes))
+                evaluator = preview_submitted_geographic_assessment if assessment else preview_submitted_geographic_need
+                return evaluator(**(args | changes))
 
         reviewed = pin(base, basis)
         result = preview(reviewed, basis)
@@ -1405,6 +1406,41 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         self.assertEqual(result.available_income_cents, 5076000)
         self.assertEqual(result.income_contribution_cents, 507600)
         self.assertEqual(result.unmet_tuition_cents, 1992400)
+        # Allocation is explicitly reviewed; the calculation never chooses
+        # how the household's unmet tuition is distributed among students.
+        allocated = replace(base, students=tuple(replace(student, allocated_need_cents=996200)
+                                                 for student in base.students))
+        assessed = pin(allocated, basis)
+        candidate = preview(assessed, basis, assessment=True)
+        self.assertEqual(candidate.result["schema"], "fictional-geographic-submitted-candidate-v1")
+        self.assertTrue(candidate.requires_school_authorization)
+        self.assertTrue(candidate.result["ready"])
+        self.assertEqual(candidate.result["household_recommendation_cents"], 290000)
+        self.assertEqual(candidate.derived["geographic_need"]["unmet_tuition_cents"], 1992400)
+        self.assertEqual(candidate.derived["financial_totals"],
+                         {"income": 8600000, "assets": 370000, "liabilities": 380000, "expenses": 0})
+        for student in candidate.result["students"]:
+            self.assertEqual({row["bucket"]: row["recommendation_cents"] for row in student["buckets"]},
+                             {"need": 100000, "mission": 10000, "marketing": 0, "merit": 15000, "hardship": 20000})
+        self.assertEqual(candidate.valid_until, at + timedelta(minutes=30))
+        # A previously pinned need assertion cannot authorize a different split.
+        shifted = replace(assessed, students=(replace(assessed.students[0], allocated_need_cents=996201),
+                                             replace(assessed.students[1], allocated_need_cents=996199)))
+        with self.assertRaisesRegex(SubmittedAidError, "geographic_financial_evidence_required"):
+            preview(shifted, basis, assessment=True)
+        with self.assertRaisesRegex(SubmittedAidError, "need_allocation_invalid"):
+            preview(reviewed, basis, assessment=True)
+        unresolved_student = replace(assessed.students[-1], buckets=tuple(
+            replace(row, state="unverified", verified_at=None, verified_by_user_id=None, basis_cents=None)
+            if row.bucket == "merit" else row for row in assessed.students[-1].buckets))
+        unresolved = preview(replace(assessed, students=(*assessed.students[:-1], unresolved_student)),
+                             basis, assessment=True)
+        self.assertFalse(unresolved.result["ready"])
+        self.assertIsNone(unresolved.result["household_recommendation_cents"])
+        self.assertTrue(all(row["recommendation_cents"] is None
+                            for student in unresolved.result["students"] for row in student["buckets"]))
+        with self.assertRaises((PermissionDenied, Http404)):
+            preview(assessed, basis, assessment=True, user=family_scope["user"])
         zero = replace(basis, taxes=(replace(basis.taxes[0], annual_cents=0),))
         zero_result = preview(pin(base, zero), zero)
         self.assertEqual(zero_result.taxes_cents, 0)

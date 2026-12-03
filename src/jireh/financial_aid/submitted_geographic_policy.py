@@ -256,14 +256,15 @@ def geographic_monetary_source_digest(*, payload, fixture, evidence, plan, basis
         tuple(student.allocated_sibling_discount_cents for student in students))
     terms, _, _ = published_geographic_basis(payload["geographic"], school_id=fixture.school_id,
         academic_year_id=fixture.academic_year_id)
-    return sha256(canonical({"schema": "fictional-geographic-monetary-source-v3",
+    return sha256(canonical({"schema": "fictional-geographic-monetary-source-v4",
         "policy_sha256": policy_sha, "source_sha256": source_sha, GEOGRAPHIC_CONTEXT: context,
         "fixture_id": str(uuid_value(fixture.fixture_id)), "fixture_revision": integer(fixture.fixture_revision, 1),
         "context_source_id": str(uuid_value(fixture.context_source_id)),
         "context_source_revision": integer(fixture.context_source_revision, 1),
         "member_ids": list(fixture.authorized_member_ids), "plan": asdict(plan),
         "tuition": [{"selection_id": str(student.selection_id), "grade": student.grade_band_code,
-                     "discount_cents": student.allocated_sibling_discount_cents} for student in students],
+                     "discount_cents": student.allocated_sibling_discount_cents,
+                      "allocated_need_cents": integer(student.allocated_need_cents)} for student in students],
         "net_tuition_cents": integer(cost.net_tuition_cents), "residence_review_sha256": residence_review_sha256,
         "monetary_basis": _monetary_basis_payload(basis, evidence, terms)})).hexdigest()
 
