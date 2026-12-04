@@ -7,6 +7,10 @@ on:
     paths:
       - ".github/workflows/browser-demo.yml"
       - ".github/workflows/release-bundle.yml"
+      - ".github/workflows/private-native-candidate.yml"
+      - "docs/PRIVATE_NATIVE_CALLER.yml"
+      - "docs/PRIVATE_NATIVE_CALLER_APPROVAL.sha256"
+      - "scripts/verify_private_release_authority.py"
       - "scripts/run_local_browser_demo.py"
       - "scripts/verify_local_browser_demo.py"
       - "scripts/verify_authenticated_customer_portal.py"
@@ -21,6 +25,10 @@ on:
     paths:
       - ".github/workflows/browser-demo.yml"
       - ".github/workflows/release-bundle.yml"
+      - ".github/workflows/private-native-candidate.yml"
+      - "docs/PRIVATE_NATIVE_CALLER.yml"
+      - "docs/PRIVATE_NATIVE_CALLER_APPROVAL.sha256"
+      - "scripts/verify_private_release_authority.py"
       - "scripts/run_local_browser_demo.py"
       - "scripts/verify_local_browser_demo.py"
       - "scripts/verify_authenticated_customer_portal.py"
