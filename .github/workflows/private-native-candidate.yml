@@ -29,7 +29,7 @@ jobs:
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
     steps:
-      - name: Admit only a private owner-controlled protected caller and current accepted source
+      - name: Admit only a private caller approved by protected source
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -40,24 +40,11 @@ jobs:
           test "$GITHUB_REF" = "refs/heads/main"
           test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          gh api "repos/$GITHUB_REPOSITORY" | jq -e '.private == true and .owner.login == "Arete0920"'
-          gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e --arg sha "$GITHUB_SHA" '.protected == true and .commit.sha == $sha'
           gh api repos/Arete0920/Jirehfinancialaid/branches/main | jq -e --arg sha "$SOURCE_SHA" '.protected == true and .commit.sha == $sha'
-          gh api "repos/Arete0920/Jirehfinancialaid/commits/$SOURCE_SHA/check-runs?per_page=100" > "$RUNNER_TEMP/jireh-source-checks.json"
-          python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          data = json.loads((Path(os.environ["RUNNER_TEMP"]) / "jireh-source-checks.json").read_text())
-          required = {"Python 3.12 contracts and repository hygiene", "Django 5.2 school and household database tests",
-                      "PostgreSQL 16 migrations and integrity evidence", "SonarCloud Code Analysis",
-                      "Synthetic localhost Chromium browser E2E", "Repository presentation and attribution"}
-          runs = data["check_runs"]
-          assert data["total_count"] == len(runs), "Incomplete exact-source check inventory"
-          for name in required:
-              matched = [r for r in runs if r["name"] == name]
-              assert len(matched) == 1 and matched[0]["head_sha"] == os.environ["SOURCE_SHA"] and matched[0]["status"] == "completed" and matched[0]["conclusion"] == "success", name
-          print("Exact protected-source engineering checks: PASS")
-          PY
+          authority="$(mktemp "$RUNNER_TEMP/jireh-authority.XXXXXXXX.py")"
+          gh api "repos/Arete0920/Jirehfinancialaid/contents/scripts/verify_private_release_authority.py?ref=$SOURCE_SHA" --jq '.content' | base64 --decode > "$authority"
+          python3 "$authority" --runner --caller-repo "$GITHUB_REPOSITORY" --caller-sha "$GITHUB_SHA" --source-sha "$SOURCE_SHA"
+          rm -f "$authority"
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: "3.12"
@@ -645,9 +632,12 @@ jobs:
           set -euo pipefail
           test "$GITHUB_REPOSITORY_OWNER" = "Arete0920"
           test "$GITHUB_REPOSITORY" != "Arete0920/Jirehfinancialaid"
-          gh api "repos/$GITHUB_REPOSITORY" | jq -e '.private == true and .owner.login == "Arete0920"'
-          gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e --arg sha "$GITHUB_SHA" '.protected == true and .commit.sha == $sha'
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           gh api repos/Arete0920/Jirehfinancialaid/branches/main | jq -e --arg sha "$SOURCE_SHA" '.protected == true and .commit.sha == $sha'
+          authority="$(mktemp "$RUNNER_TEMP/jireh-authority.XXXXXXXX.py")"
+          gh api "repos/Arete0920/Jirehfinancialaid/contents/scripts/verify_private_release_authority.py?ref=$SOURCE_SHA" --jq '.content' | base64 --decode > "$authority"
+          python3 "$authority" --runner --caller-repo "$GITHUB_REPOSITORY" --caller-sha "$GITHUB_SHA" --source-sha "$SOURCE_SHA"
+          rm -f "$authority"
           work="$RUNNER_TEMP/jireh-libpq-evidence"
           grep -qx "OK" "$work/report/offline-https-journey-results.txt"
           sha256sum --strict -c "$work/report/experimental-candidate-archive-sha256.txt"
