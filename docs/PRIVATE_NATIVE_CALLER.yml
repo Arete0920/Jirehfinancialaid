@@ -53,11 +53,13 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/jireh-private-release.yml@refs/heads/main"
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
-          gh api "repos/$GITHUB_REPOSITORY" | jq -e '.private == true and .owner.login == "Arete0920"'
-          gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e --arg sha "$GITHUB_SHA" '.protected == true and .commit.sha == $sha'
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           gh api repos/Arete0920/Jirehfinancialaid/branches/main | jq -e --arg sha "$SOURCE_SHA" '.protected == true and .commit.sha == $sha'
+          authority="$(mktemp "$RUNNER_TEMP/jireh-authority.XXXXXXXX.py")"
+          gh api "repos/Arete0920/Jirehfinancialaid/contents/scripts/verify_private_release_authority.py?ref=$SOURCE_SHA" --jq '.content' | base64 --decode > "$authority"
+          python3 "$authority" --runner --caller-repo "$GITHUB_REPOSITORY" --caller-sha "$GITHUB_SHA" --source-sha "$SOURCE_SHA"
+          rm -f "$authority"
+          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           test "$DISCLOSURE_APPROVED" = true
           [[ "$ARCHIVE_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
       - name: Download exact retained archive
@@ -79,11 +81,13 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/jireh-private-release.yml@refs/heads/main"
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
-          gh api "repos/$GITHUB_REPOSITORY" | jq -e '.private == true and .owner.login == "Arete0920"'
-          gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e --arg sha "$GITHUB_SHA" '.protected == true and .commit.sha == $sha'
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           gh api repos/Arete0920/Jirehfinancialaid/branches/main | jq -e --arg sha "$SOURCE_SHA" '.protected == true and .commit.sha == $sha'
+          authority="$(mktemp "$RUNNER_TEMP/jireh-authority.XXXXXXXX.py")"
+          gh api "repos/Arete0920/Jirehfinancialaid/contents/scripts/verify_private_release_authority.py?ref=$SOURCE_SHA" --jq '.content' | base64 --decode > "$authority"
+          python3 "$authority" --runner --caller-repo "$GITHUB_REPOSITORY" --caller-sha "$GITHUB_SHA" --source-sha "$SOURCE_SHA"
+          rm -f "$authority"
+          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           test "$DISCLOSURE_APPROVED" = true
           umask 077
           archive="$RUNNER_TEMP/jireh-signing-candidate/candidate.tar.gz"
@@ -118,7 +122,7 @@ jobs:
       ARCHIVE_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
       SIGNATURE_ARTIFACT_ID: ${{ needs.sign.outputs.signature_artifact_id }}
     steps:
-      - name: Admit only the protected private verifier
+      - name: Admit only the approved private verifier
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -130,11 +134,13 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/jireh-private-release.yml@refs/heads/main"
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
-          gh api "repos/$GITHUB_REPOSITORY" | jq -e '.private == true and .owner.login == "Arete0920"'
-          gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e --arg sha "$GITHUB_SHA" '.protected == true and .commit.sha == $sha'
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           gh api repos/Arete0920/Jirehfinancialaid/branches/main | jq -e --arg sha "$SOURCE_SHA" '.protected == true and .commit.sha == $sha'
+          authority="$(mktemp "$RUNNER_TEMP/jireh-authority.XXXXXXXX.py")"
+          gh api "repos/Arete0920/Jirehfinancialaid/contents/scripts/verify_private_release_authority.py?ref=$SOURCE_SHA" --jq '.content' | base64 --decode > "$authority"
+          python3 "$authority" --runner --caller-repo "$GITHUB_REPOSITORY" --caller-sha "$GITHUB_SHA" --source-sha "$SOURCE_SHA"
+          rm -f "$authority"
+          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           [[ "$ARCHIVE_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           [[ "$SIGNATURE_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
       - name: Independently download the archive
@@ -171,11 +177,13 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/jireh-private-release.yml@refs/heads/main"
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
-          gh api "repos/$GITHUB_REPOSITORY" | jq -e '.private == true and .owner.login == "Arete0920"'
-          gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e --arg sha "$GITHUB_SHA" '.protected == true and .commit.sha == $sha'
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           gh api repos/Arete0920/Jirehfinancialaid/branches/main | jq -e --arg sha "$SOURCE_SHA" '.protected == true and .commit.sha == $sha'
+          authority="$(mktemp "$RUNNER_TEMP/jireh-authority.XXXXXXXX.py")"
+          gh api "repos/Arete0920/Jirehfinancialaid/contents/scripts/verify_private_release_authority.py?ref=$SOURCE_SHA" --jq '.content' | base64 --decode > "$authority"
+          python3 "$authority" --runner --caller-repo "$GITHUB_REPOSITORY" --caller-sha "$GITHUB_SHA" --source-sha "$SOURCE_SHA"
+          rm -f "$authority"
+          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           umask 077
           source="$GITHUB_WORKSPACE/trusted-source"
           test "$(git -C "$source" rev-parse HEAD)" = "$SOURCE_SHA"
@@ -194,13 +202,21 @@ jobs:
           verify() {
             python "$verifier" "$1" --bundle "$bundle" --cosign "$signer" \
               --sha256 "$ARCHIVE_SHA256" --source "$SOURCE_SHA" --tree "$tree" \
-              --workflow-sha "$GITHUB_WORKFLOW_SHA" --identity "$2"
+              --workflow-sha "$3" --identity "$2"
           }
           mkdir -m 700 "$RUNNER_TEMP/jireh-authentication-receipt"
-          verify "$archive" "$identity" > "$RUNNER_TEMP/jireh-authentication-receipt/authentication.json"
+          verify "$archive" "$identity" "$GITHUB_WORKFLOW_SHA" > "$RUNNER_TEMP/jireh-authentication-receipt/authentication.json"
           jq -e '.result == "AUTHENTICATED_PACKAGE_ONLY" and .commercial_release_authorized == false' "$RUNNER_TEMP/jireh-authentication-receipt/authentication.json"
-          if verify "$archive" "https://github.com/Arete0920/wrong-identity/.github/workflows/jireh-private-release.yml@refs/heads/main"; then
+          if verify "$archive" "https://github.com/Arete0920/wrong-identity/.github/workflows/jireh-private-release.yml@refs/heads/main" "$GITHUB_WORKFLOW_SHA"; then
             echo "Incorrect signer accepted" >&2
+            exit 1
+          else
+            test "$?" -eq 2
+          fi
+          wrong_sha="0000000000000000000000000000000000000000"
+          test "$wrong_sha" != "$GITHUB_WORKFLOW_SHA"
+          if verify "$archive" "$identity" "$wrong_sha"; then
+            echo "Unapproved workflow commit accepted" >&2
             exit 1
           else
             test "$?" -eq 2
@@ -208,7 +224,7 @@ jobs:
           modified="$RUNNER_TEMP/jireh-modified-negative-control.tar.gz"
           cp "$archive" "$modified"
           printf 'x' >> "$modified"
-          if verify "$modified" "$identity"; then
+          if verify "$modified" "$identity" "$GITHUB_WORKFLOW_SHA"; then
             echo "Altered archive accepted" >&2
             exit 1
           else
@@ -228,11 +244,13 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/jireh-private-release.yml@refs/heads/main"
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
-          gh api "repos/$GITHUB_REPOSITORY" | jq -e '.private == true and .owner.login == "Arete0920"'
-          gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e --arg sha "$GITHUB_SHA" '.protected == true and .commit.sha == $sha'
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           gh api repos/Arete0920/Jirehfinancialaid/branches/main | jq -e --arg sha "$SOURCE_SHA" '.protected == true and .commit.sha == $sha'
+          authority="$(mktemp "$RUNNER_TEMP/jireh-authority.XXXXXXXX.py")"
+          gh api "repos/Arete0920/Jirehfinancialaid/contents/scripts/verify_private_release_authority.py?ref=$SOURCE_SHA" --jq '.content' | base64 --decode > "$authority"
+          python3 "$authority" --runner --caller-repo "$GITHUB_REPOSITORY" --caller-sha "$GITHUB_SHA" --source-sha "$SOURCE_SHA"
+          rm -f "$authority"
+          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
       - name: Retain independent authentication receipt
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
