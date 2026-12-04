@@ -3,8 +3,10 @@ from datetime import timedelta
 from uuid import uuid4
 
 from django.contrib.sessions.backends.db import SessionStore as DefaultSessionStore
+from django.contrib.sessions.middleware import SessionMiddleware
 from django.contrib.sessions.models import Session
-from django.test import TestCase, override_settings
+from django.http import HttpResponse
+from django.test import RequestFactory, TestCase, override_settings
 from django.utils import timezone
 
 from jireh.runtime.restricted_customer_sessions import SessionStore as CustomerSessionStore
@@ -98,6 +100,49 @@ class RestrictedSessionIsolationTests(TestCase):
                 self.assertFalse(own_model.objects.filter(session_key=new_key).exists())
                 self.assertEqual(other_store(session_key=old_key).load(), {"fictional_probe": "other-preserved"})
                 self.assertEqual(DefaultSessionStore(session_key=old_key).load(), {"fictional_probe": "default-preserved"})
+
+    @override_settings(
+        SESSION_COOKIE_AGE=900, SESSION_EXPIRE_AT_BROWSER_CLOSE=True,
+        SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_DOMAIN=None,
+        SESSION_COOKIE_PATH="/", SESSION_SAVE_EVERY_REQUEST=False,
+    )
+    def test_browser_close_cookie_preserves_explicit_database_expiry(self):
+        for surface, model, store_class in (
+            ("customer", RestrictedCustomerSession, CustomerSessionStore),
+            ("operator", RestrictedOperatorSession, OperatorSessionStore),
+        ):
+            for expiry in (900, 300):
+                with self.subTest(surface=surface, expiry=expiry), override_settings(
+                    SESSION_ENGINE=f"jireh.runtime.restricted_{surface}_sessions",
+                    SESSION_COOKIE_NAME=f"__Host-jireh_{surface}",
+                ):
+                    request = RequestFactory().get("/", secure=True)
+                    middleware = SessionMiddleware(lambda request: HttpResponse())
+                    middleware.process_request(request)
+                    request.session["fictional_probe"] = surface
+                    request.session.set_expiry(expiry)
+                    before = timezone.now()
+                    response = middleware.process_response(request, HttpResponse())
+                    after = timezone.now()
+
+                    cookie = response.cookies[f"__Host-jireh_{surface}"]
+                    self.assertEqual(cookie["max-age"], "")
+                    self.assertEqual(cookie["expires"], "")
+                    self.assertEqual(cookie["domain"], "")
+                    self.assertEqual(cookie["path"], "/")
+                    self.assertTrue(cookie["secure"])
+                    self.assertTrue(cookie["httponly"])
+                    self.assertEqual(cookie["samesite"], "Lax")
+
+                    row = model.objects.get(session_key=cookie.value)
+                    self.assertGreaterEqual(row.expire_date, before + timedelta(seconds=expiry))
+                    self.assertLessEqual(row.expire_date, after + timedelta(seconds=expiry))
+                    self.assertEqual(store_class(session_key=cookie.value).load()["fictional_probe"], surface)
+                    model.objects.filter(session_key=cookie.value).update(
+                        expire_date=timezone.now() - timedelta(seconds=1),
+                    )
+                    self.assertEqual(store_class(session_key=cookie.value).load(), {})
 
     def test_expiry_cleanup_stays_in_its_surface_table(self):
         key = uuid4().hex
