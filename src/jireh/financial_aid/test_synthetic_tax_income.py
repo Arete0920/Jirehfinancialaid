@@ -158,6 +158,14 @@ class SyntheticSeparateTaxIncomeTests(TaxIncomeFixture, TestCase):
 class SyntheticTaxPaymentTests(TaxIncomeFixture, TestCase):
     include_payment_review = True
 
+    def test_unamended_return_preserves_existing_download_label(self):
+        from jireh.schools.workspace_tax_review import _document_groups
+
+        case = self.read_case()
+        returned = next(form for form in case.forms if form.source.field == "FORM_1040_LINE_1A")
+        _, documents = _document_groups(case)[0]
+        self.assertIn((returned.source.document_id, "Form 1040"), documents)
+
     def test_joint_payment_review_rounds_withholding_once_and_reads_authenticated_receipt(self):
         receipt = self.record_income()
         self.assertEqual(receipt.comparison.status, "MATCH")
@@ -295,6 +303,19 @@ class AmendedTaxFixture(TaxIncomeFixture):
 
 @override_settings(**TAX_INCOME_SETTINGS)
 class SyntheticAmendedTaxTests(AmendedTaxFixture, TestCase):
+    def test_amended_download_labels_distinguish_original_adjustment_and_current_return(self):
+        from jireh.schools.workspace_tax_review import _document_groups
+
+        case = self.read_case()
+        forms = {form.source.field: form for form in case.forms}
+        _, documents = _document_groups(case)[0]
+        for field, label in (
+            ("FORM_1040_SUPERSEDED", "Original Form 1040 (superseded)"),
+            ("FORM_1040X", "Form 1040-X (amendment comparison)"),
+            ("FORM_1040_LINE_1A", "Current Form 1040 (corrected)"),
+        ):
+            self.assertIn((forms[field].source.document_id, label), documents)
+
     def test_amendment_matches_and_only_current_return_lines_can_be_used(self):
         case = self.read_case()
         forms = {form.source.field: form for form in case.forms}

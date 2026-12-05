@@ -25,7 +25,7 @@ from .workspace_submitted_aid import _money, _scope
 
 _FORM_LABELS = {
     "FORM_W2_BOX_1": "Form W-2",
-    "FORM_1040_LINE_1A": "Current Form 1040",
+    "FORM_1040_LINE_1A": "Form 1040",
     "FORM_1040_SUPERSEDED": "Original Form 1040 (superseded)",
     "FORM_1040X": "Form 1040-X (amendment comparison)",
     "SCHEDULE_1": "Schedule 1",
@@ -61,10 +61,14 @@ def _document_groups(case):
     for status, members in units:
         documents = []
         w2_count = 0
+        amended = any(form.source.field == "FORM_1040_SUPERSEDED"
+                      and form.source.member_ids == members for form in case.forms)
         for form in case.forms:
             if not set(form.source.member_ids) <= set(members):
                 continue
             label = _FORM_LABELS[form.source.field]
+            if amended and form.source.field == "FORM_1040_LINE_1A":
+                label = "Current Form 1040 (corrected)"
             if form.source.field == "FORM_W2_BOX_1":
                 w2_count += 1
                 label = f"{label} ({w2_count})"
