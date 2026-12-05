@@ -269,28 +269,34 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
         [[str(form.source.logical_form_id), str(form.source.document_id), form.source.document_revision,
           form.source.document_sha256, form.source.field, [str(member) for member in form.source.member_ids],
           form.amount_cents, form.amount_format] for form in forms]])).hexdigest()
-    return SubmittedTaxWageCase(scope, digest, forms), reviewer, grant
+    return SubmittedTaxWageCase(scope, digest, forms), reviewer, grant, policy
 
 
 @transaction.atomic
 def read_submitted_tax_wage_case(**scope):
     """Return a school-reviewer-only projection, without object keys or file bytes."""
-    case, _, _ = _review_case(**scope)
+    case, _, _, _ = _review_case(**scope)
     return case
 
 
-@transaction.atomic
-def compare_submitted_tax_wages(*, expected_review_digest, confirmed, **scope):
-    """Explicitly confirm and compare the exact current case, without writing an approval."""
-    case, reviewer, grant = _review_case(**scope)
+def _require_confirmation(case, expected_review_digest, confirmed):
     if (confirmed is not True or type(expected_review_digest) is not str
             or fullmatch(r"[0-9a-f]{64}", expected_review_digest) is None
             or not compare_digest(expected_review_digest, case.review_digest)):
         _deny("tax_wage_review_changed")
-    at = timezone.now()
+
+
+def _compare_case(case, reviewer, grant, at):
     reviews = tuple(ReviewedTaxWage(form.source, form.amount_cents, form.amount_format,
                                    reviewer.pk, grant.pk, at, "DOCUMENT_REVIEWED") for form in case.forms)
     return reconcile_tax_wages(scope=case.scope, expected_sources=tuple(form.source for form in case.forms),
         reviews=reviews, inventory_complete=True, ordinary_line1a_applicable=True,
         reviewed_no_w2_member_ids=(), current_reviewers=((reviewer.pk, grant.pk),),
         earliest_review_at=at, at=at)
+
+@transaction.atomic
+def compare_submitted_tax_wages(*, expected_review_digest, confirmed, **scope):
+    """Explicitly confirm and compare the exact current case, without writing an approval."""
+    case, reviewer, grant, _ = _review_case(**scope)
+    _require_confirmation(case, expected_review_digest, confirmed)
+    return _compare_case(case, reviewer, grant, timezone.now())
