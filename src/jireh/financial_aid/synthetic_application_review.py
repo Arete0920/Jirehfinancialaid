@@ -82,7 +82,14 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
                  academic_year_id=academic_year_id)
     fixtures = {"FICTIONAL_TAX": _ALLOWED_FIXTURES, RESIDENCE_FIXTURE_CATEGORY: (_RESIDENCE_FIXTURE,)}
     for row in active:
-        if read_synthetic_document(**scope, document_id=row.pk, backend=_backend()) not in fixtures.get(row.category, ()):
+        data = read_synthetic_document(**scope, document_id=row.pk, backend=_backend())
+        if row.category == "FICTIONAL_TAX_WAGE":
+            from .synthetic_tax_wage_documents import scoped_tax_wage_fixture_matches
+
+            valid = scoped_tax_wage_fixture_matches(draft, answers, data)
+        else:
+            valid = data in fixtures.get(row.category, ())
+        if not valid:
             raise FictionalReviewError("review_document_unverified")
     reasons = []
     from jireh.runtime.customer_contributor_sessions import independent_contributor_review_required
