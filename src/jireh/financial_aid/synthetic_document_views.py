@@ -51,11 +51,12 @@ _POLICY = SyntheticDocumentPolicy(
 )
 
 
-def _fictional_pdf(label=b"JIREH FICTIONAL SAMPLE - NOT A TAX RECORD", *, corrected=False):
+def _fictional_pdf(label=b"JIREH FICTIONAL SAMPLE - NOT A TAX RECORD", *, corrected=False, extra_lines=()):
     """Generate a fixed PDF without personal or financial data."""
     if corrected:
         label = b"JIREH FICTIONAL SAMPLE CORRECTED - NOT A TAX RECORD"
-    stream = b"BT /F1 12 Tf 40 730 Td (" + label + b") Tj ET"
+    stream = (b"BT /F1 12 Tf 40 730 Td (" + label + b") Tj"
+              + b"".join(b" 0 -18 Td (" + line + b") Tj" for line in extra_lines) + b" ET")
     objects = (
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -104,7 +105,13 @@ class _FixtureOnlyScanner:
     """Never represent this allowlist test double as a malware scanner."""
 
     def scan(self, data):
-        return type(data) is bytes and (data in _ALLOWED_FIXTURES or data == _RESIDENCE_FIXTURE)
+        if type(data) is not bytes:
+            return False
+        if data in _ALLOWED_FIXTURES or data == _RESIDENCE_FIXTURE:
+            return True
+        from .synthetic_tax_wage_documents import configured_tax_wage_fixture_matches
+
+        return configured_tax_wage_fixture_matches(data)
 
 
 @lru_cache(maxsize=1)
