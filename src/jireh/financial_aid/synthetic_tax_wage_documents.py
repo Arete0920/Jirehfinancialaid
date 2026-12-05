@@ -9,6 +9,7 @@ authority. The restricted runtime remains closed to this workflow.
 from dataclasses import dataclass
 from hashlib import sha256
 from hmac import compare_digest
+from re import fullmatch
 from uuid import UUID, uuid5
 
 from django.conf import settings
@@ -282,6 +283,7 @@ def compare_submitted_tax_wages(*, expected_review_digest, confirmed, **scope):
     """Explicitly confirm and compare the exact current case, without writing an approval."""
     case, reviewer, grant = _review_case(**scope)
     if (confirmed is not True or type(expected_review_digest) is not str
+            or fullmatch(r"[0-9a-f]{64}", expected_review_digest) is None
             or not compare_digest(expected_review_digest, case.review_digest)):
         _deny("tax_wage_review_changed")
     at = timezone.now()
