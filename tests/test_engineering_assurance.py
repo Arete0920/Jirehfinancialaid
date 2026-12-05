@@ -1,7 +1,11 @@
 """Offline regression coverage for exact-commit assurance evidence."""
 
 import importlib.util
+import os
 from pathlib import Path
+import subprocess
+import tempfile
+import textwrap
 import unittest
 
 _PATH = Path(__file__).resolve().parents[1] / "scripts/engineering_assurance.py"
@@ -111,3 +115,45 @@ class EngineeringAssuranceTests(unittest.TestCase):
         for repo, sha in (("example/../x", self.sha), (self.repo, "main"), ("a/..", self.sha)):
             with self.subTest(repo=repo, sha=sha), self.assertRaises(ValueError):
                 assurance.validate_identity(repo, sha)
+
+    def test_workflow_uses_one_source_for_checkout_tests_and_report(self):
+        workflow = (_PATH.parents[1] / ".github/workflows/engineering-assurance.yml").read_text(encoding="utf-8")
+        self.assertEqual(workflow.count("SOURCE_SHA:"), 1)
+        self.assertIn("SOURCE_SHA: ${{ github.event_name == 'workflow_dispatch' && github.sha || "
+                      "github.event.workflow_run.head_sha }}", workflow)
+        self.assertIn("ref: ${{ env.SOURCE_SHA }}", workflow)
+        self.assertIn("name: engineering-assurance-${{ env.SOURCE_SHA }}", workflow)
+        self.assertLess(workflow.index("ref: ${{ env.SOURCE_SHA }}"),
+                        workflow.index("name: Verify immutable source identity"))
+        self.assertLess(workflow.index("name: Verify immutable source identity"),
+                        workflow.index("python -m unittest discover"))
+        self.assertLess(workflow.index('test "$(git rev-parse --verify HEAD)" = "$SOURCE_SHA"'),
+                        workflow.index('--sha "$SOURCE_SHA"'))
+
+    def test_workflow_checkout_guard_rejects_wrong_or_invalid_source(self):
+        workflow = (_PATH.parents[1] / ".github/workflows/engineering-assurance.yml").read_text(encoding="utf-8")
+        guard = workflow.split("- name: Verify immutable source identity\n", 1)[1]
+        guard = textwrap.dedent(guard.split("run: |\n", 1)[1].split("      - ", 1)[0])
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=directory, check=True,
+                                      capture_output=True, text=True).stdout.strip()
+
+            git("init", "-q")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "--allow-empty", "-qm", "original")
+            original = git("rev-parse", "HEAD")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "--allow-empty", "-qm", "successor")
+            successor = git("rev-parse", "HEAD")
+            for checked_out, requested, succeeds in (
+                (successor, successor, True), (successor, original, False),
+                (original, original, True), (original, successor, False),
+                (original, "", False), (original, "main", False),
+            ):
+                with self.subTest(checked_out=checked_out, requested=requested):
+                    git("checkout", "--detach", checked_out)
+                    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", guard],
+                                            cwd=directory, env=os.environ | {"SOURCE_SHA": requested},
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, succeeds, result.stderr)
