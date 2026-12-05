@@ -26,24 +26,38 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    env:
+      SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: "3.12"
-      - run: python -m unittest discover -s tests -p 'test_engineering_assurance.py' -v
+      - name: Verify exact source and run assurance tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse --verify HEAD)"
+          test "$actual_sha" = "$SOURCE_SHA"
+          printf 'Verified source: %s\n' "$actual_sha"
+          python -m unittest discover -s tests -p 'test_engineering_assurance.py' -v
       - name: Collect read-only check evidence
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse --verify HEAD)"
+          test "$actual_sha" = "$SOURCE_SHA"
+          printf 'Verified source: %s\n' "$actual_sha"
           python scripts/engineering_assurance.py --repo "$GITHUB_REPOSITORY" --sha "$SOURCE_SHA"
           cat artifacts/assurance/engineering-assurance.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: engineering-assurance-${{ github.event.workflow_run.head_sha || github.sha }}
+          name: engineering-assurance-${{ env.SOURCE_SHA }}
           path: artifacts/assurance/
           retention-days: 14
           if-no-files-found: error
