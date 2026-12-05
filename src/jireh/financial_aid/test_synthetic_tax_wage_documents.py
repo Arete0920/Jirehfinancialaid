@@ -91,7 +91,8 @@ class SyntheticTaxWageDocumentTests(TaxWageDocumentFixture, TestCase):
             self.read_case(source_version=2)
 
     def test_confirmation_and_case_digest_checked(self):
-        for change in ({"confirmed": False}, {"expected_review_digest": "0" * 64}):
+        for change in ({"confirmed": False}, {"expected_review_digest": "0" * 64},
+                       {"expected_review_digest": "\u00e9" * 64}, {"expected_review_digest": None}):
             with self.subTest(change=change), self.assertRaisesRegex(
                     TaxWageReconciliationError, "^tax_wage_review_changed$"):
                 self.compare_case(**change)
