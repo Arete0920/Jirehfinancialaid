@@ -2,6 +2,7 @@
 from dataclasses import replace
 from uuid import UUID, uuid4
 
+from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from django.test import TestCase, override_settings
 
@@ -11,7 +12,10 @@ from .synthetic_tax_income import (
     FictionalTaxPaymentReturn, payment_line_comparisons, payment_return_lines, valid_income_pack,
 )
 from .synthetic_tax_wage_documents import _forms, store_fictional_tax_wage_document
-from .synthetic_tax_wage_receipts import read_current_tax_wage_review, record_submitted_tax_wage_review
+from .synthetic_tax_wage_receipts import (
+    TaxReviewLineReference, read_current_tax_review_lines, read_current_tax_wage_review,
+    record_submitted_tax_wage_review,
+)
 from .tax_wage_reconciliation import TaxWageReconciliationError
 from .test_synthetic_tax_wage_documents import TaxWageDocumentFixture, _SETTINGS
 from .test_submitted_aid import SubmittedAidFixtureMixin
@@ -70,6 +74,16 @@ class TaxIncomeFixture(TaxWageDocumentFixture):
         return record_submitted_tax_wage_review(**self.director_scope, source_version=1, action_id=uuid4(),
             expected_review_digest=self.read_case().review_digest, confirmed=True)
 
+    def line_reference(self, form, line):
+        source = form.source
+        return TaxReviewLineReference(source.logical_form_id, source.document_id, source.document_revision,
+                                      source.document_sha256, line)
+
+    def read_lines(self, receipt, references, **changes):
+        arguments = self.director_scope | {"source_version": 1, "receipt_id": receipt.receipt_id,
+            "expected_policy_id": receipt.policy_id, "references": references}
+        return read_current_tax_review_lines(**(arguments | changes))
+
 
 @override_settings(**TAX_INCOME_SETTINGS)
 class SyntheticTaxIncomeTests(TaxIncomeFixture, TestCase):
@@ -86,6 +100,12 @@ class SyntheticTaxIncomeTests(TaxIncomeFixture, TestCase):
             receipt_id=first.receipt_id), first)
         self.assertFalse(first.comparison.authorizes_assessment)
         self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+
+    def test_income_only_review_cannot_supply_complete_tax_evidence(self):
+        receipt = self.record_income()
+        form = next(form for form in self.read_case().forms if form.source.field == "FORM_1040_LINE_1A")
+        with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_review_incomplete$"):
+            self.read_lines(receipt, (self.line_reference(form, "11a"),))
 
     def test_wrong_year_and_duplicate_filing_members_fail_closed(self):
         unit, = self.pack.units
@@ -108,6 +128,12 @@ class SyntheticTaxIncomeTests(TaxIncomeFixture, TestCase):
 class SyntheticSeparateTaxIncomeTests(TaxIncomeFixture, TestCase):
     filing_status = "SEPARATE"
     reported_agi = 4849000
+
+    def test_discrepant_review_cannot_supply_financial_evidence(self):
+        receipt = self.record_income()
+        form = next(form for form in self.read_case().forms if form.source.field == "FORM_1040_LINE_1A")
+        with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_review_discrepancy$"):
+            self.read_lines(receipt, (self.line_reference(form, "11a"),))
 
     def test_separate_returns_keep_zero_wages_and_discrepancies_with_the_correct_filer(self):
         receipt = self.record_income()
@@ -142,6 +168,56 @@ class SyntheticTaxPaymentTests(TaxIncomeFixture, TestCase):
         self.assertFalse(receipt.comparison.authorizes_assessment)
         self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
         self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+
+    def test_current_receipt_binds_exact_lines_without_conflating_tax_and_payment(self):
+        receipt = self.record_income()
+        case = self.read_case()
+        returned = next(form for form in case.forms if form.source.field == "FORM_1040_LINE_1A")
+        w2 = next(form for form in case.forms if form.source.field == "FORM_W2_BOX_1")
+        references = tuple(self.line_reference(returned, line) for line in ("24", "25a", "35a", "37"))
+        references += (self.line_reference(w2, "Box 2"),)
+        binding = self.read_lines(receipt, references)
+        self.assertEqual(binding.scope, case.scope)
+        self.assertEqual(binding.receipt_id, receipt.receipt_id)
+        self.assertEqual(binding.policy_id, receipt.policy_id)
+        self.assertEqual(binding.review_digest, case.review_digest)
+        self.assertEqual(tuple(line.reported_cents for line in binding.lines), (300000, 250100, 40100, 0, 200049))
+        self.assertEqual(binding.lines[-1].amount_format, "EXACT_CENTS")
+        self.assertEqual(binding.lines[0].source, returned.source)
+        self.assertFalse(binding.authorizes_assessment)
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+
+    def test_line_reference_rejects_substitution_duplicates_and_wrong_policy(self):
+        receipt = self.record_income()
+        form = next(form for form in self.read_case().forms if form.source.field == "FORM_1040_LINE_1A")
+        reference = self.line_reference(form, "24")
+        for references in ((), [reference], (reference, reference),
+                (replace(reference, document_id=uuid4()),),
+                (replace(reference, logical_form_id=uuid4()),),
+                (replace(reference, document_revision=True),),
+                (replace(reference, document_revision=reference.document_revision + 1),),
+                (replace(reference, document_sha256="0" * 64),),
+                (replace(reference, line="Box 2"),)):
+            with self.subTest(references=references), self.assertRaisesRegex(TaxWageReconciliationError,
+                    "^tax_review_line_reference_invalid$"):
+                self.read_lines(receipt, references)
+        with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_review_policy_mismatch$"):
+            self.read_lines(receipt, (reference,), expected_policy_id=uuid4())
+
+    def test_line_binding_requires_current_receipt_and_original_reviewer(self):
+        receipt = self.record_income()
+        form = next(form for form in self.read_case().forms if form.source.field == "FORM_1040_LINE_1A")
+        reference = (self.line_reference(form, "24"),)
+        with self.assertRaises(Http404):
+            self.read_lines(receipt, reference, receipt_id=uuid4())
+        for user in (self.fixture["parent"], self.fixture["director_b"]):
+            with self.subTest(user=user.pk), self.assertRaises((PermissionDenied, Http404)):
+                self.read_lines(receipt, reference, user=user)
+        self.amend()
+        with self.assertRaisesRegex(TaxWageReconciliationError, "source_changed"):
+            self.read_lines(receipt, reference)
+        self.assertTrue(SyntheticTaxWageReview.objects.filter(pk=receipt.receipt_id).exists())
 
     def test_payment_pack_rejects_missing_or_invalid_withholding_and_return_values(self):
         unit, = self.pack.units
@@ -178,6 +254,15 @@ class SyntheticSeparateTaxPaymentTests(TaxIncomeFixture, TestCase):
         self.assertEqual(second.lines[-1].reported_cents, 20000)
         self.assertTrue(all(line.matches for unit in (first, second) for line in unit.lines))
         self.assertFalse(receipt.comparison.authorizes_assessment)
+
+    def test_separate_filing_line_binding_preserves_each_return_scope(self):
+        receipt = self.record_income()
+        first, second = tuple(form for form in self.read_case().forms if form.source.field == "FORM_1040_LINE_1A")
+        binding = self.read_lines(receipt, (self.line_reference(first, "24"), self.line_reference(second, "24")))
+        self.assertEqual(tuple(line.reported_cents for line in binding.lines), (300000, 20000))
+        self.assertEqual(binding.lines[0].source.member_ids, self.pack.units[0].member_ids)
+        self.assertEqual(binding.lines[1].source.member_ids, self.pack.units[1].member_ids)
+        self.assertFalse(binding.authorizes_assessment)
 
     def test_separate_return_cannot_omit_only_one_payment_review(self):
         first, second = self.pack.units

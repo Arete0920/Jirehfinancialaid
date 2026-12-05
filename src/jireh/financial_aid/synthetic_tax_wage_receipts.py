@@ -5,10 +5,11 @@ verification or assessment authorization. Current readback rechecks reviewer,
 scope, exact policy revision, frozen document bytes and receipt authentication.
 Historical records remain immutable. Restricted runtime and real-data intake stay closed.
 """
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone as utc_timezone
 from hmac import compare_digest, digest as hmac_digest
 from os import urandom
+from re import fullmatch
 from uuid import UUID
 
 from cryptography.exceptions import InvalidTag
@@ -22,7 +23,7 @@ from .submitted_aid import _key
 from .submitted_aid_policy import canonical
 from .synthetic_tax_income import TaxIncomeComparison
 from .synthetic_tax_wage_documents import _compare_case, _deny, _require_confirmation, _review_case
-from .tax_wage_reconciliation import TaxWageComparison
+from .tax_wage_reconciliation import TaxWageComparison, TaxWageScope, TaxWageSource
 
 
 _SCHEMA = "fictional-tax-wage-receipt-v1"
@@ -36,6 +37,35 @@ class TaxWageReviewReceipt:
     policy_id: UUID
     reviewed_at: datetime
     comparison: TaxWageComparison | TaxIncomeComparison
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class TaxReviewLineReference:
+    """A requested exact line, not a caller-asserted financial amount."""
+
+    logical_form_id: UUID
+    document_id: UUID
+    document_revision: int
+    document_sha256: str
+    line: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class TaxReviewLineEvidence:
+    source: TaxWageSource
+    line: str
+    reported_cents: int
+    amount_format: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class TaxReviewEvidenceBinding:
+    scope: TaxWageScope
+    receipt_id: UUID
+    policy_id: UUID
+    review_digest: str
+    lines: tuple[TaxReviewLineEvidence, ...]
+    authorizes_assessment: bool = field(default=False, init=False)
 
 
 def _identifier(value):
@@ -128,9 +158,7 @@ def record_submitted_tax_wage_review(*, action_id, expected_review_digest, confi
     return _receipt(row, case, reviewer, grant, policy)
 
 
-@transaction.atomic
-def read_current_tax_wage_review(*, receipt_id, **scope):
-    """Read only the original reviewer's still-current receipt; do not promote historical evidence."""
+def _current_case_receipt(receipt_id, **scope):
     _identifier(receipt_id)
     case, reviewer, grant, policy = _review_case(**scope)
     row = SyntheticTaxWageReview.objects.filter(pk=receipt_id, submission_id=case.scope.submission_id,
@@ -138,7 +166,69 @@ def read_current_tax_wage_review(*, receipt_id, **scope):
         source_version=case.scope.source_version, confirmation_digest=case.review_digest).first()
     if row is None:
         raise Http404()
-    return _receipt(row, case, reviewer, grant, policy)
+    return case, _receipt(row, case, reviewer, grant, policy)
+
+
+@transaction.atomic
+def read_current_tax_wage_review(*, receipt_id, **scope):
+    """Read only the original reviewer's still-current receipt; do not promote historical evidence."""
+    _, receipt = _current_case_receipt(receipt_id, **scope)
+    return receipt
+
+
+@transaction.atomic
+def read_current_tax_review_lines(*, receipt_id, expected_policy_id, references, **scope):
+    """Resolve explicit form lines from one current, complete fictional review.
+
+    This is a source-evidence bridge for a later policy-specific financial
+    review, not an assessment, tax deduction, or current-income calculation.
+    Prior-year tax totals, withholding, credits and refunds stay distinct.
+    Re-admit the frozen bytes and authenticate the original review before
+    returning any amount; never use values supplied by the caller.
+    """
+    _identifier(expected_policy_id)
+    case, receipt = _current_case_receipt(receipt_id, **scope)
+    if receipt.policy_id != expected_policy_id:
+        _deny("tax_review_policy_mismatch")
+    comparison = receipt.comparison
+    if type(comparison) is not TaxIncomeComparison:
+        _deny("tax_review_incomplete")
+    if comparison.status != "MATCH" or any(not line.matches for unit in comparison.filing_units
+                                              for line in unit.lines):
+        _deny("tax_review_discrepancy")
+    returns = tuple(form for form in case.forms if form.source.field == "FORM_1040_LINE_1A")
+    # The admitted fixture supplies all payment lines or none. Line 24
+    # distinguishes the complete payment-review schema from the older one.
+    if not case.units or len(returns) != len(case.units) or any("24" not in dict(form.lines) for form in returns):
+        _deny("tax_review_incomplete")
+    if type(references) is not tuple or not 1 <= len(references) <= 128:
+        _deny("tax_review_line_reference_invalid")
+    forms = {form.source.logical_form_id: form for form in case.forms}
+    seen = set()
+    resolved = []
+    for reference in references:
+        if type(reference) is not TaxReviewLineReference:
+            _deny("tax_review_line_reference_invalid")
+        _identifier(reference.logical_form_id)
+        _identifier(reference.document_id)
+        if (type(reference.document_revision) is not int or reference.document_revision < 1
+                or type(reference.document_sha256) is not str
+                or fullmatch(r"[0-9a-f]{64}", reference.document_sha256) is None
+                or type(reference.line) is not str or not 1 <= len(reference.line) <= 16):
+            _deny("tax_review_line_reference_invalid")
+        identity = (reference.logical_form_id, reference.line)
+        form = forms.get(reference.logical_form_id)
+        if (identity in seen or form is None or
+                (reference.document_id, reference.document_revision, reference.document_sha256) !=
+                (form.source.document_id, form.source.document_revision, form.source.document_sha256)):
+            _deny("tax_review_line_reference_invalid")
+        values = dict(form.lines)
+        if reference.line not in values:
+            _deny("tax_review_line_reference_invalid")
+        seen.add(identity)
+        resolved.append(TaxReviewLineEvidence(form.source, reference.line, values[reference.line], form.amount_format))
+    return TaxReviewEvidenceBinding(case.scope, receipt.receipt_id, receipt.policy_id, case.review_digest,
+                                    tuple(resolved))
 
 
 @transaction.atomic
