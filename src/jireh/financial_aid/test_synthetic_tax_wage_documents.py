@@ -98,6 +98,24 @@ class SyntheticTaxWageDocumentTests(TaxWageDocumentFixture, TestCase):
                 self.compare_case(**change)
         self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
 
+    def test_equal_policy_payload_republication_requires_new_confirmation(self):
+        prior = self.read_case()
+        policy = self.next_policy(self.payload)
+        current = self.read_case()
+        self.assertEqual(policy.policy_sha256, prior.scope.policy_sha256)
+        self.assertNotEqual(prior.review_digest, current.review_digest)
+        with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_review_changed$"):
+            self.compare_case(expected_review_digest=prior.review_digest)
+        self.assertEqual(self.compare_case().status, "MATCH")
+
+    def test_withdrawn_submission_invalidates_prior_confirmation(self):
+        prior = self.read_case()
+        self.amend(withdrawal=True)
+        with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_source_changed$"):
+            compare_submitted_tax_wages(**self.director_scope, source_version=1,
+                                       expected_review_digest=prior.review_digest, confirmed=True)
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+
     def test_missing_or_corrupt_document_fails_closed(self):
         with patch.object(_backend(), "get", return_value=b"incorrect fictional bytes"):
             with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_document_integrity_failed$"):
