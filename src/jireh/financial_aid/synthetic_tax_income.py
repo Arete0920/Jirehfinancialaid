@@ -31,6 +31,31 @@ class FictionalSchedule1:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class FictionalTaxPaymentReturn:
+    """Reported 2025 return amounts, not independently calculated tax liability."""
+
+    line22_cents: int
+    line23_cents: int
+    line24_cents: int
+    line25a_cents: int
+    line25b_cents: int
+    line25c_cents: int
+    line25d_cents: int
+    line26_cents: int
+    line32_cents: int
+    line33_cents: int
+    line34_cents: int
+    line35a_cents: int
+    line36_cents: int
+    line37_cents: int
+
+
+def payment_return_lines(returned):
+    return tuple((line, getattr(returned, f"line{line}_cents")) for line in (
+        "22", "23", "24", "25a", "25b", "25c", "25d", "26", "32", "33", "34", "35a", "36", "37"))
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class FictionalFilingUnit:
     status: str
     member_ids: tuple[UUID, ...]
@@ -39,6 +64,8 @@ class FictionalFilingUnit:
     schedule1: FictionalSchedule1
     schedule_c_net_cents: int
     schedule_e_pass_through_cents: int
+    payment_return: FictionalTaxPaymentReturn | None = None
+    w2_box2_cents: tuple[tuple[int, ...], ...] | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -85,6 +112,22 @@ def _whole_dollars(value, *, nonnegative=False):
     return type(value) is int and minimum <= value <= MAX_MONEY and value % 100 == 0
 
 
+def _valid_payments(unit):
+    if unit.payment_return is None:
+        return unit.w2_box2_cents is None
+    withholding = unit.w2_box2_cents
+    if (type(unit.payment_return) is not FictionalTaxPaymentReturn
+            or type(withholding) is not tuple or len(withholding) != len(unit.w2_box1_cents)
+            or not all(_whole_dollars(value, nonnegative=True)
+                       for _, value in payment_return_lines(unit.payment_return))):
+        return False
+    for wages, amounts in zip(unit.w2_box1_cents, withholding):
+        if (type(amounts) is not tuple or len(amounts) != len(wages)
+                or not all(type(amount) is int and 0 <= amount <= MAX_MONEY for amount in amounts)):
+            return False
+    return sum(amount for amounts in withholding for amount in amounts) <= MAX_MONEY - 50
+
+
 def _valid_unit(unit):
     if (type(unit) is not FictionalFilingUnit or type(unit.status) is not str
             or unit.status not in FILING_LABELS or type(unit.member_ids) is not tuple
@@ -100,7 +143,8 @@ def _valid_unit(unit):
                 or not all(type(wage) is int and 0 <= wage <= MAX_MONEY for wage in wages)):
             return False
     ret, schedule = unit.return_values, unit.schedule1
-    return (sum(wage for wages in unit.w2_box1_cents for wage in wages) <= MAX_MONEY - 50
+    return (_valid_payments(unit)
+            and sum(wage for wages in unit.w2_box1_cents for wage in wages) <= MAX_MONEY - 50
             and all(_whole_dollars(value, nonnegative=True) for value in (
                 ret.line1a_cents, ret.line10_cents, schedule.line26_cents))
             and all(_whole_dollars(value) for value in (
@@ -117,8 +161,34 @@ def valid_income_pack(pack):
     if len(pack.units) == 2 and not all(unit.status == "SEPARATE" for unit in pack.units):
         return False
     members = pack.filing_member_ids
-    return (len(set(members)) == len(members)
+    return (len({unit.payment_return is not None for unit in pack.units}) == 1
+            and len(set(members)) == len(members)
             and sum(len(wages) for unit in pack.units for wages in unit.w2_box1_cents) <= MAX_W2_PER_PACK)
+
+
+def payment_line_comparisons(w2_box2_total_cents, returned):
+    """Bounded return arithmetic; excludes estimated tax penalty and other exceptional treatment.
+
+    Only W-2 withholding is compared to separate admitted documents. The other
+    components are reported return values, not independently substantiated taxes
+    or credits. Overpayment is not the same as a refund requested.
+    """
+    comparable = ((w2_box2_total_cents + 50) // 100) * 100
+    return (
+        TaxLineComparison("Form 1040 total tax, line 24",
+                          returned["22"] + returned["23"], returned["24"]),
+        TaxLineComparison("W-2 box 2 total vs. Form 1040 line 25a", comparable, returned["25a"]),
+        TaxLineComparison("Form 1040 total withholding, line 25d",
+                          returned["25a"] + returned["25b"] + returned["25c"], returned["25d"]),
+        TaxLineComparison("Form 1040 total payments, line 33",
+                          returned["25d"] + returned["26"] + returned["32"], returned["33"]),
+        TaxLineComparison("Form 1040 overpayment, line 34",
+                          max(0, returned["33"] - returned["24"]), returned["34"]),
+        TaxLineComparison("Form 1040 overpayment allocation, lines 35a and 36",
+                          returned["34"], returned["35a"] + returned["36"]),
+        TaxLineComparison("Form 1040 amount owed, line 37",
+                          max(0, returned["24"] - returned["33"]), returned["37"]),
+    )
 
 
 def income_line_comparisons(wages, returned, schedule, schedule_c, schedule_e):
