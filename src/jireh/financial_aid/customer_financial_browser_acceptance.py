@@ -26,6 +26,7 @@ from . import test_customer_director_sessions as fixtures
 from . import test_customer_financial_portal as financial
 from . import test_submitted_aid as submitted_fixtures
 from .test_submitted_aid_readers import SubmittedAidReaderFixture
+from .test_synthetic_tax_income import TAX_INCOME_SETTINGS, TaxIncomeFixture
 from .annual_school_plan import FICTIONAL_15145_PLAN
 from .models import (
     AidApplication, FictionalNeedDecision, SyntheticAidOffer, SyntheticAidSubmission,
@@ -33,6 +34,7 @@ from .models import (
     SyntheticApplicationReview, SyntheticFinalSubmission, SyntheticFinalSubmissionAudit,
     SyntheticIntakeWindow, SyntheticPendingPayment, SyntheticQuestionnaireDraft,
     SyntheticSubmittedAssessment, SyntheticStudentAidDecision, SyntheticStudentAidDecisionAudit,
+    SyntheticTaxWageReview,
 )
 from .school_plan_revisions import record_fictional_school_plan
 from .buckets import AidBucket
@@ -1011,3 +1013,61 @@ class DetailedFinancialBrowserAcceptance(
         self.assertEqual(review.submission_id, original.pk)
         self.assertEqual(review.amendment.applied_version, 2)
         print("PASS: detailed signed family to director, one fictional fee, V3 assessment and award, approved correction and scoped residence review", flush=True)
+
+
+@override_settings(**(financial.CustomerFinancialPortalTests._overridden_settings | TAX_INCOME_SETTINGS))
+class TaxReviewBrowserAcceptance(TaxIncomeFixture, SubmittedAidReaderFixture, TransactionTestCase):
+    """Verify exact tax evidence through the signed director browser workflow."""
+
+    _family_login = AuthenticatedFinancialBrowserAcceptance._family_login
+    _director_login = AuthenticatedFinancialBrowserAcceptance._director_login
+    filing_status = "SEPARATE"
+    reported_agi = 4849000
+
+    def setUp(self):
+        self.setUpTestData()
+        super().setUp()
+        self.credential = DirectorWebAuthnCredential.objects.get(grant=self.grant, credential_id_digest=self.digest)
+
+    def test_signed_director_records_and_reloads_tax_discrepancy(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        case_url = fixtures.ORIGIN + self.case_url(page=True)
+        review_url = fixtures.ORIGIN + self.aid_url("tax_review")
+        document_url = fixtures.ORIGIN + self.aid_url("tax_document", self.tax_rows[0].pk)
+        with _https_server(fixtures.RP) as (port, pin, _), sync_playwright() as playwright:
+            browser, context, page, errors = _financial_browser(playwright, port, pin)
+            try:
+                self._family_login(page, expect)
+                self.assertEqual(page.goto(review_url).status, 403)
+                self.assertEqual(page.goto(document_url).status, 403)
+                page.goto(fixtures.ORIGIN + "/customer/")
+                page.get_by_role("button", name="Sign out").click()
+                expect(page.get_by_role("heading", name="Family sign-in")).to_be_visible()
+
+                self._director_login(context, page, expect, case_url)
+                self.assertEqual(page.goto(case_url).status, 200)
+                page.get_by_role("link", name="Review fictional tax documents").click()
+                expect(page.get_by_role("heading", name="Fictional tax review for 2025")).to_be_visible()
+                with page.expect_download() as file:
+                    page.get_by_role("link", name="Download Form 1040", exact=True).first.click()
+                self.assertIn(b"JIREH FICTIONAL 2025 Form 1040", file.value.path().read_bytes())
+                page.get_by_role("checkbox", name="I reviewed the complete fictional tax document set",
+                                 exact=False).check()
+                page.get_by_role("button", name="Compare and record tax review").click()
+                expect(page.get_by_role("heading", name="Discrepancies found")).to_be_visible()
+                expect(page.get_by_role("table")).to_have_count(2)
+                agi = page.get_by_role("row").filter(has_text="Form 1040 adjusted gross income")
+                expect(agi.first).to_contain_text("Discrepancy")
+                expect(agi.last).to_contain_text("Match")
+                self.assertTrue(page.url.endswith(self.aid_url("tax_review")))
+                page.reload()
+                expect(page.get_by_role("heading", name="Discrepancies found")).to_be_visible()
+                self.assertEqual(_database_readback(SyntheticTaxWageReview.objects.count), 1)
+                self.assertEqual(_database_readback(SyntheticSubmittedAssessment.objects.count), 0)
+                self.assertEqual(_database_readback(SyntheticStudentAidDecision.objects.count), 0)
+                page.set_viewport_size({"width": 320, "height": 900})
+                self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+                self.assertEqual(errors, [])
+            finally:
+                browser.close()

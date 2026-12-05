@@ -75,6 +75,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if submitted_aid.visible %}
 <section class="panel" aria-labelledby="submitted-aid-heading">
 <h2 id="submitted-aid-heading">Submitted aid assessment and school decisions</h2>
+{% if tax_review_available %}<p><a href="{% url 'jireh_workspace_tax_review' school.pk year.pk submitted_aid.application_id %}">Review fictional tax documents</a></p>{% endif %}
 {% if submitted_aid.geographic_summary %}
 {% with geography=submitted_aid.geographic_summary %}
 <h3>Proof of residence</h3>
@@ -120,7 +121,43 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if submitted_assessment_form %}<p>The evidence must already be registered for this exact submitted version and saved policy.</p><form method="post" action="{% url 'jireh_workspace_record_submitted_assessment' school.pk year.pk submitted_aid.application_id %}">{% csrf_token %}{{ submitted_assessment_form.as_p }}<button type="submit">Record submitted assessment</button></form>{% else %}<p>A current saved policy and matching registered evidence are required before assessment.</p>{% endif %}{% endif %}
 </section>
 {% endif %}
-{% if mode == "login" %}
+{% if mode == "tax-review" %}
+<p><a href="{% url 'jireh_workspace_case' school_id academic_year_id application_id %}">Return to submitted application</a></p>
+<section class="panel">
+<h1>Fictional tax review{% if tax_case %} for {{ tax_case.scope.tax_year }}{% endif %}</h1>
+<p>This review checks consistency across fictional forms. It does not verify IRS records or authorize an aid assessment.</p>
+{% if tax_hold %}<p role="status" class="notice">{{ tax_hold }}</p>{% endif %}
+{% if tax_case %}
+<p>Submitted version {{ tax_case.scope.source_version }}</p>
+<h2>Submitted documents</h2>
+{% for filing_status, documents in tax_documents %}
+<h3>{{ filing_status }}{% if tax_documents|length > 1 %} · Return {{ forloop.counter }}{% endif %}</h3>
+<ul>{% for document_id, label in documents %}<li><a href="{% url 'jireh_workspace_tax_document' school_id academic_year_id application_id document_id %}">Download {{ label }}</a></li>{% endfor %}</ul>
+{% endfor %}
+{% if tax_receipt %}
+<h2>{% if tax_receipt.comparison.status == "MATCH" %}Reported amounts match{% else %}Discrepancies found{% endif %}</h2>
+<p>Recorded {{ tax_receipt.reviewed_at }} · Receipt {{ tax_receipt.receipt_id }}</p>
+{% for filing_status, exact_wages, lines in tax_groups %}
+<h3>{{ filing_status }}{% if tax_groups|length > 1 %} · Return {{ forloop.counter }}{% endif %}</h3>
+<p>W-2 box 1 total before rounding {{ exact_wages }}</p>
+<div class="table-wrap"><table><thead><tr><th scope="col">Comparison</th><th scope="col">Expected from evidence</th><th scope="col">Reported</th><th scope="col">Result</th></tr></thead><tbody>
+{% for label, evidence, reported, matches in lines %}
+<tr><th scope="row">{{ label }}</th><td>{{ evidence }}</td><td>{{ reported }}</td><td>{% if matches %}Match{% else %}Discrepancy{% endif %}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% endfor %}
+{% if tax_receipt.comparison.status == "DISCREPANCY" %}<p class="notice">Contact the submitting household to clarify the mismatched lines. This review applies only to the original submitted version.</p>{% endif %}
+{% else %}
+<form method="post">
+{% csrf_token %}
+<input type="hidden" name="expected_review_digest" value="{{ tax_case.review_digest }}">
+<label><input type="checkbox" name="confirmed" value="yes" required> I reviewed the complete fictional tax document set for this submitted version.</label>
+<button type="submit">Compare and record tax review</button>
+</form>
+{% endif %}
+{% endif %}
+</section>
+{% elif mode == "login" %}
 <section class="panel login">
 <h1>Sign in</h1><p>Use your assigned account to access your household or school.</p>
 <form data-command="login" action="{% url 'jireh_workspace_login' %}" method="post">

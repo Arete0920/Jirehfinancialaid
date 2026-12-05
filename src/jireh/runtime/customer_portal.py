@@ -307,14 +307,18 @@ def portal_case(request, school_id, academic_year_id, application_id):
     amendment_review_allowed = False
     submitted_aid = evidence.get("submitted_aid") if evidence else None
     submitted_assessment_form = None
+    tax_review_available = False
     if case["status"] == AidApplication.STATUS_SUBMITTED:
         from jireh.financial_aid.synthetic_amendments import amendment_review_authorized
 
         amendment_review_allowed = amendment_review_authorized(request.user, school_id=school.pk)
         if submitted_aid is not None:
             from jireh.financial_aid.submitted_aid import SubmittedAidError
+            from jireh.financial_aid.synthetic_tax_wage_documents import tax_review_configured_for
             from jireh.schools.workspace_submitted_aid import assessment_form
 
+            tax_review_available = submitted_aid["assessment_authorized"] and tax_review_configured_for(
+                school.pk, year.pk, application_id)
             try:
                 submitted_assessment_form = assessment_form(request, school.pk, year.pk, application_id, submitted_aid)
             except (SubmittedAidError, SubmissionContractError, QuestionnaireValidationError, OSError):
@@ -326,6 +330,7 @@ def portal_case(request, school_id, academic_year_id, application_id):
                      effective_version=case.get("effective_version"), submission_withdrawn=case.get("withdrawn", False),
                      amendment_review_allowed=amendment_review_allowed,
                      submitted_aid=submitted_aid, submitted_assessment_form=submitted_assessment_form,
+                     tax_review_available=tax_review_available,
                      submission_receipt=case.get("submission_receipt"))
     if (decision is not None or contributor_pending or submitted_assessment_form is not None
             or (submitted_aid and submitted_aid["residence_review"])):

@@ -3,10 +3,9 @@
 A receipt is evidence of an explicitly confirmed comparison, not an IRS
 verification or assessment authorization. Current readback rechecks reviewer,
 scope, exact policy revision, frozen document bytes and receipt authentication.
-Historical records remain immutable; there is no historic-reader or customer
-route in this increment. Restricted runtime and real-data intake stay closed.
+Historical records remain immutable. Restricted runtime and real-data intake stay closed.
 """
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone as utc_timezone
 from hmac import compare_digest, digest as hmac_digest
 from os import urandom
@@ -21,6 +20,7 @@ from django.utils import timezone
 from .models import SyntheticTaxWageReview
 from .submitted_aid import _key
 from .submitted_aid_policy import canonical
+from .synthetic_tax_income import TaxIncomeComparison
 from .synthetic_tax_wage_documents import _compare_case, _deny, _require_confirmation, _review_case
 from .tax_wage_reconciliation import TaxWageComparison
 
@@ -35,7 +35,7 @@ class TaxWageReviewReceipt:
     action_id: UUID
     policy_id: UUID
     reviewed_at: datetime
-    comparison: TaxWageComparison
+    comparison: TaxWageComparison | TaxIncomeComparison
 
 
 def _identifier(value):
@@ -56,15 +56,17 @@ def _cipher():
 
 def _payload(case, comparison):
     scope = case.scope
-    return canonical([_SCHEMA, str(scope.school_id), str(scope.household_id),
+    binding = [_SCHEMA, str(scope.school_id), str(scope.household_id),
         str(scope.academic_year_id), str(scope.application_id), str(scope.submission_id),
         scope.source_version, scope.submission_sha256, scope.policy_sha256, scope.tax_year,
         [str(member) for member in scope.filing_member_ids], case.review_digest,
         [[str(form.source.logical_form_id), str(form.source.document_id), form.source.document_revision,
           form.source.document_sha256, form.source.field, [str(member) for member in form.source.member_ids],
-          form.amount_cents, form.amount_format] for form in case.forms],
-        comparison.status, comparison.w2_box1_total_cents, comparison.comparable_w2_cents,
-        comparison.return_line1a_cents, comparison.authorizes_assessment])
+          form.amount_cents, form.amount_format] for form in case.forms]]
+    if isinstance(comparison, TaxIncomeComparison):
+        return canonical([*binding, [[form.lines for form in case.forms], asdict(comparison)]])
+    return canonical([*binding, comparison.status, comparison.w2_box1_total_cents,
+        comparison.comparable_w2_cents, comparison.return_line1a_cents, comparison.authorizes_assessment])
 
 
 def _seal(row, case, comparison):
@@ -117,8 +119,10 @@ def record_submitted_tax_wage_review(*, action_id, expected_review_digest, confi
         with transaction.atomic():
             row._append()
     except IntegrityError:
-        if SyntheticTaxWageReview.objects.filter(action_id=action_id).exists() or (
-                SyntheticTaxWageReview.objects.filter(confirmation_digest=case.review_digest).exists()):
+        prior = SyntheticTaxWageReview.objects.filter(action_id=action_id).first()
+        if prior is not None:
+            return _receipt(prior, case, reviewer, grant, policy)
+        if SyntheticTaxWageReview.objects.filter(confirmation_digest=case.review_digest).exists():
             _deny("tax_wage_review_conflict")
         raise
     return _receipt(row, case, reviewer, grant, policy)
@@ -135,3 +139,14 @@ def read_current_tax_wage_review(*, receipt_id, **scope):
     if row is None:
         raise Http404()
     return _receipt(row, case, reviewer, grant, policy)
+
+
+@transaction.atomic
+def read_submitted_tax_review_panel(**scope):
+    """Read current evidence and the actor's exact receipt in the same transaction."""
+    case, reviewer, grant, policy = _review_case(**scope)
+    row = SyntheticTaxWageReview.objects.filter(confirmation_digest=case.review_digest,
+        submission_id=case.scope.submission_id, reviewer=reviewer, reviewer_grant=grant,
+        policy=policy, source_version=case.scope.source_version).first()
+    receipt = _receipt(row, case, reviewer, grant, policy) if row is not None else None
+    return case, receipt

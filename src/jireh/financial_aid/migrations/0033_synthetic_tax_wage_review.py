@@ -54,7 +54,7 @@ BEGIN
             AND school_id=case_app.school_id AND household_id=case_app.household_id
             AND category='FICTIONAL_TAX_WAGE' AND state='ACTIVE' AND detected_media_type='application/pdf'
             AND original.document_ids ? id::text;
-    IF document_count NOT BETWEEN 2 AND 3 OR document_count<>digest_count THEN
+    IF document_count NOT BETWEEN 2 AND 16 OR document_count<>digest_count THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Frozen fictional tax wage documents required';
     END IF;
     RETURN NEW;

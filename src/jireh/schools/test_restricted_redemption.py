@@ -174,6 +174,13 @@ class RestrictedRedemptionPostgresTests(TransactionTestCase):
                 customer.rollback()
         self.assertEqual(self.authority_rows(), before)
 
+    def test_restricted_customer_login_has_no_tax_receipt_access(self):
+        table = "public.financial_aid_synthetictaxwagereview"
+        for statement in (f"SELECT id FROM {table}", f"INSERT INTO {table} DEFAULT VALUES",
+                          f"DELETE FROM {table}"):
+            with self.subTest(statement=statement):
+                self.assert_acl_denied(statement, ())
+
     def attempt(self, customer, proofs, **scope):
         import psycopg
 
