@@ -56,6 +56,28 @@ def payment_return_lines(returned):
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class FictionalAmendmentLine:
+    line: str
+    original_cents: int
+    net_change_cents: int
+    corrected_cents: int
+
+
+# Bounded first-amendment fixture; not an IRS processing determination.
+# Form 1040-X instructions (Rev. December 2025):
+# https://www.irs.gov/instructions/i1040x
+# Line 12 here excludes excess Social Security and RRTA withholding.
+_AMENDMENT_LINES = (("1", "11a"), ("11", "24"), ("12", "25d"), ("13", "26"))
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class FictionalReturnAmendment:
+    original_return: FictionalIncomeReturn
+    original_payments: FictionalTaxPaymentReturn
+    lines: tuple[FictionalAmendmentLine, ...]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class FictionalFilingUnit:
     status: str
     member_ids: tuple[UUID, ...]
@@ -66,6 +88,8 @@ class FictionalFilingUnit:
     schedule_e_pass_through_cents: int
     payment_return: FictionalTaxPaymentReturn | None = None
     w2_box2_cents: tuple[tuple[int, ...], ...] | None = None
+    amendment: FictionalReturnAmendment | None = None
+    amendment_pending: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -128,6 +152,59 @@ def _valid_payments(unit):
     return sum(amount for amounts in withholding for amount in amounts) <= MAX_MONEY - 50
 
 
+def _valid_amendment(unit):
+    if type(unit.amendment_pending) is not bool:
+        return False
+    amendment = unit.amendment
+    if amendment is None:
+        return True
+    if (unit.amendment_pending or type(amendment) is not FictionalReturnAmendment
+            or unit.payment_return is None
+            or type(amendment.original_return) is not FictionalIncomeReturn
+            or type(amendment.original_payments) is not FictionalTaxPaymentReturn
+            or type(amendment.lines) is not tuple
+            or len(amendment.lines) != len(_AMENDMENT_LINES)):
+        return False
+    original = amendment.original_return
+    if (not all(_whole_dollars(value, nonnegative=True)
+                for value in (original.line1a_cents, original.line10_cents))
+            or not all(_whole_dollars(value) for value in (
+                original.line8_cents, original.line9_cents, original.line11a_cents))
+            or not all(_whole_dollars(value, nonnegative=True)
+                       for _, value in payment_return_lines(amendment.original_payments))):
+        return False
+    return all(
+        type(line) is FictionalAmendmentLine and line.line == key
+        and _whole_dollars(line.original_cents, nonnegative=key != "1")
+        and _whole_dollars(line.net_change_cents)
+        and _whole_dollars(line.corrected_cents, nonnegative=key != "1")
+        for line, (key, _) in zip(amendment.lines, _AMENDMENT_LINES)
+    )
+
+
+def amendment_return_lines(amendment):
+    return tuple((f"{line.line} {column}", value)
+                 for line in amendment.lines
+                 for column, value in (("A", line.original_cents),
+                                       ("B", line.net_change_cents),
+                                       ("C", line.corrected_cents)))
+
+
+def amendment_line_comparisons(original, amended, corrected):
+    """Compare exact reported amounts; do not infer filing, payment or IRS acceptance."""
+    return tuple(comparison
+                 for line, source in _AMENDMENT_LINES
+                 for comparison in (
+                     TaxLineComparison(f"Form 1040-X line {line} prior amount",
+                                       original[source], amended[f"{line} A"]),
+                     TaxLineComparison(f"Form 1040-X line {line} net change",
+                                       amended[f"{line} A"] + amended[f"{line} B"],
+                                       amended[f"{line} C"]),
+                     TaxLineComparison(f"Form 1040-X line {line} corrected amount",
+                                       amended[f"{line} C"], corrected[source]),
+                 ))
+
+
 def _valid_unit(unit):
     if (type(unit) is not FictionalFilingUnit or type(unit.status) is not str
             or unit.status not in FILING_LABELS or type(unit.member_ids) is not tuple
@@ -143,7 +220,7 @@ def _valid_unit(unit):
                 or not all(type(wage) is int and 0 <= wage <= MAX_MONEY for wage in wages)):
             return False
     ret, schedule = unit.return_values, unit.schedule1
-    return (_valid_payments(unit)
+    return (_valid_payments(unit) and _valid_amendment(unit)
             and sum(wage for wages in unit.w2_box1_cents for wage in wages) <= MAX_MONEY - 50
             and all(_whole_dollars(value, nonnegative=True) for value in (
                 ret.line1a_cents, ret.line10_cents, schedule.line26_cents))

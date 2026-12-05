@@ -29,8 +29,8 @@ from .models import FinancialDocument, SyntheticQuestionnaireDraft
 from .submitted_aid_policy import PERMISSIONS, canonical
 from .synthetic_tax_income import (
     FILING_LABELS, TAX_YEAR, FictionalTaxIncomePack, FilingUnitComparison,
-    TaxIncomeComparison, income_line_comparisons, payment_line_comparisons,
-    payment_return_lines, valid_income_pack,
+    TaxIncomeComparison, amendment_line_comparisons, amendment_return_lines,
+    income_line_comparisons, payment_line_comparisons, payment_return_lines, valid_income_pack,
 )
 from .tax_wage_reconciliation import (
     ReviewedTaxWage, TaxWageReconciliationError, TaxWageScope, TaxWageSource,
@@ -162,17 +162,33 @@ def _income_forms(pack):
         return _FixtureForm(variant, uuid5(pack.application_id, "jireh:tax-income:form:" + variant),
                             field, members, lines[0][1], amount_format, pdf, lines)
 
+    def return_lines(returned, payments):
+        lines = (("1a", returned.line1a_cents), ("8", returned.line8_cents),
+                 ("9", returned.line9_cents), ("10", returned.line10_cents),
+                 ("11a", returned.line11a_cents))
+        if payments is not None:
+            lines += payment_return_lines(payments)
+        return lines
+
     forms = []
     for index, unit in enumerate(pack.units, 1):
         prefix = f"unit-{index}"
         returned, schedule = unit.return_values, unit.schedule1
-        return_lines = (("1a", returned.line1a_cents), ("8", returned.line8_cents),
-                        ("9", returned.line9_cents), ("10", returned.line10_cents),
-                        ("11a", returned.line11a_cents))
-        if unit.payment_return is not None:
-            return_lines += payment_return_lines(unit.payment_return)
+        current_lines = return_lines(returned, unit.payment_return)
+        if unit.amendment is None:
+            current_variant, current_label = "return", "Form 1040"
+        else:
+            amendment = unit.amendment
+            # Preserve the original logical form identity and bytes, but make
+            # it historical-only. A corrected return has a distinct identity.
+            forms.append(make_form(f"{prefix}-return", "FORM_1040_SUPERSEDED", unit.member_ids,
+                return_lines(amendment.original_return, amendment.original_payments),
+                "Form 1040", unit.status))
+            forms.append(make_form(f"{prefix}-amendment", "FORM_1040X", unit.member_ids,
+                amendment_return_lines(amendment), "Form 1040-X bounded review", unit.status))
+            current_variant, current_label = "corrected-return", "Form 1040 corrected supporting return"
         specs = (
-            ("return", "FORM_1040_LINE_1A", return_lines, "Form 1040"),
+            (current_variant, "FORM_1040_LINE_1A", current_lines, current_label),
             ("schedule-1", "SCHEDULE_1", (("3", schedule.line3_cents), ("5", schedule.line5_cents),
                 ("10", schedule.line10_cents), ("26", schedule.line26_cents)), "Schedule 1"),
             ("schedule-c", "SCHEDULE_C", (("31", unit.schedule_c_net_cents),), "Schedule C"),
@@ -311,6 +327,8 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
     app, original = _case(school_id, academic_year_id, application_id)
     _not_family(reviewer, original)
     pack = _case_pack(app)
+    if type(pack) is FictionalTaxIncomePack and any(unit.amendment_pending for unit in pack.units):
+        _deny("tax_amendment_review_required")
     state = _effective(original, _key())
     # Corrections and withdrawals require a distinct tax evidence review;
     # never reuse the old comparison for a successor source.
@@ -387,6 +405,9 @@ def _compare_case(case, reviewer, grant, at):
             withheld = sum(dict(form.lines)["Box 2"] for form in wage_forms
                            if form.source.field == "FORM_W2_BOX_1")
             comparisons += payment_line_comparisons(withheld, returned)
+        if "FORM_1040X" in lines:
+            comparisons += amendment_line_comparisons(
+                lines["FORM_1040_SUPERSEDED"], lines["FORM_1040X"], returned)
         results.append(FilingUnitComparison(status, wages.w2_box1_total_cents, comparisons))
     matched = all(line.matches for unit in results for line in unit.lines)
     return TaxIncomeComparison("MATCH" if matched else "DISCREPANCY", tuple(results))
