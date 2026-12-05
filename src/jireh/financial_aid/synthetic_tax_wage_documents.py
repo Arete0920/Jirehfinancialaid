@@ -264,7 +264,8 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
                          source_version, source_sha, policy.policy_sha256, 2025, pack.filing_member_ids)
     forms = _admit_documents(app, state, pack, scope)
     digest = sha256(canonical(["fictional-tax-wage-case-v1", str(original.pk), source_version,
-        source_sha, policy.policy_sha256, reviewer.pk, str(grant.pk),
+        source_sha, str(policy.pk), policy.revision, policy.policy_sha256,
+        reviewer.pk, str(grant.pk), grant.updated_at.isoformat(),
         [[str(form.source.logical_form_id), str(form.source.document_id), form.source.document_revision,
           form.source.document_sha256, form.source.field, [str(member) for member in form.source.member_ids],
           form.amount_cents, form.amount_format] for form in forms]])).hexdigest()
