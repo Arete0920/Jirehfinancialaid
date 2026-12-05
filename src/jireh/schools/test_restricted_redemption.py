@@ -17,7 +17,7 @@ from django.utils import timezone
 
 from jireh.runtime import restricted_sql
 from jireh.runtime.restricted_sql.role_grants import acl_statements
-from jireh.runtime.restricted_transition_audit import _ROLE_SQL
+from jireh.runtime.restricted_transition_audit import _ROLE_SQL, _TABLE_SQL
 from jireh.runtime.restricted_transition_contract import CORE_OPERATIONS
 
 from .attempt_budget import charge_redemption_attempt
@@ -180,6 +180,44 @@ class RestrictedRedemptionPostgresTests(TransactionTestCase):
                           f"DELETE FROM {table}"):
             with self.subTest(statement=statement):
                 self.assert_acl_denied(statement, ())
+
+    def test_tax_receipt_catalog_detects_and_clears_privilege_drift(self):
+        from psycopg import sql
+
+        table = "financial_aid_synthetictaxwagereview"
+        delegate = "jireh_receipt_delegate_" + uuid4().hex
+        with connection.cursor() as cursor:
+            cursor.execute(sql.SQL("CREATE ROLE {} NOLOGIN").format(sql.Identifier(delegate)))
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute(sql.SQL("GRANT {} TO {} WITH INHERIT FALSE").format(
+                    sql.Identifier(delegate), sql.Identifier(self.customer_role)))
+            with self.customer_connection() as customer:
+                def access():
+                    row = customer.execute(_TABLE_SQL, ([table],)).fetchone()[0]
+                    return row["can_select"], row["reachable_read"], row["raw_write"]
+
+                self.assertEqual(access(), (False, False, False))
+                cases = (("SELECT", self.customer_role, (True, True, False)),
+                         ("SELECT (id)", delegate, (False, True, False)),
+                         ("UPDATE (review_ciphertext)", delegate, (False, False, True)))
+                for privilege, recipient, expected in cases:
+                    with self.subTest(privilege=privilege, recipient=recipient):
+                        grant = sql.SQL("GRANT {} ON public.{} TO {}").format(
+                            sql.SQL(privilege), sql.Identifier(table), sql.Identifier(recipient))
+                        revoke = sql.SQL("REVOKE {} ON public.{} FROM {}").format(
+                            sql.SQL(privilege), sql.Identifier(table), sql.Identifier(recipient))
+                        with connection.cursor() as cursor:
+                            cursor.execute(grant)
+                        try:
+                            self.assertEqual(access(), expected)
+                        finally:
+                            with connection.cursor() as cursor:
+                                cursor.execute(revoke)
+                        self.assertEqual(access(), (False, False, False))
+        finally:
+            with connection.cursor() as cursor:
+                cursor.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(delegate)))
 
     def attempt(self, customer, proofs, **scope):
         import psycopg

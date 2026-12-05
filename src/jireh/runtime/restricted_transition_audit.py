@@ -23,6 +23,8 @@ _NAME = re.compile(r"[a-z][a-z0-9_]{0,62}\Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _TYPES = {"uuid", "integer", "bigint", "text", "bytea", "boolean", "timestamp with time zone", "jsonb"}
 _GUARD_TYPES = _TYPES | {"text[]", "numeric", "void", "trigger"}
+# These tables have no HTTP privileges, including read access.
+HTTP_PRIVATE_TABLES = ("financial_aid_synthetictaxwagereview",)
 _PRINCIPALS = """SELECT oid, rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
     FROM pg_catalog.pg_roles
     WHERE rolname=CURRENT_USER OR pg_catalog.pg_has_role(oid, 'MEMBER')"""
@@ -365,6 +367,7 @@ def audit_restricted_transition_boundary(connection, *, config, expected_routine
         return TransitionBoundaryAudit(("candidate_database_identity_invalid",))
     allowed = {op.signature for op in operations if config.surface in op.surfaces}
     protected = tuple(dict.fromkeys((*PROTECTED_TABLES, *(name for op in operations for name in op.protected_tables))))
+    audited_tables = (*protected, *HTTP_PRIVATE_TABLES)
     required_triggers = (*required_triggers, *APPROVED_BASELINE_TRIGGERS)
     trigger_tables = sorted(set(protected) | {trigger.table for trigger in required_triggers})
     try:
@@ -374,7 +377,7 @@ def audit_restricted_transition_boundary(connection, *, config, expected_routine
             if type(role_result) is not tuple or len(role_result) != 1:
                 raise ValueError()
             role = _json_object(role_result[0])
-            cursor.execute(_TABLE_SQL, (list(protected),))
+            cursor.execute(_TABLE_SQL, (list(audited_tables),))
             tables = _json_rows(cursor.fetchall(), "name")
             cursor.execute(_ROUTINE_SQL, ([routine.signature for routine in routines],))
             found_routines = _json_rows(cursor.fetchall(), "signature")
@@ -403,18 +406,20 @@ def audit_restricted_transition_boundary(connection, *, config, expected_routine
                 or role["server_version"] // 10000 != 16 or role["tls_version"] not in ("TLSv1.2", "TLSv1.3")
                 or role["replication_role"] != "origin"):
             reasons.append("candidate_session_evidence_mismatch")
-        if set(tables) != set(protected):
+        if set(tables) != set(audited_tables):
             reasons.append("protected_tables_missing")
         required_reads = set(PROTECTED_TABLES) if config.surface == "customer" else set()
         required_reads.update(name for op in operations if config.surface in op.surfaces for name in op.protected_tables)
-        forbidden_operator_reads = set(PROTECTED_TABLES)
-        forbidden_operator_reads.update(name for op in operations if "operator" not in op.surfaces
-                                        for name in op.protected_tables)
-        for name in protected:
+        forbidden_reads = set(HTTP_PRIVATE_TABLES)
+        if config.surface == "operator":
+            forbidden_reads.update(PROTECTED_TABLES)
+            forbidden_reads.update(name for op in operations if "operator" not in op.surfaces
+                                   for name in op.protected_tables)
+        for name in audited_tables:
             table = tables.get(name, {})
             if (table.get("kind") != "r" or table.get("owner_reachable") is not False
                     or table.get("raw_write") is not False
-                    or (config.surface == "operator" and name in forbidden_operator_reads
+                    or (name in forbidden_reads
                         and (table.get("can_select") is not False or table.get("reachable_read") is not False))
                     or (name in required_reads and table.get("can_select") is not True)):
                 reasons.append("protected_table_acl_invalid:" + name)
