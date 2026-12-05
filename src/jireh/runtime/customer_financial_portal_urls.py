@@ -26,6 +26,7 @@ from jireh.schools.workspace_submitted_aid import (
     workspace_record_submitted_assessment, workspace_review_submitted_residence,
     workspace_submitted_assessment, workspace_submitted_residence_document, workspace_student_aid_decision,
 )
+from jireh.schools.workspace_tax_review import workspace_tax_document, workspace_tax_review
 from .customer_contributor_evidence import contributor_evidence
 from .customer_contributor_review import contributor_review
 from .customer_contributor_sessions import contributor_login, contributor_status
@@ -119,6 +120,10 @@ urlpatterns = [*portal_patterns,
          name="jireh_customer_contributor_evidence"),
     path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/cases/<uuid:application_id>/private-evidence/<uuid:evidence_id>/",
          signed_amendment_view(contributor_review), name="jireh_customer_contributor_review"),
+    path(_SUBMITTED_AID + "tax-review/", signed_submitted_assessment(workspace_tax_review),
+         name="jireh_workspace_tax_review"),
+    path(_SUBMITTED_AID + "tax-review/documents/<uuid:document_id>/", signed_amendment_view(workspace_tax_document),
+         name="jireh_workspace_tax_document"),
     path(_SUBMITTED_AID + "assess/", signed_submitted_assessment(workspace_record_submitted_assessment),
          name="jireh_workspace_record_submitted_assessment"),
     path(_SUBMITTED_AID + "residence-review/", signed_submitted_assessment(workspace_review_submitted_residence),

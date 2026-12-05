@@ -1859,6 +1859,76 @@
     ],
     "model": "financial_aid.SyntheticSubmittedAssessment"
   },
+  "financial_aid_synthetictaxwagereview": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "submission_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "policy_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "reviewer_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "reviewer_grant_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "source_version",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "tax_year",
+        "primary_key": false,
+        "type": "PositiveSmallIntegerField"
+      },
+      {
+        "name": "confirmation_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "reviewed_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "review_ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      }
+    ],
+    "model": "financial_aid.SyntheticTaxWageReview"
+  },
   "schools_academicyear": {
     "columns": [
       {

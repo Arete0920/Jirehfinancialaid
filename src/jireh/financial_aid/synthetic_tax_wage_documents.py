@@ -3,10 +3,11 @@
 The registered pack specifies fictional filing-unit membership and amounts.
 Exact generated PDFs are stored through the existing encrypted document
 lifecycle and admitted only for that case. No parsing of arbitrary PDFs,
-real tax records, persistent review approval, provider access, or assessment
+real tax records, provider access, or assessment
 authority. The restricted runtime remains closed to this workflow.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from decimal import Decimal
 from hashlib import sha256
 from hmac import compare_digest
 from re import fullmatch
@@ -26,6 +27,10 @@ from .document_lifecycle import (
 )
 from .models import FinancialDocument, SyntheticQuestionnaireDraft
 from .submitted_aid_policy import PERMISSIONS, canonical
+from .synthetic_tax_income import (
+    FILING_LABELS, TAX_YEAR, FictionalTaxIncomePack, FilingUnitComparison,
+    TaxIncomeComparison, income_line_comparisons, valid_income_pack,
+)
 from .tax_wage_reconciliation import (
     ReviewedTaxWage, TaxWageReconciliationError, TaxWageScope, TaxWageSource,
     reconcile_tax_wages,
@@ -57,6 +62,7 @@ class _FixtureForm:
     amount_cents: int
     amount_format: str
     data: bytes
+    lines: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -64,6 +70,7 @@ class AdmittedTaxWageForm:
     source: TaxWageSource
     amount_cents: int
     amount_format: str
+    lines: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -71,6 +78,7 @@ class SubmittedTaxWageCase:
     scope: TaxWageScope
     review_digest: str
     forms: tuple[AdmittedTaxWageForm, ...]
+    units: tuple[tuple[str, tuple[UUID, ...]], ...] = ()
 
 
 def _deny(code):
@@ -89,20 +97,33 @@ def _configured_pack():
     pack = getattr(settings, "JIREH_SYNTHETIC_TAX_WAGE_PACK", None)
     if (restricted_profile_requested()
             or getattr(settings, "JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE", False) is not True
-            or type(pack) is not FictionalTaxWagePack):
+            or type(pack) not in (FictionalTaxWagePack, FictionalTaxIncomePack)):
         raise Http404()
     if (not all(_uuid(value) for value in (
             pack.school_id, pack.household_id, pack.academic_year_id, pack.application_id))
-            or type(pack.filing_member_ids) is not tuple or not 1 <= len(pack.filing_member_ids) <= 2
+            or not financial_scope_allowed(pack.school_id, pack.household_id, pack.academic_year_id)):
+        raise Http404()
+    if type(pack) is FictionalTaxIncomePack:
+        if not valid_income_pack(pack):
+            raise Http404()
+    elif (type(pack.filing_member_ids) is not tuple or not 1 <= len(pack.filing_member_ids) <= 2
             or not all(_uuid(value) for value in pack.filing_member_ids)
             or len(set(pack.filing_member_ids)) != len(pack.filing_member_ids)
             or type(pack.wages_cents) is not tuple
             or len(pack.wages_cents) != len(pack.filing_member_ids)
             or not all(_money(value) for value in pack.wages_cents)
-            or not _money(pack.return_line1a_cents) or pack.return_line1a_cents % 100
-            or not financial_scope_allowed(pack.school_id, pack.household_id, pack.academic_year_id)):
+            or not _money(pack.return_line1a_cents) or pack.return_line1a_cents % 100):
         raise Http404()
     return pack
+
+
+def tax_review_configured_for(school_id, academic_year_id, application_id):
+    try:
+        pack = _configured_pack()
+    except Http404:
+        return False
+    return (pack.school_id, pack.academic_year_id, pack.application_id) == (
+        school_id, academic_year_id, application_id)
 
 
 def _case_pack(app):
@@ -114,17 +135,58 @@ def _case_pack(app):
 
 
 def _require_members(app, answers, pack):
-    from jireh.runtime.customer_contributor_sessions import independent_contributor_review_required
+    from .submitted_aid import _residence_review_held
 
     members = answers.get("household", {}).get("members", [])
     eligible = {row["member_id"] for row in members if row["role"] in ("ADULT", "CONTRIBUTOR")
                 and row["financial_contributor"] is True and row.get("student_link_id") is None}
-    if (not {str(value) for value in pack.filing_member_ids} <= eligible
-            or independent_contributor_review_required(app)):
+    filers = {str(value) for value in pack.filing_member_ids}
+    if (not filers <= eligible or (type(pack) is FictionalTaxIncomePack and filers != eligible)
+            or _residence_review_held(app)):
         _deny("tax_wage_member_review_required")
 
 
+def _income_forms(pack):
+    from .synthetic_document_views import _fictional_pdf
+
+    def make_form(variant, field, members, lines, label, status, amount_format="WHOLE_DOLLARS"):
+        # Scope and variant make even equal-dollar documents independently identifiable.
+        identity = sha256(canonical([str(pack.school_id), str(pack.household_id),
+            str(pack.academic_year_id), str(pack.application_id), pack.tax_year, variant,
+            status, [str(member) for member in members], lines])).hexdigest().encode("ascii")
+        extra = tuple(f"{line}: USD {Decimal(amount) / 100:.2f}".encode("ascii") for line, amount in lines)
+        pdf = _fictional_pdf(f"JIREH FICTIONAL {pack.tax_year} {label}".encode("ascii"),
+            extra_lines=(b"NOT A TAX RECORD", FILING_LABELS[status].encode("ascii"),
+                         *extra, b"Fixture " + identity[:32], identity[32:]))
+        return _FixtureForm(variant, uuid5(pack.application_id, "jireh:tax-income:form:" + variant),
+                            field, members, lines[0][1], amount_format, pdf, lines)
+
+    forms = []
+    for index, unit in enumerate(pack.units, 1):
+        prefix = f"unit-{index}"
+        returned, schedule = unit.return_values, unit.schedule1
+        specs = (
+            ("return", "FORM_1040_LINE_1A", (("1a", returned.line1a_cents),
+                ("8", returned.line8_cents), ("9", returned.line9_cents),
+                ("10", returned.line10_cents), ("11a", returned.line11a_cents)), "Form 1040"),
+            ("schedule-1", "SCHEDULE_1", (("3", schedule.line3_cents), ("5", schedule.line5_cents),
+                ("10", schedule.line10_cents), ("26", schedule.line26_cents)), "Schedule 1"),
+            ("schedule-c", "SCHEDULE_C", (("31", unit.schedule_c_net_cents),), "Schedule C"),
+            ("schedule-e", "SCHEDULE_E", (("41", unit.schedule_e_pass_through_cents),), "Schedule E"),
+        )
+        for name, field, lines, label in specs:
+            forms.append(make_form(f"{prefix}-{name}", field, unit.member_ids, lines, label, unit.status))
+        for member_index, (member, wages) in enumerate(zip(unit.member_ids, unit.w2_box1_cents), 1):
+            for employer, wage in enumerate(wages, 1):
+                forms.append(make_form(f"{prefix}-w2-{member_index}-{employer}", "FORM_W2_BOX_1",
+                    (member,), (("Box 1", wage),), f"W-2 member {member_index} employer {employer}",
+                    unit.status, "EXACT_CENTS"))
+    return tuple(forms)
+
+
 def _forms(pack):
+    if type(pack) is FictionalTaxIncomePack:
+        return _income_forms(pack)
     # Use the established fixed PDF generator. The case-bound pack digest
     # distinguishes different fixture scenarios; no taxpayer identifiers or
     # client-supplied strings are put into the document.
@@ -226,14 +288,13 @@ def _admit_documents(app, state, pack, scope):
             _deny("tax_wage_document_integrity_failed")
         source = TaxWageSource(scope, form.logical_form_id, stored.pk, stored.version,
                                stored.sha256, form.field, form.member_ids)
-        admitted[form.logical_form_id] = AdmittedTaxWageForm(source, form.amount_cents, form.amount_format)
+        admitted[form.logical_form_id] = AdmittedTaxWageForm(source, form.amount_cents, form.amount_format, form.lines)
     return tuple(admitted[form.logical_form_id] for form in forms)
 
 
 def _review_case(*, user, school_id, academic_year_id, application_id, source_version):
     from .submitted_aid import (
         _actor, _case, _effective, _enabled, _key, _not_family, _policy, _policy_head,
-        _residence_review_held,
     )
 
     if restricted_profile_requested():
@@ -248,8 +309,6 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
     # never reuse the old comparison for a successor source.
     if type(source_version) is not int or source_version != 1 or state["version"] != 1 or state["withdrawn"]:
         _deny("tax_wage_source_changed")
-    if _residence_review_held(app):
-        _deny("tax_wage_member_review_required")
     _require_members(app, state["answers"], pack)
     head = _policy_head(school_id, academic_year_id)
     if head is None or head.plan_id != original.plan_id:
@@ -261,7 +320,7 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
         sha256(bytes(original.questionnaire_ciphertext)).hexdigest(),
         sha256(bytes(original.evidence_ciphertext)).hexdigest()])).hexdigest()
     scope = TaxWageScope(school_id, app.household_id, academic_year_id, app.pk, original.pk,
-                         source_version, source_sha, policy.policy_sha256, 2025, pack.filing_member_ids)
+                         source_version, source_sha, policy.policy_sha256, TAX_YEAR, pack.filing_member_ids)
     forms = _admit_documents(app, state, pack, scope)
     digest = sha256(canonical(["fictional-tax-wage-case-v1", str(original.pk), source_version,
         source_sha, str(policy.pk), policy.revision, policy.policy_sha256,
@@ -269,28 +328,71 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
         [[str(form.source.logical_form_id), str(form.source.document_id), form.source.document_revision,
           form.source.document_sha256, form.source.field, [str(member) for member in form.source.member_ids],
           form.amount_cents, form.amount_format] for form in forms]])).hexdigest()
-    return SubmittedTaxWageCase(scope, digest, forms), reviewer, grant
+    units = ()
+    if type(pack) is FictionalTaxIncomePack:
+        units = tuple((unit.status, unit.member_ids) for unit in pack.units)
+        digest = sha256(canonical(["fictional-tax-income-case-v1", TAX_YEAR, digest,
+            [[status, [str(member) for member in members]] for status, members in units]])).hexdigest()
+    return SubmittedTaxWageCase(scope, digest, forms, units), reviewer, grant, policy
 
 
 @transaction.atomic
 def read_submitted_tax_wage_case(**scope):
     """Return a school-reviewer-only projection, without object keys or file bytes."""
-    case, _, _ = _review_case(**scope)
+    case, _, _, _ = _review_case(**scope)
     return case
+
+
+def _require_confirmation(case, expected_review_digest, confirmed):
+    if (confirmed is not True or type(expected_review_digest) is not str
+            or fullmatch(r"[0-9a-f]{64}", expected_review_digest) is None
+            or not compare_digest(expected_review_digest, case.review_digest)):
+        _deny("tax_wage_review_changed")
+
+
+def _compare_wages(scope, forms, reviewer, grant, at):
+    sources = tuple(replace(form.source, scope=scope) for form in forms)
+    reviews = tuple(ReviewedTaxWage(source, form.amount_cents, form.amount_format,
+                                   reviewer.pk, grant.pk, at, "DOCUMENT_REVIEWED")
+                    for source, form in zip(sources, forms))
+    wage_members = {source.member_ids[0] for source in sources if source.field == "FORM_W2_BOX_1"}
+    return reconcile_tax_wages(scope=scope, expected_sources=sources,
+        reviews=reviews, inventory_complete=True, ordinary_line1a_applicable=True,
+        reviewed_no_w2_member_ids=tuple(member for member in scope.filing_member_ids if member not in wage_members),
+        current_reviewers=((reviewer.pk, grant.pk),), earliest_review_at=at, at=at)
+
+
+def _compare_case(case, reviewer, grant, at):
+    if not case.units:
+        return _compare_wages(case.scope, case.forms, reviewer, grant, at)
+
+    results = []
+    for status, members in case.units:
+        member_set = set(members)
+        forms = tuple(form for form in case.forms if set(form.source.member_ids) <= member_set)
+        wage_forms = tuple(form for form in forms if form.source.field in ("FORM_W2_BOX_1", "FORM_1040_LINE_1A"))
+        wages = _compare_wages(replace(case.scope, filing_member_ids=members), wage_forms, reviewer, grant, at)
+        lines = {form.source.field: dict(form.lines) for form in forms if form.source.field != "FORM_W2_BOX_1"}
+        comparisons = income_line_comparisons(wages, lines["FORM_1040_LINE_1A"],
+            lines["SCHEDULE_1"], lines["SCHEDULE_C"]["31"], lines["SCHEDULE_E"]["41"])
+        results.append(FilingUnitComparison(status, wages.w2_box1_total_cents, comparisons))
+    matched = all(line.matches for unit in results for line in unit.lines)
+    return TaxIncomeComparison("MATCH" if matched else "DISCREPANCY", tuple(results))
+
+
+@transaction.atomic
+def read_submitted_tax_document(*, document_id, **scope):
+    case, _, _, _ = _review_case(**scope)
+    admitted = next((form.source for form in case.forms if form.source.document_id == document_id), None)
+    if admitted is None:
+        raise Http404()
+    # _review_case has authenticated these exact bytes against encrypted storage.
+    return next(form.data for form in _forms(_configured_pack()) if form.logical_form_id == admitted.logical_form_id)
 
 
 @transaction.atomic
 def compare_submitted_tax_wages(*, expected_review_digest, confirmed, **scope):
     """Explicitly confirm and compare the exact current case, without writing an approval."""
-    case, reviewer, grant = _review_case(**scope)
-    if (confirmed is not True or type(expected_review_digest) is not str
-            or fullmatch(r"[0-9a-f]{64}", expected_review_digest) is None
-            or not compare_digest(expected_review_digest, case.review_digest)):
-        _deny("tax_wage_review_changed")
-    at = timezone.now()
-    reviews = tuple(ReviewedTaxWage(form.source, form.amount_cents, form.amount_format,
-                                   reviewer.pk, grant.pk, at, "DOCUMENT_REVIEWED") for form in case.forms)
-    return reconcile_tax_wages(scope=case.scope, expected_sources=tuple(form.source for form in case.forms),
-        reviews=reviews, inventory_complete=True, ordinary_line1a_applicable=True,
-        reviewed_no_w2_member_ids=(), current_reviewers=((reviewer.pk, grant.pk),),
-        earliest_review_at=at, at=at)
+    case, reviewer, grant, _ = _review_case(**scope)
+    _require_confirmation(case, expected_review_digest, confirmed)
+    return _compare_case(case, reviewer, grant, timezone.now())

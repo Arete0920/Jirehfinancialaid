@@ -1365,6 +1365,41 @@ class SyntheticAidPolicyRevision(_SyntheticSubmittedAidRecord):
             validate_policy_record(self)
 
 
+class SyntheticTaxWageReview(_SyntheticSubmittedAidRecord):
+    """Encrypted, append-only fictional tax comparison; never an assessment approval."""
+
+    submission = models.ForeignKey(SyntheticFinalSubmission, on_delete=models.PROTECT)
+    policy = models.ForeignKey(SyntheticAidPolicyRevision, on_delete=models.PROTECT)
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    reviewer_grant = models.ForeignKey("schools.SchoolStaffAccess", on_delete=models.PROTECT)
+    source_version = models.PositiveIntegerField()
+    tax_year = models.PositiveSmallIntegerField()
+    confirmation_digest = models.CharField(max_length=64, unique=True)
+    reviewed_at = models.DateTimeField()
+    review_ciphertext = models.BinaryField(max_length=32796, editable=False)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(source_version=1, tax_year=2025),
+                                   name="jireh_tax_wage_review_source"),
+        ]
+
+    def clean(self):
+        super().clean()
+        from jireh.runtime.restricted_admission import restricted_profile_requested
+
+        if (restricted_profile_requested()
+                or getattr(settings, "JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE", False) is not True
+                or not self.review_ciphertext or not 28 < len(self.review_ciphertext) <= 32796):
+            raise ValidationError("Fictional tax wage review unavailable.")
+
+    def save(self, *args, **kwargs):
+        raise ValidationError("Use the authorized tax wage review service.")
+
+    def _append(self):
+        return super().save(force_insert=True)
+
+
 class SyntheticSubmittedAssessment(_SyntheticSubmittedAidRecord):
     """Frozen evaluation of one submitted version using one explicit policy."""
 

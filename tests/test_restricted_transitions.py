@@ -12,7 +12,7 @@ from jireh.runtime.restricted_transition_contract import (
     APPROVED_BASELINE_TRIGGERS, CORE_OPERATIONS, CORE_TRIGGERS, GUARD_ROUTINES, PROTECTED_TABLES,
     GuardRoutine, Operation, RoutinePin, Trigger, source_sha256,
 )
-from jireh.runtime.restricted_transition_audit import audit_restricted_transition_boundary
+from jireh.runtime.restricted_transition_audit import HTTP_PRIVATE_TABLES, audit_restricted_transition_boundary
 
 
 class TransitionClientTests(unittest.TestCase):
@@ -189,6 +189,8 @@ class TransitionAuditTests(unittest.TestCase):
         self.tables = [dict(name=name, kind="r", owner_reachable=False, raw_write=False,
                            can_select=True, reachable_read=True)
                        for name in PROTECTED_TABLES]
+        self.tables.extend(dict(name=name, kind="r", owner_reachable=False, raw_write=False,
+                                can_select=False, reachable_read=False) for name in HTTP_PRIVATE_TABLES)
         self.pins = {}
         self.routines = []
         for routine in (*CORE_OPERATIONS, *GUARD_ROUTINES):
@@ -356,6 +358,26 @@ class TransitionAuditTests(unittest.TestCase):
         self.assertTrue(result.candidate_boundary_pass, result.blocking_reasons)
         self.routines[0]["reachable_execute"] = True
         self.assertFalse(self.audit(expected_operations=(extra,)).candidate_boundary_pass)
+
+    def test_receipt_table_must_be_private_for_both_surfaces(self):
+        receipt = "financial_aid_synthetictaxwagereview"
+        table = next(row for row in self.tables if row["name"] == receipt)
+        for surface in ("customer", "operator"):
+            self.config.surface = surface
+            if surface == "operator":
+                for row in self.tables:
+                    row.update(can_select=False, reachable_read=False)
+                for row in self.routines:
+                    row.update(runtime_execute=False, reachable_execute=False, runtime_granted=False)
+            self.assertTrue(self.audit().candidate_boundary_pass)
+            cursor = self.connection.cursor.return_value.__enter__.return_value
+            self.assertIn(receipt, cursor.execute.call_args_list[-3].args[1][0])
+            for field in ("can_select", "reachable_read", "raw_write", "owner_reachable"):
+                with self.subTest(surface=surface, field=field):
+                    table[field] = True
+                    self.assertIn(f"protected_table_acl_invalid:{receipt}", self.audit().blocking_reasons)
+                    table[field] = False
+            self.assertTrue(self.audit().candidate_boundary_pass)
 
     def test_operator_cannot_read_even_one_protected_journal_column_through_a_reachable_role(self):
         self.config.surface = "operator"

@@ -1,0 +1,152 @@
+"""Encrypted, idempotent fictional tax-review receipts.
+
+A receipt is evidence of an explicitly confirmed comparison, not an IRS
+verification or assessment authorization. Current readback rechecks reviewer,
+scope, exact policy revision, frozen document bytes and receipt authentication.
+Historical records remain immutable. Restricted runtime and real-data intake stay closed.
+"""
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone as utc_timezone
+from hmac import compare_digest, digest as hmac_digest
+from os import urandom
+from uuid import UUID
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from django.db import IntegrityError, transaction
+from django.http import Http404
+from django.utils import timezone
+
+from .models import SyntheticTaxWageReview
+from .submitted_aid import _key
+from .submitted_aid_policy import canonical
+from .synthetic_tax_income import TaxIncomeComparison
+from .synthetic_tax_wage_documents import _compare_case, _deny, _require_confirmation, _review_case
+from .tax_wage_reconciliation import TaxWageComparison
+
+
+_SCHEMA = "fictional-tax-wage-receipt-v1"
+_MAX_PLAINTEXT = 32768
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class TaxWageReviewReceipt:
+    receipt_id: UUID
+    action_id: UUID
+    policy_id: UUID
+    reviewed_at: datetime
+    comparison: TaxWageComparison | TaxIncomeComparison
+
+
+def _identifier(value):
+    if type(value) is not UUID or not value.int:
+        _deny("tax_wage_review_identifier_invalid")
+
+
+def _aad(row):
+    return canonical([_SCHEMA, str(row.pk), str(row.action_id), str(row.submission_id),
+        str(row.policy_id), row.reviewer_id, str(row.reviewer_grant_id), row.source_version,
+        row.tax_year, row.confirmation_digest, row.reviewed_at.astimezone(utc_timezone.utc).isoformat()])
+
+
+def _cipher():
+    # Separate this receipt's key domain from the existing questionnaire AEAD.
+    return AESGCM(hmac_digest(_key(), b"jireh:fictional-tax-wage-receipt-key:v1", "sha256"))
+
+
+def _payload(case, comparison):
+    scope = case.scope
+    binding = [_SCHEMA, str(scope.school_id), str(scope.household_id),
+        str(scope.academic_year_id), str(scope.application_id), str(scope.submission_id),
+        scope.source_version, scope.submission_sha256, scope.policy_sha256, scope.tax_year,
+        [str(member) for member in scope.filing_member_ids], case.review_digest,
+        [[str(form.source.logical_form_id), str(form.source.document_id), form.source.document_revision,
+          form.source.document_sha256, form.source.field, [str(member) for member in form.source.member_ids],
+          form.amount_cents, form.amount_format] for form in case.forms]]
+    if isinstance(comparison, TaxIncomeComparison):
+        return canonical([*binding, [[form.lines for form in case.forms], asdict(comparison)]])
+    return canonical([*binding, comparison.status, comparison.w2_box1_total_cents,
+        comparison.comparable_w2_cents, comparison.return_line1a_cents, comparison.authorizes_assessment])
+
+
+def _seal(row, case, comparison):
+    plain = _payload(case, comparison)
+    if not 0 < len(plain) <= _MAX_PLAINTEXT:
+        _deny("tax_wage_receipt_integrity_failed")
+    nonce = urandom(12)
+    return nonce + _cipher().encrypt(nonce, plain, _aad(row))
+
+
+def _receipt(row, case, reviewer, grant, policy):
+    if ((row.submission_id, row.policy_id, row.reviewer_id, row.reviewer_grant_id,
+         row.source_version, row.tax_year, row.confirmation_digest) != (
+            case.scope.submission_id, policy.pk, reviewer.pk, grant.pk,
+            case.scope.source_version, case.scope.tax_year, case.review_digest)):
+        _deny("tax_wage_review_conflict")
+    if (type(row.reviewed_at) is not datetime or timezone.is_naive(row.reviewed_at)
+            or row.reviewed_at > timezone.now()):
+        _deny("tax_wage_receipt_integrity_failed")
+    data = bytes(row.review_ciphertext)
+    if not 28 < len(data) <= _MAX_PLAINTEXT + 28:
+        _deny("tax_wage_receipt_integrity_failed")
+    comparison = _compare_case(case, reviewer, grant, row.reviewed_at)
+    try:
+        plain = _cipher().decrypt(data[:12], data[12:], _aad(row))
+    except (InvalidTag, ValueError):
+        _deny("tax_wage_receipt_integrity_failed")
+    if not compare_digest(plain, _payload(case, comparison)):
+        _deny("tax_wage_receipt_integrity_failed")
+    return TaxWageReviewReceipt(row.pk, row.action_id, policy.pk, row.reviewed_at, comparison)
+
+
+@transaction.atomic
+def record_submitted_tax_wage_review(*, action_id, expected_review_digest, confirmed, **scope):
+    """Append one receipt for a current exact confirmation; reject conflicting retries."""
+    _identifier(action_id)
+    case, reviewer, grant, policy = _review_case(**scope)
+    _require_confirmation(case, expected_review_digest, confirmed)
+    prior = SyntheticTaxWageReview.objects.filter(action_id=action_id).first()
+    if prior is not None:
+        return _receipt(prior, case, reviewer, grant, policy)
+    if SyntheticTaxWageReview.objects.filter(confirmation_digest=case.review_digest).exists():
+        _deny("tax_wage_review_conflict")
+    row = SyntheticTaxWageReview(action_id=action_id, submission_id=case.scope.submission_id,
+        policy=policy, reviewer=reviewer, reviewer_grant=grant, source_version=case.scope.source_version,
+        tax_year=case.scope.tax_year, confirmation_digest=case.review_digest, reviewed_at=timezone.now())
+    comparison = _compare_case(case, reviewer, grant, row.reviewed_at)
+    row.review_ciphertext = _seal(row, case, comparison)
+    try:
+        with transaction.atomic():
+            row._append()
+    except IntegrityError:
+        prior = SyntheticTaxWageReview.objects.filter(action_id=action_id).first()
+        if prior is not None:
+            return _receipt(prior, case, reviewer, grant, policy)
+        if SyntheticTaxWageReview.objects.filter(confirmation_digest=case.review_digest).exists():
+            _deny("tax_wage_review_conflict")
+        raise
+    return _receipt(row, case, reviewer, grant, policy)
+
+
+@transaction.atomic
+def read_current_tax_wage_review(*, receipt_id, **scope):
+    """Read only the original reviewer's still-current receipt; do not promote historical evidence."""
+    _identifier(receipt_id)
+    case, reviewer, grant, policy = _review_case(**scope)
+    row = SyntheticTaxWageReview.objects.filter(pk=receipt_id, submission_id=case.scope.submission_id,
+        reviewer=reviewer, reviewer_grant=grant, policy=policy,
+        source_version=case.scope.source_version, confirmation_digest=case.review_digest).first()
+    if row is None:
+        raise Http404()
+    return _receipt(row, case, reviewer, grant, policy)
+
+
+@transaction.atomic
+def read_submitted_tax_review_panel(**scope):
+    """Read current evidence and the actor's exact receipt in the same transaction."""
+    case, reviewer, grant, policy = _review_case(**scope)
+    row = SyntheticTaxWageReview.objects.filter(confirmation_digest=case.review_digest,
+        submission_id=case.scope.submission_id, reviewer=reviewer, reviewer_grant=grant,
+        policy=policy, source_version=case.scope.source_version).first()
+    receipt = _receipt(row, case, reviewer, grant, policy) if row is not None else None
+    return case, receipt

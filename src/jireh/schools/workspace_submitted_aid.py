@@ -130,6 +130,7 @@ def aid_readback(projection):
             "geographic_policy_admission": geographic,
             "residence_review": {**residence_source, "action_id": str(uuid4())} if residence_source else None,
             "current_policy": _policy(projection["current_policy"]), "can_assess": projection["can_assess"],
+            "assessment_authorized": projection["assessment_authorized"],
             "assessment_unavailable_reason": reason,
             "assessment_unavailable_message": message,
             "assessment": _assessment(projection["assessment"]),
