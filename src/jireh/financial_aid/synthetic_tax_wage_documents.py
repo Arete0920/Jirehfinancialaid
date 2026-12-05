@@ -29,7 +29,8 @@ from .models import FinancialDocument, SyntheticQuestionnaireDraft
 from .submitted_aid_policy import PERMISSIONS, canonical
 from .synthetic_tax_income import (
     FILING_LABELS, TAX_YEAR, FictionalTaxIncomePack, FilingUnitComparison,
-    TaxIncomeComparison, income_line_comparisons, valid_income_pack,
+    TaxIncomeComparison, income_line_comparisons, payment_line_comparisons,
+    payment_return_lines, valid_income_pack,
 )
 from .tax_wage_reconciliation import (
     ReviewedTaxWage, TaxWageReconciliationError, TaxWageScope, TaxWageSource,
@@ -165,10 +166,13 @@ def _income_forms(pack):
     for index, unit in enumerate(pack.units, 1):
         prefix = f"unit-{index}"
         returned, schedule = unit.return_values, unit.schedule1
+        return_lines = (("1a", returned.line1a_cents), ("8", returned.line8_cents),
+                        ("9", returned.line9_cents), ("10", returned.line10_cents),
+                        ("11a", returned.line11a_cents))
+        if unit.payment_return is not None:
+            return_lines += payment_return_lines(unit.payment_return)
         specs = (
-            ("return", "FORM_1040_LINE_1A", (("1a", returned.line1a_cents),
-                ("8", returned.line8_cents), ("9", returned.line9_cents),
-                ("10", returned.line10_cents), ("11a", returned.line11a_cents)), "Form 1040"),
+            ("return", "FORM_1040_LINE_1A", return_lines, "Form 1040"),
             ("schedule-1", "SCHEDULE_1", (("3", schedule.line3_cents), ("5", schedule.line5_cents),
                 ("10", schedule.line10_cents), ("26", schedule.line26_cents)), "Schedule 1"),
             ("schedule-c", "SCHEDULE_C", (("31", unit.schedule_c_net_cents),), "Schedule C"),
@@ -178,8 +182,11 @@ def _income_forms(pack):
             forms.append(make_form(f"{prefix}-{name}", field, unit.member_ids, lines, label, unit.status))
         for member_index, (member, wages) in enumerate(zip(unit.member_ids, unit.w2_box1_cents), 1):
             for employer, wage in enumerate(wages, 1):
+                w2_lines = (("Box 1", wage),)
+                if unit.w2_box2_cents is not None:
+                    w2_lines += (("Box 2", unit.w2_box2_cents[member_index - 1][employer - 1]),)
                 forms.append(make_form(f"{prefix}-w2-{member_index}-{employer}", "FORM_W2_BOX_1",
-                    (member,), (("Box 1", wage),), f"W-2 member {member_index} employer {employer}",
+                    (member,), w2_lines, f"W-2 member {member_index} employer {employer}",
                     unit.status, "EXACT_CENTS"))
     return tuple(forms)
 
@@ -373,8 +380,13 @@ def _compare_case(case, reviewer, grant, at):
         wage_forms = tuple(form for form in forms if form.source.field in ("FORM_W2_BOX_1", "FORM_1040_LINE_1A"))
         wages = _compare_wages(replace(case.scope, filing_member_ids=members), wage_forms, reviewer, grant, at)
         lines = {form.source.field: dict(form.lines) for form in forms if form.source.field != "FORM_W2_BOX_1"}
-        comparisons = income_line_comparisons(wages, lines["FORM_1040_LINE_1A"],
+        returned = lines["FORM_1040_LINE_1A"]
+        comparisons = income_line_comparisons(wages, returned,
             lines["SCHEDULE_1"], lines["SCHEDULE_C"]["31"], lines["SCHEDULE_E"]["41"])
+        if "24" in returned:
+            withheld = sum(dict(form.lines)["Box 2"] for form in wage_forms
+                           if form.source.field == "FORM_W2_BOX_1")
+            comparisons += payment_line_comparisons(withheld, returned)
         results.append(FilingUnitComparison(status, wages.w2_box1_total_cents, comparisons))
     matched = all(line.matches for unit in results for line in unit.lines)
     return TaxIncomeComparison("MATCH" if matched else "DISCREPANCY", tuple(results))

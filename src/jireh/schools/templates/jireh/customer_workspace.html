@@ -125,7 +125,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p><a href="{% url 'jireh_workspace_case' school_id academic_year_id application_id %}">Return to submitted application</a></p>
 <section class="panel">
 <h1>Fictional tax review{% if tax_case %} for {{ tax_case.scope.tax_year }}{% endif %}</h1>
-<p>This review checks consistency across fictional forms. It does not verify IRS records or authorize an aid assessment.</p>
+<p>This review checks consistency across fictional forms. Tax and credit calculations are not independently verified, and this review does not verify IRS records or authorize an aid assessment.</p>
 {% if tax_hold %}<p role="status" class="notice">{{ tax_hold }}</p>{% endif %}
 {% if tax_case %}
 <p>Submitted version {{ tax_case.scope.source_version }}</p>

@@ -1023,6 +1023,7 @@ class TaxReviewBrowserAcceptance(TaxIncomeFixture, SubmittedAidReaderFixture, Tr
     _director_login = AuthenticatedFinancialBrowserAcceptance._director_login
     filing_status = "SEPARATE"
     reported_agi = 4849000
+    include_payment_review = True
 
     def setUp(self):
         self.setUpTestData()
@@ -1060,6 +1061,12 @@ class TaxReviewBrowserAcceptance(TaxIncomeFixture, SubmittedAidReaderFixture, Tr
                 agi = page.get_by_role("row").filter(has_text="Form 1040 adjusted gross income")
                 expect(agi.first).to_contain_text("Discrepancy")
                 expect(agi.last).to_contain_text("Match")
+                withholding = page.get_by_role("row").filter(has_text="W-2 box 2 total")
+                expect(withholding).to_have_count(2)
+                expect(withholding.first).to_contain_text("Match")
+                expect(withholding.last).to_contain_text("Match")
+                owed = page.get_by_role("row").filter(has_text="Form 1040 amount owed")
+                expect(owed.last).to_contain_text("$200.00")
                 self.assertTrue(page.url.endswith(self.aid_url("tax_review")))
                 page.reload()
                 expect(page.get_by_role("heading", name="Discrepancies found")).to_be_visible()
