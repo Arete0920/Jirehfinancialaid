@@ -113,10 +113,12 @@ def aid_readback(projection):
     geographic = projection["geographic_policy_admission"]
     reason = projection["assessment_unavailable_reason"]
     message = _ASSESSMENT_MESSAGES.get(reason)
+    reference_tax = projection.get("reference_tax_assessment")
     if geographic is not None:
         message = (f"Fictional annual housing and included utilities {_money(geographic['housing_annual_cents'])}. "
                    f"Total annual living allowance {_money(geographic['allowance_annual_cents'])}. "
-                   "The financial amounts still require authorized evidence.")
+                   + (f"Current reviewed {reference_tax['tax_year']} federal income-tax reference evidence is available."
+                      if reference_tax else "The financial amounts still require authorized evidence."))
     if message is None and reason and reason.startswith("submitted_aid_geographic_"):
         message = "The geographic policy or its source data are unavailable for this case."
     history = [{**_decision(entry["decision"]), "kind": entry["kind"],
@@ -128,6 +130,7 @@ def aid_readback(projection):
             "source_version": projection["source_version"], "withdrawn": projection["withdrawn"],
             "geographic_summary": projection["geographic_summary"],
             "geographic_policy_admission": geographic,
+            "reference_tax_assessment": reference_tax,
             "residence_review": {**residence_source, "action_id": str(uuid4())} if residence_source else None,
             "current_policy": _policy(projection["current_policy"]), "can_assess": projection["can_assess"],
             "assessment_authorized": projection["assessment_authorized"],
@@ -240,8 +243,17 @@ class _AssessmentForm(forms.Form):
     confirmed = forms.BooleanField(label="Record an assessment using this saved policy and registered evidence.",
                                    widget=forms.CheckboxInput(attrs={"value": "yes"}))
 
-    def __init__(self, policies, fixtures, *args, **kwargs):
+    def __init__(self, policies, fixtures, *args, reference_tax=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.reference_tax = reference_tax
+        if reference_tax is not None:
+            self.fields["reference_tax_receipt"] = forms.UUIDField(widget=forms.HiddenInput(),
+                initial=reference_tax["receipt_id"])
+            self.fields["reference_tax_review_digest"] = forms.RegexField(r"[0-9a-f]{64}",
+                min_length=64, max_length=64, widget=forms.HiddenInput(), initial=reference_tax["review_digest"])
+            self.fields["confirmed"].label = (
+                f"I reviewed the current fictional evidence and authorize an assessment using the "
+                f"reported {reference_tax['tax_year']} federal income-tax reference amount, not current-year tax liability.")
         self.fields["policy_id"].choices = [("", "Choose saved policy"),
             *((str(row.pk), f"{row.version} · revision {row.revision}") for row in policies)]
         self.fields["fixture_id"].widget.choices = [("", "Choose registered evidence"),
@@ -250,10 +262,25 @@ class _AssessmentForm(forms.Form):
               for row in fixtures)]
 
     def clean_fixture_id(self):
+        value = self.cleaned_data["fixture_id"]
         try:
-            return _fixture_choice(self.cleaned_data["fixture_id"])
+            choice = _fixture_choice(value)
         except (TypeError, ValueError):
             raise forms.ValidationError("Choose registered evidence from the case.") from None
+        if self.reference_tax is not None and not any(
+                (str(choice[0]), choice[1], choice[2]) ==
+                (row["fixture_id"], row["fixture_revision"], row["fixture_digest"])
+                for row in self.reference_tax["fixtures"]):
+            raise forms.ValidationError("Choose current reviewed evidence from the case.")
+        return choice
+
+    def clean(self):
+        values = super().clean()
+        if self.reference_tax is not None and (
+                str(values.get("reference_tax_receipt")) != self.reference_tax["receipt_id"]
+                or values.get("reference_tax_review_digest") != self.reference_tax["review_digest"]):
+            raise forms.ValidationError("Review the current tax evidence again.")
+        return values
 
 
 def assessment_form(request, school_id, academic_year_id, application_id, readback, data=None):
@@ -265,14 +292,16 @@ def assessment_form(request, school_id, academic_year_id, application_id, readba
                                                  academic_year_id=academic_year_id)
     # New actions validate this displayed binding atomically in the service.
     # Exact accepted retries use their captured evidence even if the registry changes.
-    fixtures = service.read_submitted_aid_fixture_choices(**scope) if data is None else []
+    reference_tax = readback.get("reference_tax_assessment")
+    fixtures = (reference_tax["fixtures"] if reference_tax is not None
+                else service.read_submitted_aid_fixture_choices(**scope) if data is None else [])
     current_policy = readback["current_policy"]
     policies = [row for row in policies if current_policy is not None and str(row.pk) == current_policy["id"]]
     fixtures = [row for row in fixtures if row["source_version"] == readback["source_version"]
                 and current_policy is not None and str(row["policy_id"]) == current_policy["id"]]
     if not policies or (not fixtures and data is None):
         return None
-    return _AssessmentForm(policies, fixtures, data=data,
+    return _AssessmentForm(policies, fixtures, data=data, reference_tax=reference_tax,
                            initial={"action_id": uuid4(), "expected_source_version": readback["source_version"]})
 
 
@@ -318,6 +347,14 @@ def workspace_record_submitted_assessment(request, school_id, academic_year_id, 
     values.pop("confirmed")
     values["fixture_id"], values["expected_fixture_revision"], values["expected_fixture_digest"] = values["fixture_id"]
     try:
+        if form.reference_tax is not None:
+            receipt_id = values.pop("reference_tax_receipt")
+            review_digest = values.pop("reference_tax_review_digest")
+            basis = service.prepare_submitted_geographic_tax_basis(**scope,
+                source_version=values["expected_source_version"], policy_id=values["policy_id"], receipt_id=receipt_id)
+            if basis.reference_tax_review.review_digest != review_digest:
+                return HttpResponse("Review the current tax evidence again.", status=409)
+            values["monetary_basis"] = basis
         assessment = service.record_submitted_assessment(**scope, **values)
     except (service.SubmittedAidError, SubmissionContractError, QuestionnaireValidationError,
             ValidationError, IntegrityError, OSError) as exc:

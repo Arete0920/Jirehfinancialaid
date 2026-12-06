@@ -368,3 +368,18 @@ re-derives and authenticates that basis; historical replay does not require
 an active fixture or change prior records. Legacy generic sample policies
 cannot substitute for typed tax review. Existing independent school
 authority, budget and restricted-runtime holds remain unchanged.
+
+
+#### Signed director assessment action
+
+For the exact reference-year policy, the existing school case workspace offers
+the assessment form only when the current authorized reviewer has a complete
+authenticated tax receipt and a ready, matching registered assessment fixture.
+The form binds the displayed receipt, review digest and fixture revision.
+The server independently rebuilds the monetary basis from the frozen profile
+and authenticated evidence; arbitrary client monetary values are not admitted.
+Missing, disabled, stale or mismatched evidence continues to hold the action.
+The reported reference-year amount is distinguished from current-year tax
+liability in the confirmation. The family projection never carries private
+receipt identifiers. Existing geographic award checks remain independent of
+assessment availability. Restricted-runtime geographic writes remain held.

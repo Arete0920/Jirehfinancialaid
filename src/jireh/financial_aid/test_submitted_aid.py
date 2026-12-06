@@ -1527,8 +1527,8 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             prepare_submitted_geographic_tax_basis(**(basis_args | {"user": family_scope["user"]}))
         with self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_ASSESSMENT_ACCEPTANCE=True,
                            JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=True):
-            persist_args = dict(args, action_id=uuid4())
-            persisted = record_submitted_assessment(**persist_args)
+            persisted = self._post_signed_reference_tax_assessment(director_scope, family_scope, basis, fixture)
+            persist_args = dict(args, action_id=persisted.action_id)
             self.assertEqual(record_submitted_assessment(**persist_args).pk, persisted.pk)
             award_args = dict(director_scope, action_id=uuid4(), assessment_id=persisted.pk,
                 selection_id=UUID(submitted.selection_ids[0]), bucket="need", expected_revision=0,
@@ -1568,6 +1568,61 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 transaction.set_rollback(True)
         self.assertEqual(SyntheticSubmittedAssessment.objects.filter(submission=submitted).count(), 1)
         self.assertEqual(SyntheticStudentAidDecision.objects.filter(submission=submitted).count(), 1)
+
+    def _post_signed_reference_tax_assessment(self, director_scope, family_scope, basis, fixture):
+        from urllib.parse import urlencode
+
+        from django.test import Client
+        from django.urls import reverse
+        from . import test_customer_director_sessions as sessions
+
+        signature, client = self._signed_residence_client
+        identifiers = tuple(director_scope[name] for name in ("school_id", "academic_year_id", "application_id"))
+        page_url = reverse("jireh_workspace_case", args=identifiers)
+        action_url = reverse("jireh_workspace_record_submitted_assessment", args=identifiers)
+        self.assertIsNone(read_family_aid_decisions(**family_scope)["reference_tax_assessment"])
+        with self.settings(ALLOWED_HOSTS=[sessions.RP], JIREH_CUSTOMER_CORE_ACCEPTANCE=True,
+                JIREH_CUSTOMER_DIRECTOR_SESSION_ACCEPTANCE=True, JIREH_DIRECTOR_WEBAUTHN_ACCEPTANCE=True,
+                JIREH_DIRECTOR_WEBAUTHN_RP_ID=sessions.RP, SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
+                CSRF_COOKIE_SECURE=True, CSRF_COOKIE_HTTPONLY=True, SECURE_SSL_REDIRECT=True, DEBUG=False,
+                SESSION_ENGINE="django.contrib.sessions.backends.db",
+                TEMPLATES=[{"BACKEND": "django.template.backends.django.DjangoTemplates", "APP_DIRS": True}]):
+            page = signature.get(client, page_url)
+            self.assertContains(page, "reported 2025 federal income-tax reference amount")
+            form = page.context["submitted_assessment_form"]
+            self.assertIsNotNone(form)
+            fields = {"action_id": str(form["action_id"].value()), "expected_source_version": 1,
+                      "policy_id": str(fixture.policy_id),
+                      "fixture_id": f"{fixture.fixture_id}:{fixture.fixture_revision}:{fixture_digest(fixture)}",
+                      "confirmed": "yes", "reference_tax_receipt": str(form["reference_tax_receipt"].value()),
+                      "reference_tax_review_digest": str(form["reference_tax_review_digest"].value())}
+            self.assertEqual(fields["reference_tax_receipt"], str(basis.reference_tax_review.receipt_id))
+            self.assertEqual(fields["reference_tax_review_digest"], basis.reference_tax_review.review_digest)
+            headers = dict(secure=True, HTTP_HOST=sessions.RP, HTTP_ORIGIN=sessions.ORIGIN,
+                           content_type="application/x-www-form-urlencoded")
+            token = signature.token(client)
+
+            def post(values, *, csrf=True):
+                extra = {"HTTP_X_CSRFTOKEN": token} if csrf else {}
+                return client.post(action_url, urlencode(values), **headers, **extra)
+
+            self.assertEqual(signature.get(Client(), page_url).status_code, 403)
+            self.assertEqual(post(fields, csrf=False).status_code, 403)
+            for invalid in (fields | {"reference_tax_receipt": str(uuid4())},
+                            fields | {"reference_tax_review_digest": "0" * 64},
+                            fields | {"fixture_id": f"{fixture.fixture_id}:{fixture.fixture_revision}:{'0' * 64}"},
+                            fields | {"taxes_cents": 0}):
+                self.assertEqual(post(invalid).status_code, 400)
+            with self.settings(JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE=False):
+                self.assertNotContains(signature.get(client, page_url), "Record submitted assessment")
+                self.assertEqual(post(fields).status_code, 409)
+            saved = post(fields)
+            self.assertEqual(saved.status_code, 302, saved.content)
+            self.assertEqual(post(fields)["Location"], saved["Location"])
+            self.assertEqual(signature.get(client, saved["Location"]).status_code, 200)
+            persisted = SyntheticSubmittedAssessment.objects.get(action_id=fields["action_id"])
+            self.assertEqual(persisted.result_payload["household_recommendation_cents"], 290000)
+            return persisted
 
     def _exercise_geographic_monetary_preview(self, director_scope, family_scope, submitted, record, frozen,
                                               member_ids, tax_document, residence_document, residence_review):
@@ -2050,6 +2105,7 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             if expect_geographic:
                 self.assertContains(reviewed, "$18,240.00")
                 self.assertContains(reviewed, "The financial amounts still require authorized evidence.")
+                self._signed_residence_client = (signature, client)
         return read_submitted_residence_review(**director_scope, source_version=1)
 
     @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True)
