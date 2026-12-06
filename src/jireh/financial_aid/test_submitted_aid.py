@@ -1540,7 +1540,32 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 self.assertTrue(view["ready"])
             award = record_student_bucket_decision(**award_args)
             self.assertEqual(award.audit.metadata["school_allocated_cents"], 40000)
+            self.assertEqual(record_student_bucket_decision(**award_args).pk, award.pk)
             self.assertEqual(read_family_aid_decisions(**family_scope)["approved_total_cents"], 40000)
+            # Model-level audit validation must tolerate the exact atomic
+            # pending decision, but public review and unrelated new actions
+            # must never ignore an orphan. Exercise both with the typed basis.
+            with transaction.atomic():
+                prospective = record_student_bucket_decision(**(award_args | {
+                    "action_id": uuid4(), "bucket": "mission", "amount_cents": 30000}))
+                decision_values = {field.attname: getattr(prospective, field.attname)
+                                   for field in prospective._meta.concrete_fields}
+                audit = prospective.audit
+                audit_values = {field.attname: getattr(audit, field.attname)
+                                for field in audit._meta.concrete_fields}
+                transaction.set_rollback(True)
+            with transaction.atomic():
+                SyntheticStudentAidDecision.objects.bulk_create([SyntheticStudentAidDecision(**decision_values)])
+                with self.assertRaisesRegex(SubmittedAidError, "audit_required$"):
+                    prepare_submitted_geographic_tax_basis(**basis_args)
+                with self.assertRaisesRegex(SubmittedAidError, "audit_required$"):
+                    record_student_bucket_decision(**(award_args | {
+                        "action_id": uuid4(), "bucket": "merit", "amount_cents": 1000}))
+                SyntheticStudentAidDecisionAudit(**audit_values).save()
+                self.assertEqual(prepare_submitted_geographic_tax_basis(**basis_args), basis)
+                self.assertEqual(SyntheticStudentAidDecisionAudit.objects.get(
+                    pk=audit_values["id"]).metadata["school_allocated_cents"], 70000)
+                transaction.set_rollback(True)
         self.assertEqual(SyntheticSubmittedAssessment.objects.filter(submission=submitted).count(), 1)
         self.assertEqual(SyntheticStudentAidDecision.objects.filter(submission=submitted).count(), 1)
 

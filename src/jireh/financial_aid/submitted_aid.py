@@ -623,14 +623,21 @@ def _require_legacy_geographic_tax_basis(original, source, key):
 def prepare_submitted_geographic_tax_basis(*, user, school_id, academic_year_id, application_id,
                                             source_version, policy_id, receipt_id):
     """Derive the explicit reference-year basis; no assessment or award is recorded."""
+    return _prepare_submitted_geographic_tax_basis(user=user, school_id=school_id,
+        academic_year_id=academic_year_id, application_id=application_id, source_version=source_version,
+        policy_id=policy_id, receipt_id=receipt_id, pending_audit_decision=None)
+
+
+def _prepare_submitted_geographic_tax_basis(*, user, school_id, academic_year_id, application_id,
+                                             source_version, policy_id, receipt_id, pending_audit_decision):
     from .submitted_geographic_policy import build_reference_tax_monetary_basis, reference_tax_treatment_selected
-    from .synthetic_tax_wage_receipts import read_current_geographic_tax_evidence
+    from .synthetic_tax_wage_receipts import _read_current_geographic_tax_evidence
     from .tax_wage_reconciliation import TaxWageReconciliationError
 
     try:
-        reviewed = read_current_geographic_tax_evidence(user=user, school_id=school_id,
+        reviewed = _read_current_geographic_tax_evidence(user=user, school_id=school_id,
             academic_year_id=academic_year_id, application_id=application_id, source_version=source_version,
-            receipt_id=receipt_id, expected_policy_id=policy_id)
+            receipt_id=receipt_id, expected_policy_id=policy_id, pending_audit_decision=pending_audit_decision)
     except TaxWageReconciliationError:
         fail("geographic_reference_tax_evidence_unavailable")
     _, original = _case(school_id, academic_year_id, application_id)
@@ -644,7 +651,8 @@ def prepare_submitted_geographic_tax_basis(*, user, school_id, academic_year_id,
     return build_reference_tax_monetary_basis(payload=policy.policy_payload, evidence=state, reviewed=reviewed)
 
 
-def _require_current_geographic_tax_basis(*, user, original, source, policy, key, basis, at):
+def _require_current_geographic_tax_basis(*, user, original, source, policy, key, basis, at,
+                                         pending_audit_decision=None):
     from .submitted_geographic_policy import ReviewedGeographicMonetaryBasis, ReferenceTaxReview
     from .submitted_geographic_policy import reference_tax_treatment_selected
 
@@ -655,9 +663,10 @@ def _require_current_geographic_tax_basis(*, user, original, source, policy, key
             or type(basis.reference_tax_review) is not ReferenceTaxReview or user is None):
         fail("geographic_typed_tax_treatment_required")
     app = original.application
-    actual = prepare_submitted_geographic_tax_basis(user=user, school_id=app.school_id,
+    actual = _prepare_submitted_geographic_tax_basis(user=user, school_id=app.school_id,
         academic_year_id=app.academic_year_id, application_id=app.pk, source_version=source["version"],
-        policy_id=policy.pk, receipt_id=basis.reference_tax_review.receipt_id)
+        policy_id=policy.pk, receipt_id=basis.reference_tax_review.receipt_id,
+        pending_audit_decision=pending_audit_decision)
     if actual != basis or actual.reference_tax_review.reviewed_at > at:
         fail("geographic_reference_tax_binding_mismatch")
 
@@ -738,7 +747,7 @@ def _require_geographic_persistence():
 
 
 def _evaluate_bound_assessment(*, policy, fixture, source, original, key, at, writing=False,
-                               geographic_basis=None, geographic_review=None, actor=None):
+                               geographic_basis=None, geographic_review=None, actor=None, pending_audit_decision=None):
     payload = policy.policy_payload
     if payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA:
         from .submitted_aid_policy import evaluate_geographic_assessment_candidate, replay_geographic_assessment_candidate
@@ -755,7 +764,8 @@ def _evaluate_bound_assessment(*, policy, fixture, source, original, key, at, wr
                 current_basis = geographic_monetary_basis_from_payload(geographic_review["basis"],
                     payload=payload, fixture=fixture, evidence=source)
             _require_current_geographic_tax_basis(user=actor, original=original, source=source,
-                policy=policy, key=key, basis=current_basis, at=at)
+                policy=policy, key=key, basis=current_basis, at=at,
+                pending_audit_decision=pending_audit_decision)
             _geographic_policy_admission(original, source, policy, key, at)
         proof = _residence_review(original, source, key)
         if proof is None or proof.created_at > at or proof.effective_on > at.date():
@@ -798,7 +808,7 @@ def _evaluate_bound_assessment(*, policy, fixture, source, original, key, at, wr
                                               plan=policy.plan.as_plan(), at=at, catalog=_catalog())
 
 
-def _assessment_evidence(row, key, *, configured=False):
+def _assessment_evidence(row, key, *, configured=False, pending_audit_decision=None):
     data = _assessment_plaintext(row, key)
     fixture = fixture_from_json(data["fixture"])
     digest_value(data["fixture_digest"])
@@ -821,7 +831,7 @@ def _assessment_evidence(row, key, *, configured=False):
     result, valid_until, derived = _evaluate_bound_assessment(
         policy=policy, fixture=fixture, source=source, original=original, key=key,
         at=row.assessed_at, writing=configured, geographic_review=data["derived"].get("geographic_review"),
-        actor=row.actor_user if configured else None)
+        actor=row.actor_user if configured else None, pending_audit_decision=pending_audit_decision)
     if (canonical(result) != canonical(row.result_payload) or canonical(result) != canonical(data["result"])
             or canonical(derived) != canonical(data["derived"]) or row.valid_until != valid_until):
         fail("integrity_failed")
@@ -916,7 +926,7 @@ def _require_geographic_award_runtime():
         raise Http404()
 
 
-def _require_current_geographic_award(assessment, source, key, at):
+def _require_current_geographic_award(assessment, source, key, at, *, pending_audit_decision=None):
     """New commitments require current authority, not only historical replay."""
     _require_geographic_award_runtime()
     if getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE", False) is not True:
@@ -937,7 +947,7 @@ def _require_current_geographic_award(assessment, source, key, at):
             fail("verifier_invalid")
     except (PermissionDenied, Http404, get_user_model().DoesNotExist):
         fail("verifier_invalid")
-    _assessment_evidence(assessment, key, configured=True)
+    _assessment_evidence(assessment, key, configured=True, pending_audit_decision=pending_audit_decision)
 
 
 def _decision_checks(row, key):
@@ -977,7 +987,10 @@ def _decision_checks(row, key):
     if policy["schema"] == DETAILED_POLICY_SCHEMA and not release and not _detailed_award_enabled(app):
         fail("detailed_policy_assessment_held")
     if geographic and not release:
-        _require_current_geographic_award(assessment, state, key, timezone.now())
+        # The model and audit hooks validate the same atomic decision. Only
+        # this exact pending row may lack its audit while being paired.
+        _require_current_geographic_award(assessment, state, key, timezone.now(),
+                                          pending_audit_decision=row.pk)
     _read_reason(row, key)
     remaining = [item for item in latest if item is not prior]
     student_total = sum(item.amount_cents for item in remaining if item.submission_id == original.pk

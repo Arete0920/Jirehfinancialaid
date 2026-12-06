@@ -268,6 +268,12 @@ def read_current_geographic_tax_evidence(*, receipt_id, expected_policy_id, **sc
     No treatment of reported tax, withholding, credits, refunds or income is
     selected here; the existing assessment hold remains in force.
     """
+    return _read_current_geographic_tax_evidence(receipt_id=receipt_id,
+        expected_policy_id=expected_policy_id, pending_audit_decision=None, **scope)
+
+
+def _read_current_geographic_tax_evidence(*, receipt_id, expected_policy_id, pending_audit_decision, **scope):
+    """Internal reader; only the atomic decision validator may supply its pending row."""
     from .submitted_aid import _case, _effective, _geographic_policy_admission, _policy, _require_audits
     from .submitted_aid_policy import GEOGRAPHIC_POLICY_SCHEMA
     from .submitted_geographic_policy import published_geographic_basis
@@ -285,7 +291,7 @@ def read_current_geographic_tax_evidence(*, receipt_id, expected_policy_id, **sc
     _, original = _case(bound.school_id, bound.academic_year_id, bound.application_id)
     if original.pk != bound.submission_id:
         _deny("tax_wage_source_changed")
-    _require_audits(bound.school_id, bound.academic_year_id)
+    _require_audits(bound.school_id, bound.academic_year_id, except_decision=pending_audit_decision)
     key = _key()
     state = _effective(original, key)
     if state["withdrawn"] or state["version"] != bound.source_version:
