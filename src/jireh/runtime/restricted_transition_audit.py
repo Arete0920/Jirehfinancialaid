@@ -24,7 +24,12 @@ _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _TYPES = {"uuid", "integer", "bigint", "text", "bytea", "boolean", "timestamp with time zone", "jsonb"}
 _GUARD_TYPES = _TYPES | {"text[]", "numeric", "void", "trigger"}
 # These tables have no HTTP privileges, including read access.
-HTTP_PRIVATE_TABLES = ("financial_aid_synthetictaxwagereview",)
+HTTP_PRIVATE_TABLES = (
+    "financial_aid_syntheticcontributorevidence",
+    "financial_aid_syntheticcontributorevidencereview",
+    "financial_aid_syntheticresidencereview",
+    "financial_aid_synthetictaxwagereview",
+)
 _PRINCIPALS = """SELECT oid, rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
     FROM pg_catalog.pg_roles
     WHERE rolname=CURRENT_USER OR pg_catalog.pg_has_role(oid, 'MEMBER')"""
@@ -151,8 +156,16 @@ SELECT pg_catalog.jsonb_build_object(
 """
 
 _TABLE_SQL = """
-WITH principals AS (""" + _PRINCIPALS + """), wanted AS (
+WITH RECURSIVE principals AS (""" + _PRINCIPALS + """), wanted AS (
     SELECT pg_catalog.unnest(%s::text[]) AS name
+), evidence_relations(name, oid) AS (
+    SELECT w.name,c.oid FROM wanted w JOIN pg_catalog.pg_class c ON c.relname=w.name
+    JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace AND n.nspname='public'
+    UNION
+    SELECT e.name,v.oid FROM evidence_relations e JOIN pg_catalog.pg_depend d ON d.refobjid=e.oid
+    JOIN pg_catalog.pg_rewrite rw ON rw.oid=d.objid JOIN pg_catalog.pg_class v ON v.oid=rw.ev_class
+    WHERE d.refclassid='pg_catalog.pg_class'::regclass AND d.classid='pg_catalog.pg_rewrite'::regclass
+      AND v.relkind IN ('v','m')
 )
 SELECT pg_catalog.jsonb_build_object(
     'name', w.name, 'kind', c.relkind,
@@ -161,8 +174,9 @@ SELECT pg_catalog.jsonb_build_object(
         WHERE pg_catalog.has_table_privilege(p.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
            OR pg_catalog.has_any_column_privilege(p.oid,c.oid,'INSERT,UPDATE,REFERENCES')),
     'can_select', pg_catalog.has_table_privilege(CURRENT_USER,c.oid,'SELECT'),
-    'reachable_read', EXISTS (SELECT 1 FROM principals p
-        WHERE pg_catalog.has_any_column_privilege(p.oid,c.oid,'SELECT'))
+    'reachable_read', EXISTS (
+        SELECT 1 FROM evidence_relations e JOIN pg_catalog.pg_class r ON r.oid=e.oid CROSS JOIN principals p
+        WHERE e.name=w.name AND (r.relowner=p.oid OR pg_catalog.has_any_column_privilege(p.oid,r.oid,'SELECT')))
 )
 FROM wanted w LEFT JOIN pg_catalog.pg_namespace n ON n.nspname='public'
 LEFT JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid AND c.relname=w.name
