@@ -304,6 +304,17 @@ def portal_case(request, school_id, academic_year_id, application_id):
             contributor_decision = FictionalContributorDecision.objects.filter(
                 marker__application_id=application_id,
             ).first()
+    private_contributor_reviews = None
+    if case["status"] == AidApplication.STATUS_DRAFT and financial_profile_available():
+        from jireh.financial_aid.contributor_evidence_review import list_private_contributor_reviews
+
+        try:
+            private_contributor_reviews = list_private_contributor_reviews(user=request.user,
+                school_id=school_id, academic_year_id=academic_year_id, application_id=application_id)
+        except Http404:
+            pass
+        if not _director_allowed(request, school_id):
+            raise PermissionDenied()
     amendment_review_allowed = False
     submitted_aid = evidence.get("submitted_aid") if evidence else None
     submitted_assessment_form = None
@@ -326,6 +337,7 @@ def portal_case(request, school_id, academic_year_id, application_id):
     response = _page(request, "case", school=school, year=year, case=case, need_amounts=need_amounts,
                      signed_decision=decision, contributor_review_pending=contributor_pending,
                      contributor_decision=contributor_decision,
+                     private_contributor_reviews=private_contributor_reviews,
                      submitted=case["status"] == AidApplication.STATUS_SUBMITTED,
                      effective_version=case.get("effective_version"), submission_withdrawn=case.get("withdrawn", False),
                      amendment_review_allowed=amendment_review_allowed,

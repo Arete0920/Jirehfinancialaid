@@ -28,8 +28,8 @@ from jireh.schools.workspace_submitted_aid import (
 )
 from jireh.schools.workspace_tax_review import workspace_tax_document, workspace_tax_review
 from .customer_contributor_evidence import contributor_evidence
-from .customer_contributor_review import contributor_review
-from .customer_contributor_sessions import contributor_login, contributor_status
+from .customer_contributor_review import contributor_review, contributor_review_page
+from .customer_contributor_sessions import contributor_login, contributor_logout, contributor_status
 from .customer_financial_policy import financial_profile_available, financial_scope_allowed
 from .customer_portal import _director_allowed, _family_allowed, portal_only
 from .customer_portal_urls import urlpatterns as portal_patterns
@@ -114,12 +114,16 @@ _SUBMITTED_AID = "customer/director/<uuid:school_id>/<uuid:academic_year_id>/cas
 urlpatterns = [*portal_patterns,
     path("customer/contributor/<uuid:grant_id>/login/", portal_only(contributor_login),
          name="jireh_customer_contributor_login"),
+    path("customer/contributor/<uuid:grant_id>/logout/", portal_only(contributor_logout),
+         name="jireh_customer_contributor_logout"),
     path("customer/contributor/<uuid:grant_id>/status/", portal_only(contributor_status),
          name="jireh_customer_contributor_status"),
     path("customer/contributor/<uuid:grant_id>/evidence/", portal_only(contributor_evidence),
          name="jireh_customer_contributor_evidence"),
     path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/cases/<uuid:application_id>/private-evidence/<uuid:evidence_id>/",
          signed_amendment_view(contributor_review), name="jireh_customer_contributor_review"),
+    path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/cases/<uuid:application_id>/private-evidence/<uuid:evidence_id>/review/",
+         signed_amendment_view(contributor_review_page), name="jireh_customer_contributor_review_page"),
     path(_SUBMITTED_AID + "tax-review/", signed_submitted_assessment(workspace_tax_review),
          name="jireh_workspace_tax_review"),
     path(_SUBMITTED_AID + "tax-review/documents/<uuid:document_id>/", signed_amendment_view(workspace_tax_document),

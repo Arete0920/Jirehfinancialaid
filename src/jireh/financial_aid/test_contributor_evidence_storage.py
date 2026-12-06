@@ -204,12 +204,29 @@ class PrivateContributorStorageTests(fixtures.SubmittedAidFixtureMixin, TestCase
         marker.save()
         self.assertEqual(client.get(url, secure=True).status_code, 403)
         self.assertIn(CONTRIBUTOR_SESSION_KEY, client.session)
+        logout = reverse("jireh_customer_contributor_logout", args=(grant_id,))
+        self.assertEqual(client.get(logout, secure=True).status_code, 405)
+        with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=()):
+            self.assertEqual(client.post(logout, **origin).status_code, 403)
+            wrong = reverse("jireh_customer_contributor_logout", args=(uuid4(),))
+            self.assertEqual(client.post(wrong, HTTP_X_CSRFTOKEN=token, **origin).status_code, 403)
+            self.assertEqual(client.post(logout + "?scope=other", HTTP_X_CSRFTOKEN=token, **origin).status_code, 400)
+            self.assertEqual(client.post(logout, {"grant_id": str(grant_id)},
+                                         HTTP_X_CSRFTOKEN=token, **origin).status_code, 400)
+            self.assertEqual(client.post(logout, "{}", content_type="application/json",
+                                         HTTP_X_CSRFTOKEN=token, **origin).status_code, 400)
+            self.assertIn(CONTRIBUTOR_SESSION_KEY, client.session)
+            self.assertEqual(client.post(logout, HTTP_X_CSRFTOKEN=token, **origin).status_code, 200)
+        self.assertNotIn(CONTRIBUTOR_SESSION_KEY, client.session)
+        self.assertEqual(client.get(url, secure=True).status_code, 403)
         self.assertEqual(SyntheticContributorEvidence.objects.filter(application=self.private_draft).count(), 1)
 
     def test_school_private_review_is_scoped_version_bound_and_does_not_clear_hold(self):
         from django.contrib.auth.models import Permission
 
-        from .contributor_evidence_review import read_private_contributor_review, record_private_contributor_review
+        from .contributor_evidence_review import (
+            list_private_contributor_reviews, read_private_contributor_review, record_private_contributor_review,
+        )
         from .models import SyntheticContributorEvidenceReview
 
         save_private_contributor_evidence(**self.args)
@@ -227,6 +244,20 @@ class PrivateContributorStorageTests(fixtures.SubmittedAidFixtureMixin, TestCase
                        {"application_id": self.draft.pk}, {"evidence_id": uuid4()}):
             with self.subTest(change=change), self.assertRaises(Http404):
                 read_private_contributor_review(**(scope | change))
+        index_scope = {name: value for name, value in scope.items() if name != "evidence_id"}
+        index = list_private_contributor_reviews(**index_scope)
+        self.assertEqual(index, {"entries": [{"evidence_id": str(row.pk), "revision": 1, "outcome": None}],
+                                 "unavailable": False})
+        self.assertNotIn("7654321", str(index))
+        with self.assertRaises(Http404):
+            list_private_contributor_reviews(**(index_scope | {"user": self.private_scope["user"]}))
+        with transaction.atomic():
+            HouseholdAccess.objects.create(user=director, household=self.private_draft.household)
+            with self.assertRaises(Http404):
+                read_private_contributor_review(**scope)
+            with self.assertRaises(Http404):
+                list_private_contributor_reviews(**index_scope)
+            transaction.set_rollback(True)
         readback = read_private_contributor_review(**scope)
         self.assertEqual(readback["profile"], self.profile)
         self.assertIsNone(readback["review"])
@@ -255,6 +286,10 @@ class PrivateContributorStorageTests(fixtures.SubmittedAidFixtureMixin, TestCase
         latest = SyntheticContributorEvidence.objects.get(application=self.private_draft, revision=2)
         current = read_private_contributor_review(**(scope | {"evidence_id": latest.pk}))
         self.assertIsNone(current["review"])
+        self.assertEqual(list_private_contributor_reviews(**index_scope),
+            {"entries": [{"evidence_id": str(latest.pk), "revision": 2, "outcome": None}], "unavailable": False})
+        with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=()):
+            self.assertEqual(list_private_contributor_reviews(**index_scope), {"entries": [], "unavailable": True})
         self.assertEqual(SyntheticContributorEvidenceReview.objects.count(), 1)
         director.user_permissions.remove(permission)
         with self.assertRaises(Http404):
@@ -271,7 +306,8 @@ class PrivateContributorStorageTests(fixtures.SubmittedAidFixtureMixin, TestCase
                        SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
                        CSRF_COOKIE_SECURE=True, CSRF_COOKIE_HTTPONLY=True,
                        SECURE_SSL_REDIRECT=True, DEBUG=False,
-                       SESSION_ENGINE="django.contrib.sessions.backends.db")
+                       SESSION_ENGINE="django.contrib.sessions.backends.db",
+                       TEMPLATES=[{"BACKEND": "django.template.backends.django.DjangoTemplates", "APP_DIRS": True}])
     def test_signed_school_review_requires_separate_permission_and_csrf(self):
         from hashlib import sha256
         from urllib.parse import urlencode
@@ -309,15 +345,34 @@ class PrivateContributorStorageTests(fixtures.SubmittedAidFixtureMixin, TestCase
         self.assertEqual(response.status_code, 200)
         self.assertIn("no-store", response.headers["Cache-Control"])
         self.assertEqual(response.json()["profile"], self.profile)
+        page = reverse("jireh_customer_contributor_review_page",
+            args=(self.school.pk, self.private_draft.academic_year_id, self.private_draft.pk, row.pk))
+        case_url = reverse("jireh_workspace_case",
+            args=(self.school.pk, self.private_draft.academic_year_id, self.private_draft.pk))
+        listing = self.get(client, case_url)
+        self.assertContains(listing, "Open private evidence")
+        self.assertNotContains(listing, "76,543.21")
+        detail = self.get(client, page)
+        self.assertContains(detail, "$76,543.21")
+        self.assertContains(detail, "Record private evidence review")
+        self.assertIn("no-store", detail.headers["Cache-Control"])
         values = {"action_id": str(uuid4()), "expected_digest": response.json()["evidence_sha256"],
                   "outcome": "NEEDS_CORRECTION", "confirmed": "yes"}
         body = urlencode(values)
         origin = {"secure": True, "HTTP_HOST": sessions.RP, "HTTP_ORIGIN": sessions.ORIGIN}
         self.assertEqual(client.post(url, body, content_type="application/x-www-form-urlencoded", **origin).status_code, 403)
+        self.assertEqual(client.post(page, body, content_type="application/x-www-form-urlencoded", **origin).status_code, 403)
+        page_saved = client.post(page, body, content_type="application/x-www-form-urlencoded", **origin,
+                                 HTTP_X_CSRFTOKEN=response.json()["csrf_token"])
+        self.assertRedirects(page_saved, page, fetch_redirect_response=False)
         saved = client.post(url, body, content_type="application/x-www-form-urlencoded", **origin,
                             HTTP_X_CSRFTOKEN=response.json()["csrf_token"])
         self.assertEqual(saved.status_code, 200)
         self.assertEqual(saved.json()["review"]["outcome"], "NEEDS_CORRECTION")
         self.assertTrue(saved.json()["reconciliation_required"])
+        self.assertContains(self.get(client, page), "Needs correction")
+        self.assertNotContains(self.get(client, page), "Record private evidence review")
         self.actor.user_permissions.remove(permission)
         self.assertEqual(self.get(client, url).status_code, 404)
+        self.assertEqual(self.get(client, page).status_code, 404)
+        self.assertNotContains(self.get(client, case_url), "Open private evidence")
