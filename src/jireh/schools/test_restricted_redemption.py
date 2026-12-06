@@ -30,14 +30,8 @@ from .models import (
 from .redemption import issue_mailbox_challenge
 
 
-@skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL runtime login required")
-class RestrictedRedemptionPostgresTests(TransactionTestCase):
-    """Install source-generated ACLs only in the existing disposable CI DB.
-
-    Separate real connections authenticate as the customer login. No SET ROLE
-    simulation or production-installer admission override is used. All modified
-    function definitions/owners and created roles are restored at class cleanup.
-    """
+class RestrictedPostgresLoginMixin:
+    """Install and restore the reviewed SQL and ACLs in the disposable PostgreSQL database."""
 
     @classmethod
     def setUpClass(cls):
@@ -109,6 +103,9 @@ class RestrictedRedemptionPostgresTests(TransactionTestCase):
             user=self.customer_role, password=self.customer_password, connect_timeout=5,
             prepare_threshold=None)
 
+
+@skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL runtime login required")
+class RestrictedRedemptionPostgresTests(RestrictedPostgresLoginMixin, TransactionTestCase):
     def setUp(self):
         self.parent = get_user_model().objects.create_user(
             username="restricted-redemption-parent", email="not-the-proof@example.invalid")

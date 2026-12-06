@@ -757,7 +757,8 @@ BEGIN
     END IF;
     PERFORM 1 FROM public.financial_aid_fictionalschoolplanrevision
       WHERE id=p_plan_id AND school_id=p_school_id AND academic_year_id=p_academic_year_id;
-    IF NOT FOUND OR p_policy_payload->>'schema' IN ('synthetic-submitted-aid-policy-v3','synthetic-submitted-aid-policy-v4')
+    IF NOT FOUND OR p_policy_payload->>'schema' NOT IN ('synthetic-submitted-aid-policy-v1','synthetic-submitted-aid-policy-v2',
+                                       'synthetic-submitted-aid-policy-v3','synthetic-submitted-aid-policy-v4')
        OR NOT public.jireh_sub_aid_policy_valid(p_policy_payload) THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted policy or plan invalid';
     END IF;
@@ -814,7 +815,7 @@ BEGIN
     SELECT * INTO v_policy FROM public.financial_aid_syntheticaidpolicyrevision
       WHERE school_id=v_app.school_id AND academic_year_id=v_app.academic_year_id ORDER BY revision DESC LIMIT 1;
     IF NOT FOUND OR v_policy.id IS DISTINCT FROM p_policy_id OR v_policy.plan_id IS DISTINCT FROM v_final.plan_id
-       OR v_policy.policy_payload->>'schema' = 'synthetic-submitted-aid-policy-v3'
+       OR v_policy.policy_payload->>'schema' IN ('synthetic-submitted-aid-policy-v3','synthetic-submitted-aid-policy-v4')
        OR v_source_version IS DISTINCT FROM p_expected_source_version OR p_assessment_id IS NULL
        OR p_assessment_id='00000000-0000-0000-0000-000000000000'::uuid THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted assessment source or policy changed';
@@ -887,7 +888,7 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted student decision input invalid';
     END IF;
     SELECT * INTO v_policy FROM public.financial_aid_syntheticaidpolicyrevision WHERE id=v_assessment.policy_id;
-    IF NOT FOUND OR v_policy.policy_payload->>'schema' = 'synthetic-submitted-aid-policy-v3' THEN
+    IF NOT FOUND OR v_policy.policy_payload->>'schema' IN ('synthetic-submitted-aid-policy-v3','synthetic-submitted-aid-policy-v4') THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted detailed decision unavailable';
     END IF;
     SELECT * INTO v_head FROM public.financial_aid_syntheticaidpolicyrevision

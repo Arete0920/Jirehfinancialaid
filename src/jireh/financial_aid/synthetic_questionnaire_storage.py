@@ -161,8 +161,7 @@ def _encode(answers, catalog, policy, *, draft, previous, allow_roster_change=Fa
         if policy.detailed_treatment_sha256 is not None:
             from jireh.runtime.customer_financial_policy import financial_scope_allowed
 
-            allowed = (not restricted_profile_requested()
-                       and getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is True
+            allowed = (getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is True
                        and financial_scope_allowed(draft.school_id, draft.household_id, draft.academic_year_id))
         else:
             allowed = (not restricted_profile_requested()
