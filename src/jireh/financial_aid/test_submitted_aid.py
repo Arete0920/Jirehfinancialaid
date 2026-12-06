@@ -1157,6 +1157,25 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 self.assertNotIn("adult_employment", summary)
                 self.assertIsNone(read_family_aid_decisions(**scope)["geographic_summary"])
                 from django.http import Http404
+                from .submitted_aid import read_submitted_residence_review
+
+                # Restored geographic submissions can be visible in a profile
+                # whose journal has not admitted geographic evidence reads.
+                # Model the existing capability boundary and forbid any attempt
+                # to query the direct-only residence review or monetary service.
+                with patch("jireh.financial_aid.submitted_aid._geographic_award_runtime_allowed", return_value=False), \
+                        patch("jireh.financial_aid.submitted_aid._residence_review",
+                              side_effect=AssertionError("Restricted residence review query")), \
+                        patch("jireh.financial_aid.submitted_aid._geographic_policy_admission",
+                              side_effect=AssertionError("Restricted geographic admission")):
+                    restricted = read_director_aid_decisions(**director_scope)
+                    self.assertFalse(restricted["can_assess"])
+                    self.assertEqual(restricted["geographic_summary"]["evidence_status"], "review_unavailable")
+                    self.assertIsNone(restricted["residence_review_source"])
+                    self.assertIsNone(restricted["geographic_policy_admission"])
+                    self.assertIsNone(restricted["reference_tax_assessment"])
+                    with self.assertRaises(Http404):
+                        read_submitted_residence_review(**director_scope, source_version=1)
                 from .synthetic_amendments import read_effective_director_submission
                 with self.assertRaises(Http404):
                     read_effective_director_submission(**(director_scope | {"user": self.fixture["director_b"]}), key=key)
