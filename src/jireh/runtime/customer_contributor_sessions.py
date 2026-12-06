@@ -17,7 +17,7 @@ from django.http import Http404, JsonResponse
 from django.middleware.csrf import get_token
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_protect
-from django.views.decorators.http import require_http_methods, require_safe
+from django.views.decorators.http import require_http_methods, require_POST, require_safe
 
 from jireh.financial_aid.models import AidApplication, SyntheticContributorEvidence, SyntheticQuestionnaireDraft
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
@@ -26,7 +26,7 @@ from jireh.financial_aid.synthetic_questionnaire_storage import (
     _decode_snapshot, _require_bound_policy, _resolve_policy_reference,
 )
 from jireh.schools.models import HouseholdAccess, School
-from jireh.schools.session_views import authenticate_session
+from jireh.schools.session_views import authenticate_session, end_session
 from .customer_director_sessions import DIRECTOR_SESSION_KEY
 from .customer_family_sessions import FAMILY_SESSION_KEY, nonprivileged_family_account
 from .customer_financial_policy import financial_profile_available, financial_scope_allowed
@@ -203,3 +203,16 @@ def require_contributor_session(request, grant_id):
 def contributor_status(request, grant_id):
     require_contributor_session(request, grant_id)
     return JsonResponse({"authorized": True})
+
+
+@csrf_protect
+@require_POST
+def contributor_logout(request, grant_id):
+    """Permit sign-out even when the underlying grant has expired or been revoked."""
+    marker = request.session.get(CONTRIBUTOR_SESSION_KEY)
+    if (not request.user.is_authenticated or type(marker) is not dict
+            or marker.get("grant_id") != str(grant_id)):
+        raise PermissionDenied()
+    if request.GET or request.body:
+        return JsonResponse({"detail": "Invalid sign-out request."}, status=400)
+    return end_session(request)

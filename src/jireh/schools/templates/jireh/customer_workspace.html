@@ -121,7 +121,30 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if submitted_assessment_form %}<p>The evidence must already be registered for this exact submitted version and saved policy.</p><form method="post" action="{% url 'jireh_workspace_record_submitted_assessment' school.pk year.pk submitted_aid.application_id %}">{% csrf_token %}{{ submitted_assessment_form.as_p }}<button type="submit">Record submitted assessment</button></form>{% else %}<p>A current saved policy and matching registered evidence are required before assessment.</p>{% endif %}{% endif %}
 </section>
 {% endif %}
-{% if mode == "tax-review" %}
+{% if mode == "private-contributor-review" %}
+<h1>Private contributor evidence</h1>
+<p><a href="{% url 'jireh_workspace_case' school_id academic_year_id application_id %}">Return to the case</a></p>
+<section class="panel">
+<h2>Fictional private disclosure</h2>
+<p>Evidence revision {{ private_review.revision }} · Questionnaire revision {{ private_review.questionnaire_revision }}</p>
+<p class="notice">This disclosure is visible only to the authorized school reviewer. It does not establish complete household income, clear the submission hold, or authorize an award.</p>
+<p>Reporting year: {{ private_review.profile.reporting_year }}</p>
+{% for title, fields in private_groups %}<h3>{{ title }}</h3><dl class="profile-readback">{% for label, value in fields %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}</dl>{% empty %}<p>No financial amounts were reported. Missing values are not zero.</p>{% endfor %}
+{% if private_review.review %}
+<p>Recorded outcome: <strong>{% if private_review.review.outcome == "VERIFIED" %}Reviewed evidence{% else %}Needs correction{% endif %}</strong></p>
+{% else %}
+<form method="post" action="{% url 'jireh_customer_contributor_review_page' school_id academic_year_id application_id evidence_id %}">
+{% csrf_token %}
+<input type="hidden" name="action_id" value="{{ action_id }}">
+<input type="hidden" name="expected_digest" value="{{ private_review.evidence_sha256 }}">
+<label for="private-review-outcome">Review outcome</label>
+<select name="outcome" id="private-review-outcome" required><option value="">Choose an outcome</option><option value="VERIFIED">Reviewed evidence</option><option value="NEEDS_CORRECTION">Needs correction</option></select>
+<label><input type="checkbox" name="confirmed" value="yes" required> I confirm I reviewed this exact fictional disclosure.</label>
+<button type="submit">Record private evidence review</button>
+</form>
+{% endif %}
+</section>
+{% elif mode == "tax-review" %}
 <p><a href="{% url 'jireh_workspace_case' school_id academic_year_id application_id %}">Return to submitted application</a></p>
 <section class="panel">
 <h1>Fictional tax review{% if tax_case %} for {{ tax_case.scope.tax_year }}{% endif %}</h1>
@@ -734,6 +757,14 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% endif %}
 {% endif %}
 {% endwith %}
+{% if private_contributor_reviews.entries or private_contributor_reviews.unavailable %}
+<section class="panel" aria-labelledby="private-evidence-heading">
+<h2 id="private-evidence-heading">Independent contributor evidence</h2>
+<p class="muted">Private evidence review does not resolve the separate financial reconciliation hold.</p>
+{% for item in private_contributor_reviews.entries %}<div class="row"><div>Evidence revision {{ item.revision }} · {% if item.outcome == "VERIFIED" %}Reviewed evidence{% elif item.outcome == "NEEDS_CORRECTION" %}Needs correction{% else %}Review required{% endif %}</div><a href="{% url 'jireh_customer_contributor_review_page' school.pk year.pk case.application_id item.evidence_id %}">Open private evidence</a></div>{% endfor %}
+{% if private_contributor_reviews.unavailable %}<p class="notice">Some private evidence is unavailable. Reconciliation remains held.</p>{% endif %}
+</section>
+{% endif %}
 {% if contributor_review_pending %}
 <section class="panel"><h2>Private contributor review</h2><p>Additional review is pending.</p>
 <form method="post" action="{% url 'jireh_workspace_contributor_decision' school.pk year.pk case.application_id %}">

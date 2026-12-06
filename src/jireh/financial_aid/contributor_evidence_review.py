@@ -2,24 +2,28 @@
 from hashlib import sha256
 from uuid import UUID
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import OuterRef, Subquery
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 
 from jireh.runtime.customer_financial_policy import financial_scope_allowed
 from jireh.runtime.restricted_admission import restricted_profile_requested
-from jireh.schools.models import School, SchoolStaffAccess
+from jireh.schools.models import HouseholdAccess, School, SchoolStaffAccess
 from .contributor_evidence_storage import _context, _read
 from .contributor_financial_evidence import ContributorEvidenceError
 from .models import AidApplication, SyntheticContributorEvidence, SyntheticContributorEvidenceReview
 
 
-def _review_context(user, school_id, academic_year_id, application_id, evidence_id):
-    if restricted_profile_requested() or not getattr(user, "is_authenticated", False):
+def _review_case_context(user, school_id, academic_year_id, application_id):
+    if (restricted_profile_requested() or not getattr(user, "is_authenticated", False)
+            or getattr(settings, "JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE", False) is not True):
         raise Http404()
     get_object_or_404(School.objects.select_for_update(), pk=school_id, is_active=True)
-    reviewer = get_object_or_404(get_user_model().objects.select_for_update(), pk=user.pk, is_active=True)
+    reviewer = get_object_or_404(get_user_model().objects.select_for_update(), pk=user.pk,
+                                 is_active=True, is_superuser=False)
     grant = get_object_or_404(SchoolStaffAccess.objects.select_for_update(), school_id=school_id,
                               user=reviewer, role=SchoolStaffAccess.ROLE_AID_DIRECTOR, is_active=True)
     permissions = reviewer.user_permissions.through.objects.select_for_update(of=("self",)).filter(
@@ -32,9 +36,17 @@ def _review_context(user, school_id, academic_year_id, application_id, evidence_
                             school_id=school_id, academic_year_id=academic_year_id,
                             household__school_id=school_id, household__is_active=True,
                             academic_year__school_id=school_id, status=AidApplication.STATUS_DRAFT)
-    if not financial_scope_allowed(school_id, app.household_id, academic_year_id):
+    if (not financial_scope_allowed(school_id, app.household_id, academic_year_id)
+            or HouseholdAccess.objects.filter(user=reviewer, household_id=app.household_id, is_active=True).exists()):
         raise Http404()
+    return app, grant
+
+
+def _review_context(user, school_id, academic_year_id, application_id, evidence_id):
+    app, grant = _review_case_context(user, school_id, academic_year_id, application_id)
     row = get_object_or_404(SyntheticContributorEvidence, pk=evidence_id, application=app)
+    if row.actor_user_id == user.pk:
+        raise Http404()
     if SyntheticContributorEvidence.objects.filter(grant_id=row.grant_id, revision__gt=row.revision).exists():
         raise Http404()
     # Reuse the contributor's current authorization and policy/revision checks.
@@ -51,6 +63,31 @@ def _projection(row, payload, digest, review):
             "evidence_sha256": digest, "profile": payload["profile"], "observed_at": payload["observed_at"],
             "review": ({"id": str(review.pk), "outcome": review.outcome} if review else None),
             "reconciliation_required": True, "fictional_only": True}
+
+
+@transaction.atomic
+def list_private_contributor_reviews(*, user, school_id, academic_year_id, application_id):
+    """Discover current reviewable evidence without exposing contributor amounts or identity."""
+    app, _ = _review_case_context(user, school_id, academic_year_id, application_id)
+    rows = SyntheticContributorEvidence.objects.filter(application=app)
+    latest = rows.filter(grant_id=OuterRef("grant_id")).order_by("-revision").values("pk")[:1]
+    entries, unavailable = [], False
+    for row in rows.filter(pk=Subquery(latest)).order_by("pk")[:101]:
+        if len(entries) >= 100:
+            unavailable = True
+            break
+        try:
+            current, _, _, digest = _review_context(user, school_id, academic_year_id, application_id, row.pk)
+        except (Http404, ContributorEvidenceError):
+            unavailable = True
+            continue
+        receipt = SyntheticContributorEvidenceReview.objects.filter(evidence=current).first()
+        if receipt is not None and receipt.evidence_sha256 != digest:
+            unavailable = True
+            continue
+        entries.append({"evidence_id": str(current.pk), "revision": current.revision,
+                        "outcome": receipt.outcome if receipt else None})
+    return {"entries": entries, "unavailable": unavailable}
 
 
 @transaction.atomic
