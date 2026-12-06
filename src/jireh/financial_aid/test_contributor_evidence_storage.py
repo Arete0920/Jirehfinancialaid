@@ -208,6 +208,14 @@ class PrivateContributorStorageTests(fixtures.SubmittedAidFixtureMixin, TestCase
         self.assertEqual(client.get(logout, secure=True).status_code, 405)
         with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=()):
             self.assertEqual(client.post(logout, **origin).status_code, 403)
+            wrong = reverse("jireh_customer_contributor_logout", args=(uuid4(),))
+            self.assertEqual(client.post(wrong, HTTP_X_CSRFTOKEN=token, **origin).status_code, 403)
+            self.assertEqual(client.post(logout + "?scope=other", HTTP_X_CSRFTOKEN=token, **origin).status_code, 400)
+            self.assertEqual(client.post(logout, {"grant_id": str(grant_id)},
+                                         HTTP_X_CSRFTOKEN=token, **origin).status_code, 400)
+            self.assertEqual(client.post(logout, "{}", content_type="application/json",
+                                         HTTP_X_CSRFTOKEN=token, **origin).status_code, 400)
+            self.assertIn(CONTRIBUTOR_SESSION_KEY, client.session)
             self.assertEqual(client.post(logout, HTTP_X_CSRFTOKEN=token, **origin).status_code, 200)
         self.assertNotIn(CONTRIBUTOR_SESSION_KEY, client.session)
         self.assertEqual(client.get(url, secure=True).status_code, 403)
@@ -298,7 +306,8 @@ class PrivateContributorStorageTests(fixtures.SubmittedAidFixtureMixin, TestCase
                        SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
                        CSRF_COOKIE_SECURE=True, CSRF_COOKIE_HTTPONLY=True,
                        SECURE_SSL_REDIRECT=True, DEBUG=False,
-                       SESSION_ENGINE="django.contrib.sessions.backends.db")
+                       SESSION_ENGINE="django.contrib.sessions.backends.db",
+                       TEMPLATES=[{"BACKEND": "django.template.backends.django.DjangoTemplates", "APP_DIRS": True}])
     def test_signed_school_review_requires_separate_permission_and_csrf(self):
         from hashlib import sha256
         from urllib.parse import urlencode
@@ -352,6 +361,10 @@ class PrivateContributorStorageTests(fixtures.SubmittedAidFixtureMixin, TestCase
         body = urlencode(values)
         origin = {"secure": True, "HTTP_HOST": sessions.RP, "HTTP_ORIGIN": sessions.ORIGIN}
         self.assertEqual(client.post(url, body, content_type="application/x-www-form-urlencoded", **origin).status_code, 403)
+        self.assertEqual(client.post(page, body, content_type="application/x-www-form-urlencoded", **origin).status_code, 403)
+        page_saved = client.post(page, body, content_type="application/x-www-form-urlencoded", **origin,
+                                 HTTP_X_CSRFTOKEN=response.json()["csrf_token"])
+        self.assertRedirects(page_saved, page, fetch_redirect_response=False)
         saved = client.post(url, body, content_type="application/x-www-form-urlencoded", **origin,
                             HTTP_X_CSRFTOKEN=response.json()["csrf_token"])
         self.assertEqual(saved.status_code, 200)

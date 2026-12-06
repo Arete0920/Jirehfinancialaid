@@ -213,6 +213,15 @@ def contributor_logout(request, grant_id):
     if (not request.user.is_authenticated or type(marker) is not dict
             or marker.get("grant_id") != str(grant_id)):
         raise PermissionDenied()
-    if request.GET or request.body:
+    # CSRF middleware may already have parsed a form's input stream.
+    # Do not access request.body after that read. Only an empty form or
+    # the conventional single CSRF field is accepted; no grant is read
+    # from the body. Reject non-form payloads and file uploads.
+    fields = request.POST
+    if (request.GET or request.FILES
+            or set(fields) - {"csrfmiddlewaretoken"}
+            or len(fields.getlist("csrfmiddlewaretoken")) > 1
+            or (request.content_type not in ("multipart/form-data", "application/x-www-form-urlencoded")
+                and request.META.get("CONTENT_LENGTH", "") not in ("", "0"))):
         return JsonResponse({"detail": "Invalid sign-out request."}, status=400)
     return end_session(request)
