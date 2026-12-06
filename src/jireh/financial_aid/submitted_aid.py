@@ -319,6 +319,8 @@ def record_submitted_residence_review(*, user, school_id, academic_year_id, appl
 
 @transaction.atomic
 def read_submitted_residence_review(*, user, school_id, academic_year_id, application_id, source_version, key=None):
+    if not _geographic_award_runtime_allowed():
+        raise Http404()
     _, reviewer, _ = _actor(user, school_id)
     app, original = _case(school_id, academic_year_id, application_id)
     _not_family(reviewer, original)
@@ -1364,9 +1366,10 @@ def _case_projection(original, user, key, *, director):
         assessment__policy__policy_payload__schema=GEOGRAPHIC_POLICY_SCHEMA)
     # Preserve historical decisions and their supporting assessments even
     # after a feature is disabled. Uncommitted previews remain internal.
-    if geographic_history.exists() and not _geographic_award_runtime_allowed():
+    geographic_runtime_allowed = _geographic_award_runtime_allowed()
+    if geographic_history.exists() and not geographic_runtime_allowed:
         raise Http404()
-    expose_geographic = (director and _geographic_award_runtime_allowed()
+    expose_geographic = (director and geographic_runtime_allowed
         and getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE", False) is True
         and original.actor_user_id != user.pk and not HouseholdAccess.objects.filter(
             household_id=app.household_id, user_id=user.pk, is_active=True).exists())
@@ -1388,7 +1391,7 @@ def _case_projection(original, user, key, *, director):
     reference_tax_assessment = None
     if head is not None and head.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA and not state["withdrawn"]:
         unavailable_reason = "submitted_aid_geographic_review_pending"
-        if director:
+        if director and geographic_runtime_allowed:
             try:
                 geographic_admission = _geographic_policy_admission(original, state, head, key, timezone.now())
             except SubmittedAidError as error:
@@ -1443,8 +1446,10 @@ def _case_projection(original, user, key, *, director):
 
         residence, household = context["residence"], context["household"]
         reference = residence["hud_reference"] or {}
-        held = _residence_review_held(app)
-        review_unavailable = False
+        # The frozen applicant-reported context is readable, but the current
+        # restricted journal has not admitted the direct-only review table.
+        held = not geographic_runtime_allowed or _residence_review_held(app)
+        review_unavailable = not geographic_runtime_allowed
         try:
             proof = None if held else _residence_review(original, state, key)
         except SubmittedAidError:
