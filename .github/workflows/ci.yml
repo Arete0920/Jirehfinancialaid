@@ -91,7 +91,8 @@ jobs:
   postgresql-integrity:
     name: PostgreSQL 16 migrations and integrity evidence
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Full PostgreSQL regression and migration replay now exceed 15 minutes on slower runners.
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16
