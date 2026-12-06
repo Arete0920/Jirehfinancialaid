@@ -170,6 +170,14 @@ class SyntheticTaxPaymentTests(TaxIncomeFixture, TestCase):
         _, documents = _document_groups(case)[0]
         self.assertIn((returned.source.document_id, "Form 1040"), documents)
 
+    def test_geographic_tax_evidence_rejects_non_geographic_policy(self):
+        from .synthetic_tax_wage_receipts import read_current_geographic_tax_evidence
+
+        receipt = self.record_income()
+        with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_review_geographic_policy_required$"):
+            read_current_geographic_tax_evidence(**self.director_scope, source_version=1,
+                receipt_id=receipt.receipt_id, expected_policy_id=receipt.policy_id)
+
     def test_joint_payment_review_rounds_withholding_once_and_reads_authenticated_receipt(self):
         receipt = self.record_income()
         self.assertEqual(receipt.comparison.status, "MATCH")

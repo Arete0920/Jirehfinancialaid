@@ -28,6 +28,9 @@ from .tax_wage_reconciliation import TaxWageComparison, TaxWageScope, TaxWageSou
 
 _SCHEMA = "fictional-tax-wage-receipt-v1"
 _MAX_PLAINTEXT = 32768
+# Current reported return lines remain separate; no category-to-deduction map.
+_GEOGRAPHIC_RETURN_LINES = ("1a", "8", "9", "10", "11a", "22", "23", "24",
+                            "25a", "25b", "25c", "25d", "26", "32", "33", "34", "35a", "36", "37")
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -66,6 +69,21 @@ class TaxReviewEvidenceBinding:
     review_digest: str
     lines: tuple[TaxReviewLineEvidence, ...]
     authorizes_assessment: bool = field(default=False, init=False)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class GeographicTaxReviewEvidence:
+    """Read-only policy context and exact return lines, not approved deductions."""
+
+    binding: TaxReviewEvidenceBinding
+    reporting_year: int
+    permitted_tax_categories: tuple[str, ...]
+    authorizes_deductions: bool = field(default=False, init=False)
+    authorizes_assessment: bool = field(default=False, init=False)
+
+    @property
+    def reporting_year_matches(self):
+        return self.binding.scope.tax_year == self.reporting_year
 
 
 def _identifier(value):
@@ -188,6 +206,10 @@ def read_current_tax_review_lines(*, receipt_id, expected_policy_id, references,
     """
     _identifier(expected_policy_id)
     case, receipt = _current_case_receipt(receipt_id, **scope)
+    return _resolve_current_tax_review_lines(case, receipt, expected_policy_id, references)
+
+
+def _resolve_current_tax_review_lines(case, receipt, expected_policy_id, references):
     if receipt.policy_id != expected_policy_id:
         _deny("tax_review_policy_mismatch")
     comparison = receipt.comparison
@@ -233,6 +255,52 @@ def read_current_tax_review_lines(*, receipt_id, expected_policy_id, references,
         resolved.append(TaxReviewLineEvidence(form.source, reference.line, values[reference.line], form.amount_format))
     return TaxReviewEvidenceBinding(case.scope, receipt.receipt_id, receipt.policy_id, case.review_digest,
                                     tuple(resolved))
+
+
+@transaction.atomic
+def read_current_geographic_tax_evidence(*, receipt_id, expected_policy_id, **scope):
+    """Bind complete reviewed return evidence to the admitted geographic policy.
+
+    Enumerate the current return lines server-side for every filing unit.
+    Preserve separate filers, source period, and explicit zero amounts. A
+    reporting-year mismatch is visible, never silently annualized or converted.
+    No treatment of reported tax, withholding, credits, refunds or income is
+    selected here; the existing assessment hold remains in force.
+    """
+    from .submitted_aid import _case, _effective, _geographic_policy_admission, _policy, _require_audits
+    from .submitted_aid_policy import GEOGRAPHIC_POLICY_SCHEMA
+    from .submitted_geographic_policy import published_geographic_basis
+
+    _identifier(expected_policy_id)
+    case, receipt = _current_case_receipt(receipt_id, **scope)
+    if receipt.policy_id != expected_policy_id:
+        _deny("tax_review_policy_mismatch")
+    bound = case.scope
+    policy = _policy(expected_policy_id, bound.school_id, bound.academic_year_id)
+    if policy.policy_payload["schema"] != GEOGRAPHIC_POLICY_SCHEMA:
+        _deny("tax_review_geographic_policy_required")
+    if not compare_digest(policy.policy_sha256, bound.policy_sha256):
+        _deny("tax_review_policy_mismatch")
+    _, original = _case(bound.school_id, bound.academic_year_id, bound.application_id)
+    if original.pk != bound.submission_id:
+        _deny("tax_wage_source_changed")
+    _require_audits(bound.school_id, bound.academic_year_id)
+    key = _key()
+    state = _effective(original, key)
+    if state["withdrawn"] or state["version"] != bound.source_version:
+        _deny("tax_wage_source_changed")
+    _geographic_policy_admission(original, state, policy, key, timezone.now())
+    terms, _, _ = published_geographic_basis(policy.policy_payload["geographic"],
+        school_id=bound.school_id, academic_year_id=bound.academic_year_id)
+    references = tuple(
+        TaxReviewLineReference(form.source.logical_form_id, form.source.document_id,
+                               form.source.document_revision, form.source.document_sha256, line)
+        for form in case.forms if form.source.field == "FORM_1040_LINE_1A"
+        for line in _GEOGRAPHIC_RETURN_LINES
+    )
+    binding = _resolve_current_tax_review_lines(case, receipt, expected_policy_id, references)
+    return GeographicTaxReviewEvidence(binding, policy.policy_payload["financial"]["reporting_year"],
+                                       tuple(sorted(category.value for category in terms.tax_categories)))
 
 
 @transaction.atomic
