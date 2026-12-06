@@ -1,7 +1,7 @@
 """Admit versioned geographic inputs from a published fictional policy and frozen case."""
 
 from dataclasses import asdict, dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from hashlib import sha256
 from hmac import compare_digest
 import json
@@ -38,6 +38,28 @@ _HUD_PIN = {
     "extract_sha256": FY2027_DEMO_SHA256,
 }
 _HOUSING_CATEGORIES = sorted((ExpenseCategory.SHELTER, ExpenseCategory.BASIC_UTILITIES))
+# This exact immutable terms version opts into a bounded reference-year
+# treatment; other versions retain their existing legacy acceptance contract.
+REFERENCE_TAX_TERMS_VERSION = "fictional-geographic-reference-tax-2025-line22-v1"
+REFERENCE_TAX_YEAR = 2025
+_REFERENCE_REPORTING_YEAR = 2026
+_REFERENCE_ITEM = "form-1040-2025-line22"
+_TYPED_TAX_CATEGORY = "FICTIONAL_TAX_WAGE"
+
+
+def reference_tax_treatment_selected(payload):
+    return (payload.get("schema") == GEOGRAPHIC_POLICY_SCHEMA
+            and payload["geographic"]["terms"]["version"] == REFERENCE_TAX_TERMS_VERSION)
+
+
+def validate_reference_tax_treatment(payload):
+    if reference_tax_treatment_selected(payload):
+        terms = payload["geographic"]["terms"]
+        if (payload["financial"]["reporting_year"] != _REFERENCE_REPORTING_YEAR
+                or terms["tax_categories"] != [ExpenseCategory.FEDERAL_INCOME_TAX.value]
+                or terms["additional_categories"] != []):
+            fail("geographic_reference_tax_policy_invalid")
+
 
 
 def published_geographic_basis(payload, *, school_id, academic_year_id):
@@ -135,6 +157,26 @@ class GeographicDeductionDocument:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class ReferenceTaxLine:
+    logical_form_id: UUID
+    document_id: UUID
+    document_revision: int
+    document_sha256: str
+    member_ids: tuple[UUID, ...]
+    line: str
+    reported_cents: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ReferenceTaxReview:
+    receipt_id: UUID
+    review_digest: str
+    reviewed_at: datetime
+    tax_year: int
+    lines: tuple[ReferenceTaxLine, ...]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class ReviewedGeographicMonetaryBasis:
     """Explicit fictional review inputs; constructing this is not verification."""
 
@@ -146,6 +188,114 @@ class ReviewedGeographicMonetaryBasis:
     additional: tuple[ApprovedDeduction, ...]
     deduction_documents: tuple[GeographicDeductionDocument, ...]
     financial_components: tuple[DetailedFinancialComponent, ...]
+    reference_tax_review: ReferenceTaxReview | None = None
+
+
+def _reference_tax_payload(basis, evidence, docs):
+    review = basis.reference_tax_review
+    if (type(review) is not ReferenceTaxReview
+            or type(review.tax_year) is not int or review.tax_year != REFERENCE_TAX_YEAR
+            or type(review.lines) is not tuple or not 1 <= len(review.lines) <= 2
+            or basis.deduction_documents != ()):
+        fail("geographic_reference_tax_binding_invalid")
+    receipt_id = str(uuid_value(review.receipt_id))
+    digest_value(review.review_digest)
+    reviewed_at = instant(review.reviewed_at)
+    expected_members = {member["member_id"] for member in evidence["answers"]["household"]["members"]
+        if member["role"] in ("ADULT", "CONTRIBUTOR") and member["financial_contributor"] is True
+        and member.get("student_link_id") is None}
+    members, forms, documents, rows = set(), set(), set(), []
+    for line in review.lines:
+        if type(line) is not ReferenceTaxLine or line.line != "22" or type(line.member_ids) is not tuple:
+            fail("geographic_reference_tax_binding_invalid")
+        form_id = str(uuid_value(line.logical_form_id))
+        document_id = str(uuid_value(line.document_id))
+        digest_value(line.document_sha256)
+        revision = integer(line.document_revision, 1)
+        line_members = [str(uuid_value(member)) for member in line.member_ids]
+        if (not 1 <= len(line_members) <= 2 or len(set(line_members)) != len(line_members)
+                or members.intersection(line_members) or form_id in forms or document_id in documents
+                or document_id not in docs or docs[document_id]["version"] != revision
+                or not compare_digest(docs[document_id]["sha256"], line.document_sha256)):
+            fail("geographic_reference_tax_binding_invalid")
+        members.update(line_members)
+        forms.add(form_id)
+        documents.add(document_id)
+        rows.append({"logical_form_id": form_id, "document_id": document_id,
+            "document_revision": revision, "document_sha256": line.document_sha256,
+            "member_ids": line_members, "line": line.line, "reported_cents": integer(line.reported_cents)})
+    if members != expected_members or [row["logical_form_id"] for row in rows] != sorted(forms):
+        fail("geographic_reference_tax_binding_invalid")
+    total = integer(sum(row["reported_cents"] for row in rows))
+    if basis.taxes != (ApprovedDeduction(_REFERENCE_ITEM, ExpenseCategory.FEDERAL_INCOME_TAX, total),):
+        fail("geographic_reference_tax_amount_mismatch")
+    return {"receipt_id": receipt_id, "review_digest": review.review_digest,
+        "reviewed_at": reviewed_at.isoformat(), "tax_year": review.tax_year, "lines": rows}
+
+
+def _reference_tax_from_payload(value):
+    exact(value, ("receipt_id", "review_digest", "reviewed_at", "tax_year", "lines"))
+    if type(value["lines"]) is not list or type(value["reviewed_at"]) is not str:
+        fail("geographic_reference_tax_binding_invalid")
+    try:
+        reviewed_at = instant(datetime.fromisoformat(value["reviewed_at"]))
+    except (TypeError, ValueError):
+        fail("geographic_reference_tax_binding_invalid")
+    lines = []
+    for row in value["lines"]:
+        exact(row, ("logical_form_id", "document_id", "document_revision", "document_sha256",
+                    "member_ids", "line", "reported_cents"))
+        if type(row["member_ids"]) is not list:
+            fail("geographic_reference_tax_binding_invalid")
+        lines.append(ReferenceTaxLine(uuid_string(row["logical_form_id"]), uuid_string(row["document_id"]),
+            integer(row["document_revision"], 1), row["document_sha256"],
+            tuple(uuid_string(member) for member in row["member_ids"]), row["line"], integer(row["reported_cents"])))
+    return ReferenceTaxReview(uuid_string(value["receipt_id"]), value["review_digest"], reviewed_at,
+                              integer(value["tax_year"], 1, 9999), tuple(lines))
+
+
+def build_reference_tax_monetary_basis(*, payload, evidence, reviewed):
+    """Derive a bounded basis from authenticated review evidence and the frozen profile.
+
+    This pure builder is not an authorization boundary. Current service calls
+    independently authenticate the receipt and compare the complete derived basis.
+    """
+    from .synthetic_tax_wage_receipts import GeographicTaxReviewEvidence
+
+    validate_reference_tax_treatment(payload)
+    if not reference_tax_treatment_selected(payload) or type(reviewed) is not GeographicTaxReviewEvidence:
+        fail("geographic_typed_tax_treatment_required")
+    binding = reviewed.binding
+    if (binding.scope.tax_year != REFERENCE_TAX_YEAR or reviewed.reporting_year != _REFERENCE_REPORTING_YEAR
+            or binding.scope.policy_sha256 != policy_digest(payload)
+            or reviewed.permitted_tax_categories != (ExpenseCategory.FEDERAL_INCOME_TAX.value,)):
+        fail("geographic_reference_tax_policy_invalid")
+    lines = tuple(sorted((ReferenceTaxLine(item.source.logical_form_id, item.source.document_id,
+        item.source.document_revision, item.source.document_sha256, item.source.member_ids,
+        item.line, item.reported_cents) for item in binding.lines
+        if item.source.field == "FORM_1040_LINE_1A" and item.line == "22"),
+        key=lambda item: str(item.logical_form_id)))
+    review = ReferenceTaxReview(binding.receipt_id, binding.review_digest, reviewed.reviewed_at,
+                                binding.scope.tax_year, lines)
+    treatment = published_detailed_treatment(payload, school_id=binding.scope.school_id,
+                                            academic_year_id=binding.scope.academic_year_id)
+    profile = evidence["answers"]["financial_profile"]
+    try:
+        totals, components = project_detailed_finances_with_components(profile=profile, policy=treatment,
+            expected_policy_sha256=payload["detailed_treatment_sha256"], school_id=str(binding.scope.school_id),
+            academic_year_id=str(binding.scope.academic_year_id),
+            sources_distinct=profile.get("circumstances", {}).get("sources_distinct") == "YES")
+    except CandidateAssessmentError:
+        fail("geographic_reference_tax_income_review_required")
+    ids = tuple(sorted((uuid_string(row["id"]) for row in evidence["documents"]
+                        if row["category"] == _TYPED_TAX_CATEGORY), key=str))
+    basis = ReviewedGeographicMonetaryBasis(totals.income_cents, totals.assets_cents,
+        totals.deductible_liabilities_cents, ids, (ApprovedDeduction(_REFERENCE_ITEM,
+            ExpenseCategory.FEDERAL_INCOME_TAX, integer(sum(line.reported_cents for line in lines))),),
+        (), (), components, review)
+    docs = {row["id"]: row for row in evidence["documents"] if row["category"] == _TYPED_TAX_CATEGORY}
+    _reference_tax_payload(basis, evidence, docs)
+    return basis
 
 
 def _monetary_basis_payload(basis, evidence, terms):
@@ -159,8 +309,14 @@ def _monetary_basis_payload(basis, evidence, terms):
     # The bounded fictional document profile admits tax material only. A
     # residence document is never monetary evidence. Additional real document
     # categories require their own admission and verification rules.
-    docs = {row["id"]: row for row in evidence["documents"] if row["category"] == "FICTIONAL_TAX"}
-    if not set(ids) <= set(docs):
+    typed = terms.version == REFERENCE_TAX_TERMS_VERSION
+    if typed != (basis.reference_tax_review is not None):
+        fail("geographic_typed_tax_treatment_required")
+    if not typed and any(row["category"] == _TYPED_TAX_CATEGORY for row in evidence["documents"]):
+        fail("geographic_typed_tax_treatment_required")
+    category = _TYPED_TAX_CATEGORY if typed else "FICTIONAL_TAX"
+    docs = {row["id"]: row for row in evidence["documents"] if row["category"] == category}
+    if not set(ids) <= set(docs) or (typed and set(ids) != set(docs)):
         fail("geographic_monetary_documents_invalid")
 
     def deductions(lines):
@@ -202,8 +358,9 @@ def _monetary_basis_payload(basis, evidence, terms):
             fail("geographic_deduction_documents_invalid")
         reviewed[binding.source_item_id] = {"source_item_id": binding.source_item_id,
             "document_id": document_id, "document_sha256": binding.document_sha256}
-    if set(reviewed) != item_ids:
+    if not typed and set(reviewed) != item_ids:
         fail("geographic_deduction_documents_required")
+    reference = _reference_tax_payload(basis, evidence, docs) if typed else None
 
     if (type(basis.financial_components) is not tuple or not basis.financial_components
             or any(type(row) is not DetailedFinancialComponent for row in basis.financial_components)):
@@ -212,7 +369,8 @@ def _monetary_basis_payload(basis, evidence, terms):
             "deductible_liabilities_cents": integer(basis.deductible_liabilities_cents),
             "document_ids": sorted(ids), "taxes": taxes, "additional": additional,
             "deduction_documents": [reviewed[item] for item in sorted(reviewed)],
-            "financial_components": [asdict(row) for row in basis.financial_components]}
+            "financial_components": [asdict(row) for row in basis.financial_components],
+            **({"reference_tax_review": reference} if typed else {})}
 
 
 def geographic_monetary_basis_payload(*, payload, fixture, evidence, basis):
@@ -224,8 +382,10 @@ def geographic_monetary_basis_payload(*, payload, fixture, evidence, basis):
 
 def geographic_monetary_basis_from_payload(value, *, payload, fixture, evidence):
     """Reconstruct the exact reviewed input contract, never grant authority."""
-    exact(value, ("income_cents", "assets_cents", "deductible_liabilities_cents", "document_ids",
-                  "taxes", "additional", "deduction_documents", "financial_components"))
+    typed = reference_tax_treatment_selected(payload)
+    names = ("income_cents", "assets_cents", "deductible_liabilities_cents", "document_ids",
+             "taxes", "additional", "deduction_documents", "financial_components")
+    exact(value, names + (("reference_tax_review",) if typed else ()))
     for name in ("document_ids", "taxes", "additional", "deduction_documents", "financial_components"):
         if type(value[name]) is not list:
             fail("geographic_monetary_basis_invalid")
@@ -275,7 +435,8 @@ def geographic_monetary_basis_from_payload(value, *, payload, fixture, evidence)
         integer(value["income_cents"]), integer(value["assets_cents"]),
         integer(value["deductible_liabilities_cents"]), tuple(uuid_string(item) for item in value["document_ids"]),
         tuple(deduction(row) for row in value["taxes"]), tuple(deduction(row) for row in value["additional"]),
-        tuple(bindings), tuple(components))
+        tuple(bindings), tuple(components),
+        _reference_tax_from_payload(value["reference_tax_review"]) if typed else None)
     normalized = geographic_monetary_basis_payload(payload=payload, fixture=fixture, evidence=evidence, basis=basis)
     if not compare_digest(canonical(value), canonical(normalized)):
         fail("geographic_monetary_basis_invalid")
@@ -355,6 +516,8 @@ def evaluate_geographic_monetary_candidate(*, payload, fixture, evidence, plan, 
         source_sha = geographic_monetary_source_digest(payload=payload, fixture=fixture, evidence=evidence,
             plan=plan, basis=basis, residence_review_sha256=residence_review_sha256)
         instant(at)
+        if basis.reference_tax_review is not None and basis.reference_tax_review.reviewed_at > at:
+            fail("geographic_reference_tax_review_time_invalid")
         if not instant(fixture.context_observed_at) <= instant(fixture.context_verified_at) <= at:
             fail("fixture_invalid")
         integer(fixture.context_verified_by_user_id, 1)
