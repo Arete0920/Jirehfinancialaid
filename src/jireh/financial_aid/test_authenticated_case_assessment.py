@@ -1,10 +1,17 @@
 """Signed director sessions read the same saved evidence without creating awards."""
+from dataclasses import replace
+from datetime import timedelta
+from unittest.mock import patch
+from uuid import uuid4
+
+from django.contrib.auth import get_user_model
 from django.test import Client, TransactionTestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from jireh.schools.demo_seed import DEMO_SCHOOL_A_CODE
 from jireh.schools.models import Household, HouseholdAccess, Student
-from jireh.schools.saved_need_workspace import SavedNeedFixture
+from jireh.schools.saved_need_workspace import SavedNeedFixture, read_saved_need_preview
 from jireh.schools.services import link_student_to_household
 from . import test_customer_financial_portal as financial
 from . import test_customer_director_sessions as fixtures
@@ -120,9 +127,34 @@ class AuthenticatedCaseAssessmentTests(TransactionTestCase):
             answers[f"{section}-INITIAL_FORMS"] = 1
         answers["income-0-value"] = "50000.00"
         self.assertEqual(self.form("questionnaire", answers).status_code, 302)
-        after = self.evidence(director)["need"]
+        from jireh.financial_aid.saved_fictional_need import SavedFictionalNeedError, calculate_saved_fictional_need
+        from jireh.runtime.customer_contributor_sessions import ContributorFixtureGrant
+
+        with patch("jireh.runtime.customer_assessment.calculate_saved_fictional_need",
+                   wraps=calculate_saved_fictional_need) as calculate:
+            after = self.evidence(director)["need"]
+        calculation = calculate.call_args.kwargs
         self.assertEqual(after["questionnaire_revision"], 2)
         self.assertEqual(after["unmet_tuition_cents"], 895_900)
+        # The independently configured review obligation must hold both the
+        # estimate service and the signed case even before disclosure arrives.
+        contributor = get_user_model().objects.create_user(username="independent-need-hold")
+        private_grant = ContributorFixtureGrant(uuid4(), contributor.pk, *self.scope,
+            self.draft.pk, uuid4(), 2, timezone.now() + timedelta(minutes=10))
+        with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=(replace(private_grant, application_id=uuid4()),)):
+            self.assertEqual(self.evidence(director)["need"], after)
+        with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=(private_grant,)):
+            with self.assertRaisesRegex(SavedFictionalNeedError, "saved_need_contributor_review_pending"):
+                calculate_saved_fictional_need(**calculation)
+            self.assertEqual(read_saved_need_preview(user=self.actor, school=self.school, year=self.year,
+                application_id=self.draft.pk, questionnaire_revision=2, fixture_scope=self.scope), {"status": "held"})
+            private_held = self.evidence(director)
+            self.assertEqual(private_held["need"], {"status": "held"})
+            self.assertIsNone(private_held["fictional_decision"])
+            page = self.get(director, self.case_page_url())
+            self.assertContains(page, "Need estimate held pending contributor review.")
+            self.assertNotContains(page, "$8,959.00")
+            self.assertNotContains(page, str(private_grant.grant_id))
         self.assertEqual(self.form("contributor_exception", {}).status_code, 302)
         held = self.evidence(director)
         self.assertTrue(held["contributor_review_pending"])

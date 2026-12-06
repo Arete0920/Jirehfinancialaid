@@ -46,7 +46,9 @@ def _need(user, draft, scope, metadata, *, submitted=None):
             or draft.school.code != DEMO_SCHOOL_A_CODE
             or metadata.questionnaire_revision is None):
         return {"status": "unavailable"}
-    if submitted is None and contributor_review_pending(draft.pk):
+    from .customer_contributor_sessions import independent_contributor_review_required
+
+    if submitted is None and (contributor_review_pending(draft.pk) or independent_contributor_review_required(draft)):
         return {"status": "held"}
     try:
         plan = submitted["plan"] if submitted is not None else read_fictional_school_plan(

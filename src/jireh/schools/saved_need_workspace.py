@@ -109,6 +109,11 @@ def read_saved_need_preview(
             return {"status": "withdrawn", "effective_version": submitted["version"]}
     if submitted is None and contributor_review_pending(draft.pk):
         return {"status": "held"}
+    if submitted is None and fixture_scope is not None:
+        from jireh.runtime.customer_contributor_sessions import independent_contributor_review_required
+
+        if independent_contributor_review_required(draft):
+            return {"status": "held"}
     if questionnaire_revision is None or getattr(settings, "JIREH_SYNTHETIC_QUESTIONNAIRE_STORAGE", False) is not True:
         return {"status": "unavailable"}
     try:
