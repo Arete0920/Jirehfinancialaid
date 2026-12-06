@@ -1022,7 +1022,7 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                        JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_DETAILED_AWARD_ACCEPTANCE=True)
     def _exercise_detailed_submission(self, *, geographic, successor=False, typed_tax=False, reference_tax=False,
-                                      restricted=False, residence_login_check=None):
+                                      restricted=False, residence_login_check=None, submission_login_check=None):
         from jireh.schools.models import Household
         from jireh.schools.services import link_student_to_household
         from .detailed_financial_profile import PROFILE_VERSION
@@ -1151,7 +1151,8 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                         submit_fictional_application(**submission_args)
                 draft.refresh_from_db()
                 self.assertEqual(draft.status, AidApplication.STATUS_DRAFT)
-            submitted = submit_fictional_application(**submission_args)
+            submitted = (submission_login_check(draft, submission_args) if submission_login_check is not None
+                         else submit_fictional_application(**submission_args))
             if connection.vendor == "postgresql":
                 with connection.cursor() as cursor:
                     cursor.execute("SET CONSTRAINTS jireh_final_commit_guard IMMEDIATE")
@@ -1184,6 +1185,8 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 director_scope = {**self.director_scope, "application_id": draft.pk}
                 if residence_login_check is not None:
                     residence_login_check(director_scope, submitted, residence_document, key)
+                    return
+                if submission_login_check is not None:
                     return
                 if restricted:
                     from .submitted_aid import record_submitted_residence_review, read_submitted_residence_review
@@ -3109,6 +3112,69 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
             with self.assertRaises(CheckViolation), self.customer_connection() as customer:
                 customer.execute(sql, (uuid4(), uuid4(), *args[2:]))
         self.assertEqual(SyntheticAidPolicyRevision.objects.count(), 3)
+
+    @override_settings(JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True)
+    def test_customer_login_commits_detailed_geographic_submission(self):
+        from psycopg import IntegrityError as DatabaseIntegrityError
+        from psycopg.errors import CheckViolation, InsufficientPrivilege
+        from .models import AidApplication, SyntheticFinalSubmission, SyntheticFinalSubmissionAudit
+        from .synthetic_final_submission import submit_fictional_application
+
+        def check(draft, submission_args):
+            # Generate authentic encrypted evidence using the existing service,
+            # then roll back its privileged transition before using the login.
+            with transaction.atomic():
+                prospective = submit_fictional_application(**submission_args)
+                args = (prospective.pk, prospective.action_id, prospective.actor_user_id,
+                        draft.pk, prospective.consent_id, prospective.settlement_id,
+                        prospective.questionnaire_id, prospective.questionnaire_revision,
+                        prospective.review_digest, prospective.plan_id,
+                        bytes(prospective.evidence_ciphertext))
+                transaction.set_rollback(True)
+
+            def assert_unsubmitted():
+                draft.refresh_from_db()
+                self.assertEqual(draft.status, AidApplication.STATUS_DRAFT)
+                self.assertFalse(SyntheticFinalSubmission.objects.filter(application=draft).exists())
+                self.assertFalse(SyntheticFinalSubmissionAudit.objects.filter(submission__application=draft).exists())
+
+            assert_unsubmitted()
+            sql = "SELECT public.jireh_restricted_submit_v1(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+            for position, bad, error in (
+                (2, self.fixture["director_b"].pk, CheckViolation),
+                (5, uuid4(), DatabaseIntegrityError),
+                (7, prospective.questionnaire_revision + 1, CheckViolation),
+                (9, uuid4(), CheckViolation),
+            ):
+                invalid = list(args)
+                invalid[position] = bad
+                with self.subTest(position=position), self.assertRaises(error), self.customer_connection() as customer:
+                    customer.execute(sql, invalid)
+                assert_unsubmitted()
+            with self.assertRaises(InsufficientPrivilege), self.customer_connection() as customer:
+                customer.execute("INSERT INTO public.financial_aid_syntheticfinalsubmission DEFAULT VALUES")
+            assert_unsubmitted()
+
+            with self.customer_connection() as customer:
+                self.assertEqual(customer.execute("SELECT current_user, session_user").fetchone(),
+                                 (self.customer_role, self.customer_role))
+                self.assertEqual(customer.execute(sql, args).fetchone(), (prospective.pk,))
+            with self.customer_connection() as customer:
+                self.assertEqual(customer.execute(sql, args).fetchone(), (prospective.pk,))
+            with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+                customer.execute(sql, (*args[:-1], b"x" * 29))
+
+            draft.refresh_from_db()
+            self.assertEqual(draft.status, AidApplication.STATUS_SUBMITTED)
+            saved = SyntheticFinalSubmission.objects.get(application=draft)
+            self.assertEqual(saved.pk, prospective.pk)
+            self.assertEqual(bytes(saved.evidence_ciphertext), args[-1])
+            self.assertEqual(SyntheticFinalSubmissionAudit.objects.filter(submission=saved,
+                actor_user_id=prospective.actor_user_id).count(), 1)
+            return saved
+
+        SubmittedAidTests._exercise_detailed_submission(self, geographic=True, successor=True,
+                                                        submission_login_check=check)
 
     @override_settings(JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True)
     def test_customer_login_appends_original_residence_review_only(self):
