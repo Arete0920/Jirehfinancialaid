@@ -18,7 +18,7 @@ from django.utils import timezone
 from jireh.financial_aid import submitted_aid, synthetic_amendments
 from jireh.financial_aid.models import (
     AidApplication, FictionalIncomeEvidenceReview, FictionalNeedDecision, SyntheticAidPolicyRevision,
-    SyntheticContributorEvidence,
+    SyntheticContributorEvidence, SyntheticResidenceReview,
     SyntheticAmendmentDecision, SyntheticAmendmentProposal, SyntheticAmendmentReceipt,
     SyntheticFinalSubmission, SyntheticFinalSubmissionAudit, SyntheticStudentAidDecision,
     SyntheticStudentAidDecisionAudit, SyntheticSubmittedAssessment,
@@ -44,6 +44,7 @@ class RestrictedGateway:
     """
     operations = {
         "submit": SyntheticFinalSubmission,
+        "residence_review_append": SyntheticResidenceReview,
         "amend_collect": SyntheticAmendmentReceipt,
         "amend_propose": SyntheticAmendmentProposal,
         "amend_correct": SyntheticAmendmentReceipt,
@@ -108,6 +109,7 @@ class RestrictedGateway:
         self.stack.enter_context(patch.object(transitions, "lock_authority", side_effect=self.lock))
         self.stack.enter_context(patch.object(transitions, "private_contributor_hold", side_effect=lambda *,
             actor_id, application_id: SyntheticContributorEvidence.objects.filter(application_id=application_id).exists()))
+        self.stack.enter_context(patch.object(transitions, "residence_review_read", side_effect=self.residence_read))
         for module, name in (
             (submitted_aid, "_permission"), (synthetic_amendments, "_permission"),
             (fictional_need_decisions, "decision_authorized"), (fictional_income_reviews, "decision_authorized"),
@@ -125,6 +127,17 @@ class RestrictedGateway:
     def __exit__(self, *args):
         return self.stack.__exit__(*args)
 
+    def residence_read(self, *, actor_id, submission_id, source_version):
+        self.test.assertTrue(connection.in_atomic_block)
+        row = SyntheticResidenceReview._base_manager.filter(submission_id=submission_id, source_version=source_version).first()
+        if row is None:
+            return None
+        from django.core.serializers.json import DjangoJSONEncoder
+        import json
+
+        return json.loads(json.dumps({field.attname: getattr(row, field.attname)
+            for field in row._meta.concrete_fields}, cls=DjangoJSONEncoder))
+
     def lock(self, **values):
         self.test.assertTrue(connection.in_atomic_block)
         self.calls.append(("lock_authority", values))
@@ -136,7 +149,8 @@ class RestrictedGateway:
         self.test.assertIn(model, self.validated, "SQL wrapper ran before full_clean")
         row = self.validated.pop(model)
         identity_key = {
-            "submit": "snapshot_id", "amend_collect": "receipt_id", "amend_propose": "proposal_id",
+            "submit": "snapshot_id", "residence_review_append": "review_id",
+            "amend_collect": "receipt_id", "amend_propose": "proposal_id",
             "amend_correct": "receipt_id", "amend_request_withdraw": "receipt_id", "amend_decide": "decision_id",
             "policy_publish": "policy_id", "assessment_append": "assessment_id", "student_decide": "decision_id",
             "need_decide": "decision_id", "income_review": "review_id", "contributor_decide": "decision_id",
@@ -145,13 +159,15 @@ class RestrictedGateway:
         for field in ("action_id", "submission_id", "questionnaire_id", "questionnaire_revision", "review_digest",
                       "plan_id", "assessment_id", "selection_id", "bucket", "amount_cents", "need_cents",
                       "answers_ciphertext", "evidence_ciphertext", "reason_ciphertext", "result_payload",
-                      "fixture_id", "fixture_revision", "assessed_at", "valid_until", "outcome"):
+                      "fixture_id", "fixture_revision", "assessed_at", "valid_until", "outcome",
+                      "source_version", "document_id", "source_digest", "evidence_authenticator"):
             if field in values and field != identity_key:
                 self.test.assertEqual(values[field], getattr(row, field))
         if "actor_id" in values:
             actor = (row.collection.actor_user_id if name == "amend_propose" else row.created_by_id
                      if name == "policy_publish" else row.decided_by_id
-                     if name == "contributor_decide" else row.actor_user_id)
+                     if name == "contributor_decide" else row.reviewer_id
+                     if name == "residence_review_append" else row.actor_user_id)
             self.test.assertEqual(values["actor_id"], actor)
         self.calls.append((name, values))
         metadata = submitted_aid._decision_checks(row, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY) if name == "student_decide" else None

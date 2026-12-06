@@ -222,6 +222,24 @@ class PackagedManifestAuditTests(unittest.TestCase):
             expected_guards=restricted_sql.expected_guards(), expected_triggers=restricted_sql.expected_triggers())
         return self.fixture.audit(**(arguments | overrides))
 
+    def test_admitted_residence_operations_do_not_admit_raw_table_reads(self):
+        name = "financial_aid_syntheticresidencereview"
+        self.assertIn(name, {table for op in restricted_sql.expected_operations() for table in op.protected_tables})
+        table = next(row for row in self.fixture.tables if row["name"] == name)
+        self.assertFalse(table["can_select"])
+        self.assertTrue(self.audit().candidate_boundary_pass)
+        for field in ("can_select", "reachable_read", "raw_write", "owner_reachable"):
+            with self.subTest(field=field):
+                table[field] = True
+                self.assertIn("protected_table_acl_invalid:" + name, self.audit().blocking_reasons)
+                table[field] = False
+        self.assertTrue(self.audit().candidate_boundary_pass)
+        signature = "public.jireh_restricted_residence_review_read_v1(integer,uuid,integer)"
+        read = next(row for row in self.fixture.routines if row["signature"] == signature)
+        self.assertEqual(read["result_type"], "jsonb")
+        read["result_type"] = "uuid"
+        self.assertFalse(self.audit().candidate_boundary_pass)
+
     def test_legitimate_immutable_and_set_returning_helpers_require_exact_pins(self):
         result = self.audit()
         self.assertTrue(result.candidate_boundary_pass, result.blocking_reasons)

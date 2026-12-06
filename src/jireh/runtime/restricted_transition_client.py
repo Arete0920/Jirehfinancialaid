@@ -91,6 +91,16 @@ def _execute(name, values):
             sql.Identifier("public", operation.name), placeholders), tuple(encoded))
         result = cursor.fetchone()
     _require(type(result) is tuple and len(result) == 1)
+    if operation.result_type == "jsonb":
+        value = result[0]
+        if type(value) is str:  # Django's PostgreSQL driver may return raw JSON text.
+            try:
+                value = json.loads(value)
+            except (TypeError, ValueError, RecursionError):
+                raise RestrictedTransitionUnavailable("Restricted transition unavailable") from None
+        _require(type(value) is dict and set(value) == {"receipt"}
+                 and (value["receipt"] is None or type(value["receipt"]) is dict))
+        return value["receipt"]
     _require(type(result[0]) is (UUID if operation.result_type == "uuid" else bool))
     if operation.result_type == "uuid":
         _require(result[0].int != 0)
@@ -103,6 +113,16 @@ def redeem_household(*, actor_id, school_id, household_id, invitation_token, mai
 
 def private_contributor_hold(*, actor_id, application_id):
     return _execute("private_contributor_hold", (actor_id, application_id))
+
+
+def residence_review_read(*, actor_id, submission_id, source_version):
+    return _execute("residence_review_read", (actor_id, submission_id, source_version))
+
+
+def residence_review_append(*, review_id, action_id, actor_id, submission_id, source_version,
+                            document_id, source_digest, evidence_authenticator):
+    return _execute("residence_review_append", (review_id, action_id, actor_id, submission_id,
+        source_version, document_id, source_digest, evidence_authenticator))
 
 
 def submit(*, snapshot_id, action_id, actor_id, application_id, consent_id, settlement_id,

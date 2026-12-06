@@ -127,6 +127,24 @@ class TransitionClientTests(unittest.TestCase):
         with self.assertRaises(client.RestrictedTransitionUnavailable):
             client.private_contributor_hold(actor_id=7, application_id=self.row_id)
 
+    def test_residence_receipt_read_has_fixed_scope_and_json_envelope(self):
+        arguments = dict(actor_id=7, submission_id=self.row_id, source_version=1)
+        for result in ({"receipt": None}, '{"receipt": null}', {"receipt": {"id": str(self.row_id)}}):
+            self.cursor.fetchone.return_value = (result,)
+            expected = json.loads(result) if isinstance(result, str) else result
+            self.assertEqual(client.residence_review_read(**arguments), expected["receipt"])
+            statement, parameters = self.cursor.execute.call_args.args
+            self.assertIn('"public"."jireh_restricted_residence_review_read_v1"(', statement.as_string())
+            self.assertEqual(parameters, (7, self.row_id, 1))
+        for result in (None, True, "{", [], {}, {"receipt": 7}, {"receipt": None, "extra": True}):
+            self.cursor.fetchone.return_value = (result,)
+            with self.subTest(result=result), self.assertRaises(client.RestrictedTransitionUnavailable):
+                client.residence_review_read(**arguments)
+        self.cursor.execute.reset_mock()
+        with self.assertRaises(client.RestrictedTransitionUnavailable):
+            client.residence_review_read(**(arguments | {"actor_id": True}))
+        self.cursor.execute.assert_not_called()
+
     def test_epoch_requires_aware_timestamp_and_withdrawal_has_no_caller_timestamp_to_write(self):
         arguments = dict(receipt_id=self.row_id, actor_id=7, expected_grant_epoch=datetime.now(timezone.utc))
         self.assertEqual(client.amend_revoke(**arguments), self.row_id)
