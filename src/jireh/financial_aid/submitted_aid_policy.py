@@ -124,7 +124,7 @@ def published_detailed_treatment(payload, *, school_id, academic_year_id):
 
 def validate_policy(payload):
     if type(payload) is dict and payload.get("schema") == GEOGRAPHIC_POLICY_SCHEMA:
-        from .submitted_geographic_policy import published_geographic_basis
+        from .submitted_geographic_policy import published_geographic_basis, validate_reference_tax_treatment
 
         if payload.get("calculation_version") != "fictional-geographic-need-v1" or "geographic" not in payload:
             fail("geographic_policy_attachment_invalid")
@@ -134,6 +134,7 @@ def validate_policy(payload):
         binding = base["detailed_treatment"]
         published_geographic_basis(payload["geographic"], school_id=uuid_string(binding["school_id"]),
                                    academic_year_id=uuid_string(binding["academic_year_id"]))
+        validate_reference_tax_treatment(payload)
         return deepcopy(payload)
     if type(payload) is dict and payload.get("schema") == DETAILED_POLICY_SCHEMA:
         if (payload.get("calculation_version") != "synthetic-arithmetic-v3"

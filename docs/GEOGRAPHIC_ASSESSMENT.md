@@ -337,3 +337,34 @@ asset assumptions exercise policy validation. The submitted assessment
 stays on hold for authorized monetary evidence. The restricted deployment
 journal keeps its existing policy admission rules. Commercial policy approval
 and deployment certification remain under issues #46 and #48.
+
+
+### Bounded reference-year federal tax treatment
+
+The immutable geographic terms version
+`fictional-geographic-reference-tax-2025-line22-v1` explicitly opts into a
+2025 reference-year amount for the 2026 financial reporting profile. It
+permits only the federal income-tax category and no additional-expense
+categories. It uses the sum of the reported 2025 Form 1040 line 22 amounts
+for complete, disjoint, currently reviewed filing units (one amount per
+return, never per spouse). It does not use total tax on line 24, other taxes
+on line 23, withholding, estimated payments, refunds or amounts owed.
+[IRS 2025 Form 1040](https://www.irs.gov/pub/irs-pdf/f1040.pdf), page 2,
+distinguishes these quantities.
+
+This is an explicit reference-year assessment convention for disposable
+fictional acceptance, not a claim of actual 2026 liability or independently
+verified IRS data. Current income, assets and liabilities continue to come
+from the separately reviewed, exact frozen financial profile. Existing
+changed-income and incomplete-source holds remain. Unadmitted tax and
+expense categories require a separate evidence contract and policy. A
+different reporting/reference year requires another reviewed version.
+
+The encrypted monetary review binds the complete typed-document inventory,
+current receipt identity and digest, reviewer time, each current return's
+exact document/line identity and member coverage, and the explicit
+reference-year deduction. New preview, assessment and award reliance
+re-derives and authenticates that basis; historical replay does not require
+an active fixture or change prior records. Legacy generic sample policies
+cannot substitute for typed tax review. Existing independent school
+authority, budget and restricted-runtime holds remain unchanged.

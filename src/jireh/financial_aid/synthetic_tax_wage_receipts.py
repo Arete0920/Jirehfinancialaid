@@ -78,6 +78,7 @@ class GeographicTaxReviewEvidence:
     binding: TaxReviewEvidenceBinding
     reporting_year: int
     permitted_tax_categories: tuple[str, ...]
+    reviewed_at: datetime
     authorizes_deductions: bool = field(default=False, init=False)
     authorizes_assessment: bool = field(default=False, init=False)
 
@@ -300,7 +301,8 @@ def read_current_geographic_tax_evidence(*, receipt_id, expected_policy_id, **sc
     )
     binding = _resolve_current_tax_review_lines(case, receipt, expected_policy_id, references)
     return GeographicTaxReviewEvidence(binding, policy.policy_payload["financial"]["reporting_year"],
-                                       tuple(sorted(category.value for category in terms.tax_categories)))
+                                       tuple(sorted(category.value for category in terms.tax_categories)),
+                                       receipt.reviewed_at)
 
 
 @transaction.atomic

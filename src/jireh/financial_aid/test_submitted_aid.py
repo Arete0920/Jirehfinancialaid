@@ -853,7 +853,12 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
     def test_geographic_typed_tax_receipt_is_policy_bound_and_legacy_calculation_held(self):
         self._exercise_detailed_submission(geographic=True, successor=True, typed_tax=True)
 
-    def _geographic_policy_payload(self, *, children=2):
+    @override_settings(JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True,
+                       JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE=True)
+    def test_geographic_reference_tax_policy_drives_assessment_and_award(self):
+        self._exercise_detailed_submission(geographic=True, successor=True, typed_tax=True, reference_tax=True)
+
+    def _geographic_policy_payload(self, *, children=2, reference_tax=False):
         from .detailed_financial_treatment import (
             detailed_treatment_digest, detailed_treatment_from_payload, detailed_treatment_payload,
         )
@@ -871,8 +876,11 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         food = GeographicAllowance("fictional-food-v1", "a" * 64, 1200000, (ExpenseCategory.FOOD_AT_HOME,))
         breakdown = GeographicAllowanceBreakdown("METRO38300M38300", 2, children, (housing, food))
         total = ["METRO38300M38300", 2, children, 3024000]
+        from .submitted_geographic_policy import REFERENCE_TAX_TERMS_VERSION
+
         terms = GeographicNeedPolicy(
-            str(self.scope["school_id"]), str(self.scope["academic_year_id"]), "fictional-geographic-policy-benchmark",
+            str(self.scope["school_id"]), str(self.scope["academic_year_id"]),
+            REFERENCE_TAX_TERMS_VERSION if reference_tax else "fictional-geographic-policy-benchmark",
             date(2026, 10, 1), date(2027, 7, 1),
             FictionalGraduatedNeedPolicy("fictional-aggregate-v1", 2027,
                 digest(["fictional-aggregate-v1", 2027, [total]]), 0, "HALF_UP",
@@ -984,7 +992,7 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
     @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_DETAILED_AWARD_ACCEPTANCE=True)
-    def _exercise_detailed_submission(self, *, geographic, successor=False, typed_tax=False):
+    def _exercise_detailed_submission(self, *, geographic, successor=False, typed_tax=False, reference_tax=False):
         from jireh.schools.models import Household
         from jireh.schools.services import link_student_to_household
         from .detailed_financial_profile import PROFILE_VERSION
@@ -1016,7 +1024,8 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.plan = FictionalSchoolPlanRevision.objects.create(school_id=self.scope["school_id"],
                 academic_year_id=self.scope["academic_year_id"], created_by=self.fixture["director_a"],
                 revision=2, plan_payload=asdict(plan) | {"grade_bands": [asdict(band) for band in plan.grade_bands]})
-        record = self.next_policy(self._geographic_policy_payload() if successor else self.staged_detailed_payload())
+        record = self.next_policy(self._geographic_policy_payload(reference_tax=reference_tax)
+                                  if successor else self.staged_detailed_payload())
         user = get_user_model().objects.create_user(username="fictional-detailed-submission-parent")
         household = Household.objects.create(school_id=record.school_id,
             name="Bennett Family" if geographic else "Fictional detailed submission")
@@ -1169,7 +1178,8 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                         application_id=draft.pk, submission_id=submitted.pk, plan_id=record.plan_id)
                     self.use_fixture(fixture)
                     if typed_tax:
-                        self._exercise_geographic_tax_evidence(director_scope, scope, submitted, record, key)
+                        self._exercise_geographic_tax_evidence(director_scope, scope, submitted, record, key,
+                                                               reference_tax=reference_tax)
                         return
                     with self._successor_clock(), self.assertRaisesRegex(
                             SubmittedAidError, "geographic_financial_evidence_required"):
@@ -1397,7 +1407,8 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         for form in _forms(pack):
             store_fictional_tax_wage_document(**scope, variant=form.variant)
 
-    def _exercise_geographic_tax_evidence(self, director_scope, family_scope, submitted, record, key):
+    def _exercise_geographic_tax_evidence(self, director_scope, family_scope, submitted, record, key,
+                                          *, reference_tax=False):
         from types import SimpleNamespace
 
         from .synthetic_tax_wage_documents import CATEGORY, read_submitted_tax_wage_case
@@ -1437,6 +1448,9 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             read_current_geographic_tax_evidence(**(review_args | {"user": family_scope["user"]}))
         with self.assertRaises((PermissionDenied, Http404)):
             read_current_geographic_tax_evidence(**(review_args | {"user": self.fixture["director_b"]}))
+        if reference_tax:
+            self._exercise_reference_tax_assessment(director_scope, family_scope, submitted, record, key, receipt)
+            return
         fixture = self.aid_fixture
         preview_args = dict(director_scope, expected_source_version=1, policy_id=record.pk,
             fixture_id=fixture.fixture_id, expected_fixture_revision=fixture.fixture_revision,
@@ -1462,6 +1476,73 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             _require_legacy_geographic_tax_basis(submitted, removed, key)
         self.assertFalse(SyntheticSubmittedAssessment.objects.filter(submission=submitted).exists())
         self.assertFalse(SyntheticStudentAidDecision.objects.filter(submission=submitted).exists())
+
+    def _exercise_reference_tax_assessment(self, director_scope, family_scope, submitted, record, key, receipt):
+        from .submitted_aid import (_effective, _residence_review, prepare_submitted_geographic_tax_basis,
+            preview_submitted_geographic_assessment, preview_submitted_geographic_need)
+        from .submitted_geographic_policy import geographic_monetary_source_digest
+
+        basis_args = dict(director_scope, source_version=1, policy_id=record.pk, receipt_id=receipt.receipt_id)
+        basis = prepare_submitted_geographic_tax_basis(**basis_args)
+        self.assertEqual(basis.taxes[0].annual_cents, 240000)
+        self.assertEqual((basis.income_cents, basis.assets_cents, basis.deductible_liabilities_cents),
+                         (8600000, 370000, 380000))
+        self.assertEqual(basis.reference_tax_review.tax_year, 2025)
+        self.assertEqual(basis.reference_tax_review.receipt_id, receipt.receipt_id)
+        self.assertEqual(len(basis.reference_tax_review.lines), 1)
+        state = _effective(submitted, key)
+        proof = _residence_review(submitted, state, key)
+        now = timezone.now()
+        member_ids = tuple(member["member_id"] for member in state["answers"]["household"]["members"])
+        buckets = tuple(replace(row, observed_at=now, verified_at=now)
+                        for row in self.aid_fixture.students[0].buckets)
+        fixture = replace(self.aid_fixture, authorized_member_ids=member_ids, adults=2, children=2,
+            context_observed_at=now, context_verified_at=now,
+            students=tuple(SubmittedAidStudent(UUID(selection), "elementary", 0, 983200, buckets)
+                           for selection in submitted.selection_ids))
+        source_sha = geographic_monetary_source_digest(payload=record.policy_payload, fixture=fixture,
+            evidence=state, plan=record.plan.as_plan(), basis=basis,
+            residence_review_sha256=proof.evidence_authenticator)
+        fixture = replace(fixture, students=tuple(replace(student, buckets=tuple(
+            replace(row, source_sha256=source_sha, document_ids=basis.document_ids)
+            if row.bucket == "need" else row for row in student.buckets)) for student in fixture.students))
+        self.use_fixture(fixture)
+        args = dict(director_scope, expected_source_version=1, policy_id=record.pk, fixture_id=fixture.fixture_id,
+            expected_fixture_revision=fixture.fixture_revision, expected_fixture_digest=fixture_digest(fixture),
+            monetary_basis=basis)
+        need = preview_submitted_geographic_need(**args)
+        self.assertEqual((need.taxes_cents, need.available_income_cents, need.unmet_tuition_cents),
+                         (240000, 5336000, 1966400))
+        candidate = preview_submitted_geographic_assessment(**args)
+        self.assertTrue(candidate.result["ready"])
+        self.assertEqual(candidate.result["household_recommendation_cents"], 290000)
+        for invalid in (replace(basis, taxes=(replace(basis.taxes[0], annual_cents=250100),)),
+                        replace(basis, reference_tax_review=replace(basis.reference_tax_review, review_digest="0" * 64)),
+                        replace(basis, document_ids=basis.document_ids[:-1])):
+            with self.assertRaisesRegex(SubmittedAidError, "geographic_reference_tax_binding_mismatch"):
+                preview_submitted_geographic_need(**(args | {"monetary_basis": invalid}))
+        with self.assertRaisesRegex(SubmittedAidError, "geographic_typed_tax_treatment_required"):
+            preview_submitted_geographic_need(**(args | {"monetary_basis": replace(basis, reference_tax_review=None)}))
+        with self.assertRaises((PermissionDenied, Http404)):
+            prepare_submitted_geographic_tax_basis(**(basis_args | {"user": family_scope["user"]}))
+        with self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_ASSESSMENT_ACCEPTANCE=True,
+                           JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=True):
+            persist_args = dict(args, action_id=uuid4())
+            persisted = record_submitted_assessment(**persist_args)
+            self.assertEqual(record_submitted_assessment(**persist_args).pk, persisted.pk)
+            award_args = dict(director_scope, action_id=uuid4(), assessment_id=persisted.pk,
+                selection_id=UUID(submitted.selection_ids[0]), bucket="need", expected_revision=0,
+                amount_cents=40000, reason="Fictional reference-year assessment award")
+            with self.settings(JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE=False):
+                with self.assertRaises(Http404):
+                    record_student_bucket_decision(**award_args)
+                view = read_submitted_assessment(**director_scope, assessment_id=persisted.pk)
+                self.assertTrue(view["ready"])
+            award = record_student_bucket_decision(**award_args)
+            self.assertEqual(award.audit.metadata["school_allocated_cents"], 40000)
+            self.assertEqual(read_family_aid_decisions(**family_scope)["approved_total_cents"], 40000)
+        self.assertEqual(SyntheticSubmittedAssessment.objects.filter(submission=submitted).count(), 1)
+        self.assertEqual(SyntheticStudentAidDecision.objects.filter(submission=submitted).count(), 1)
 
     def _exercise_geographic_monetary_preview(self, director_scope, family_scope, submitted, record, frozen,
                                               member_ids, tax_document, residence_document, residence_review):
