@@ -600,6 +600,25 @@ def _geographic_policy_admission(original, source, policy, key, at):
         academic_year_id=app.academic_year_id, context=context, on=at.date())
 
 
+def _require_legacy_geographic_tax_basis(original, source, key):
+    """Do not replace typed tax review with the older generic sample PDF.
+
+    Typed tax forms have an independent receipt workflow. Until a published
+    policy explicitly establishes monetary treatment, neither a matching
+    receipt nor a generic document can authorize their use in a calculation.
+    Inspect original evidence as well as the effective correction so removal
+    of a typed document cannot silently restore the legacy path.
+    """
+    from .synthetic_tax_wage_documents import CATEGORY, tax_review_configured_for
+
+    app = original.application
+    if (tax_review_configured_for(app.school_id, app.academic_year_id, app.pk)
+            or any(row["category"] == CATEGORY for row in source["documents"])
+            or (source["version"] != 1 and any(row["category"] == CATEGORY
+                for row in _effective(original, key, 1)["documents"]))):
+        fail("geographic_typed_tax_treatment_required")
+
+
 def preview_submitted_geographic_need(*, user, school_id, academic_year_id, application_id,
                                      expected_source_version, policy_id, fixture_id, expected_fixture_revision,
                                      expected_fixture_digest, monetary_basis, key=None):
@@ -647,6 +666,7 @@ def _preview_submitted_geographic_candidate(*, user, school_id, academic_year_id
     if (state["withdrawn"] or state["version"] != expected_source_version
             or head is None or head.pk != policy.pk or policy.policy_payload["schema"] != GEOGRAPHIC_POLICY_SCHEMA):
         fail("source_changed")
+    _require_legacy_geographic_tax_basis(original, state, key)
     fixture = _registry_fixture(fixture_id)
     _fixture_binding(fixture, SimpleNamespace(fixture_id=fixture_id, fixture_revision=expected_fixture_revision,
         source_version=expected_source_version, policy_id=policy.pk, plan_id=original.plan_id), original)
@@ -680,6 +700,7 @@ def _evaluate_bound_assessment(*, policy, fixture, source, original, key, at, wr
         from .submitted_aid_policy import evaluate_geographic_assessment_candidate, replay_geographic_assessment_candidate
 
         if writing:
+            _require_legacy_geographic_tax_basis(original, source, key)
             _geographic_policy_admission(original, source, policy, key, at)
         if (geographic_basis is None) == (geographic_review is None):
             fail("geographic_financial_evidence_required")
@@ -850,6 +871,7 @@ def _require_current_geographic_award(assessment, source, key, at):
         fail("geographic_award_integration_held")
     _require_geographic_persistence()
     original = assessment.submission
+    _require_legacy_geographic_tax_basis(original, source, key)
     _geographic_policy_admission(original, source, assessment.policy, key, at)
     proof = _residence_review(original, source, key)
     try:
@@ -1018,8 +1040,10 @@ def record_submitted_assessment(*, user, school_id, academic_year_id, applicatio
     if original.plan_id is None or original.plan_id != policy.plan_id:
         fail("plan_mismatch")
     geographic = policy.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA
-    if geographic and monetary_basis is not None:
-        _require_geographic_persistence()
+    if geographic:
+        if monetary_basis is not None:
+            _require_geographic_persistence()
+        _require_legacy_geographic_tax_basis(original, state, key)
     if not geographic and monetary_basis is not None:
         fail("geographic_policy_required")
     prior = SyntheticSubmittedAssessment.objects.filter(action_id=action_id).select_related("submission__application", "policy__plan").first()
