@@ -8,8 +8,9 @@ from django.test import TestCase, override_settings
 
 from .models import SyntheticSubmittedAssessment, SyntheticStudentAidDecision, SyntheticTaxWageReview
 from .synthetic_tax_income import (
-    FictionalFilingUnit, FictionalIncomeReturn, FictionalSchedule1, FictionalTaxIncomePack,
-    FictionalTaxPaymentReturn, payment_line_comparisons, payment_return_lines, valid_income_pack,
+    FictionalAmendmentLine, FictionalFilingUnit, FictionalIncomeReturn, FictionalReturnAmendment,
+    FictionalSchedule1, FictionalTaxIncomePack, FictionalTaxPaymentReturn,
+    payment_line_comparisons, payment_return_lines, valid_income_pack,
 )
 from .synthetic_tax_wage_documents import _forms, store_fictional_tax_wage_document
 from .synthetic_tax_wage_receipts import (
@@ -40,6 +41,9 @@ class TaxIncomeFixture(TaxWageDocumentFixture):
             for index, member in enumerate(member_ids)]}
         return SubmittedAidFixtureMixin.save_answers(self, revision)
 
+    def tax_units(self, units):
+        return units
+
     def confirm(self):
         member_ids = tuple(UUID(member) for member in self.policy.member_ids[:2])
         unit = FictionalFilingUnit(self.filing_status, member_ids, ((3025049, 970049), ()),
@@ -64,7 +68,7 @@ class TaxIncomeFixture(TaxWageDocumentFixture):
                     w2_box2_cents=((),)),)
         self.pack = FictionalTaxIncomePack(
             self.scope["school_id"], self.scope["household_id"], self.scope["academic_year_id"],
-            self.draft.pk, 2025, units)
+            self.draft.pk, 2025, self.tax_units(units))
         self.enterContext(self.settings(JIREH_SYNTHETIC_TAX_WAGE_PACK=self.pack))
         self.tax_rows = [store_fictional_tax_wage_document(**self.scope, variant=form.variant)
                          for form in _forms(self.pack)]
@@ -153,6 +157,14 @@ class SyntheticSeparateTaxIncomeTests(TaxIncomeFixture, TestCase):
 @override_settings(**TAX_INCOME_SETTINGS)
 class SyntheticTaxPaymentTests(TaxIncomeFixture, TestCase):
     include_payment_review = True
+
+    def test_unamended_return_preserves_existing_download_label(self):
+        from jireh.schools.workspace_tax_review import _document_groups
+
+        case = self.read_case()
+        returned = next(form for form in case.forms if form.source.field == "FORM_1040_LINE_1A")
+        _, documents = _document_groups(case)[0]
+        self.assertIn((returned.source.document_id, "Form 1040"), documents)
 
     def test_joint_payment_review_rounds_withholding_once_and_reads_authenticated_receipt(self):
         receipt = self.record_income()
@@ -268,3 +280,110 @@ class SyntheticSeparateTaxPaymentTests(TaxIncomeFixture, TestCase):
         first, second = self.pack.units
         self.assertFalse(valid_income_pack(replace(self.pack, units=(first,
             replace(second, payment_return=None, w2_box2_cents=None)))))
+
+
+class AmendedTaxFixture(TaxIncomeFixture):
+    include_payment_review = True
+    agi_change = 100000
+
+    def tax_units(self, units):
+        unit, = units
+        prior = replace(unit.return_values, line1a_cents=3895100,
+                        line9_cents=4795100, line11a_cents=4779000)
+        payments = replace(unit.payment_return, line22_cents=230000, line24_cents=290000,
+                           line25a_cents=240100, line25d_cents=240100, line33_cents=340100)
+        amendment = FictionalReturnAmendment(prior, payments, (
+            FictionalAmendmentLine("1", 4779000, self.agi_change, 4879000),
+            FictionalAmendmentLine("11", 290000, 10000, 300000),
+            FictionalAmendmentLine("12", 240100, 10000, 250100),
+            FictionalAmendmentLine("13", 100000, 0, 100000),
+        ))
+        return (replace(unit, amendment=amendment),)
+
+
+@override_settings(**TAX_INCOME_SETTINGS)
+class SyntheticAmendedTaxTests(AmendedTaxFixture, TestCase):
+    def test_amended_download_labels_distinguish_original_adjustment_and_current_return(self):
+        from jireh.schools.workspace_tax_review import _document_groups
+
+        case = self.read_case()
+        forms = {form.source.field: form for form in case.forms}
+        _, documents = _document_groups(case)[0]
+        for field, label in (
+            ("FORM_1040_SUPERSEDED", "Original Form 1040 (superseded)"),
+            ("FORM_1040X", "Form 1040-X (amendment comparison)"),
+            ("FORM_1040_LINE_1A", "Current Form 1040 (corrected)"),
+        ):
+            self.assertIn((forms[field].source.document_id, label), documents)
+
+    def test_amendment_matches_and_only_current_return_lines_can_be_used(self):
+        case = self.read_case()
+        forms = {form.source.field: form for form in case.forms}
+        original = forms["FORM_1040_SUPERSEDED"]
+        corrected = forms["FORM_1040_LINE_1A"]
+        amendment = forms["FORM_1040X"]
+        self.assertNotEqual(original.source.logical_form_id, corrected.source.logical_form_id)
+        self.assertNotEqual(original.source.document_sha256, corrected.source.document_sha256)
+        receipt = self.record_income()
+        self.assertEqual(receipt.comparison.status, "MATCH")
+        unit, = receipt.comparison.filing_units
+        self.assertEqual(len(unit.lines), 27)
+        self.assertTrue(all(line.matches for line in unit.lines))
+        self.assertEqual(self.read_lines(receipt, (self.line_reference(corrected, "11a"),)).lines[0].reported_cents,
+                         4879000)
+        for form, line in ((original, "11a"), (amendment, "1 C")):
+            with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_review_line_historical_or_adjustment$"):
+                self.read_lines(receipt, (self.line_reference(form, line),))
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+
+    def test_pending_amendment_holds_new_reliance_without_erasing_receipt(self):
+        receipt = self.record_income()
+        unit, = self.pack.units
+        pending = replace(self.pack, units=(replace(unit, amendment=None, amendment_pending=True),))
+        self.assertTrue(valid_income_pack(pending))
+        with self.settings(JIREH_SYNTHETIC_TAX_WAGE_PACK=pending):
+            with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_amendment_review_required$"):
+                self.read_case()
+            with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_amendment_review_required$"):
+                read_current_tax_wage_review(**self.director_scope, source_version=1,
+                                             receipt_id=receipt.receipt_id)
+        self.assertTrue(SyntheticTaxWageReview.objects.filter(pk=receipt.receipt_id).exists())
+
+    def test_amended_pack_requires_complete_explicit_columns_and_payments(self):
+        unit, = self.pack.units
+        amendment = unit.amendment
+        for invalid in (replace(unit, amendment_pending=True),
+                        replace(unit, amendment=replace(amendment, lines=amendment.lines[:-1])),
+                        replace(unit, amendment=replace(amendment, lines=tuple(reversed(amendment.lines)))),
+                        replace(unit, payment_return=None, w2_box2_cents=None)):
+            self.assertFalse(valid_income_pack(replace(self.pack, units=(invalid,))))
+
+    def test_removed_amendment_document_cannot_reuse_current_receipt(self):
+        receipt = self.record_income()
+        unit, = self.pack.units
+        # A different server-owned inventory cannot reinterpret the frozen
+        # original and corrected return as a single unamended return.
+        changed = replace(self.pack, units=(replace(unit, amendment=None),))
+        with self.settings(JIREH_SYNTHETIC_TAX_WAGE_PACK=changed):
+            with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_inventory_unresolved$"):
+                read_current_tax_wage_review(**self.director_scope, source_version=1,
+                                             receipt_id=receipt.receipt_id)
+        self.assertTrue(SyntheticTaxWageReview.objects.filter(pk=receipt.receipt_id).exists())
+
+
+@override_settings(**TAX_INCOME_SETTINGS)
+class SyntheticAmendedTaxDiscrepancyTests(AmendedTaxFixture, TestCase):
+    agi_change = 99900
+
+    def test_inconsistent_columns_block_current_evidence(self):
+        receipt = self.record_income()
+        self.assertEqual(receipt.comparison.status, "DISCREPANCY")
+        unit, = receipt.comparison.filing_units
+        self.assertEqual([line.label for line in unit.lines if not line.matches],
+                         ["Form 1040-X line 1 net change"])
+        returned = next(form for form in self.read_case().forms
+                        if form.source.field == "FORM_1040_LINE_1A")
+        with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_review_discrepancy$"):
+            self.read_lines(receipt, (self.line_reference(returned, "11a"),))
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())

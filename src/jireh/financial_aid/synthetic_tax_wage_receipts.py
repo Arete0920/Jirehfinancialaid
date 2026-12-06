@@ -222,6 +222,8 @@ def read_current_tax_review_lines(*, receipt_id, expected_policy_id, references,
                 (reference.document_id, reference.document_revision, reference.document_sha256) !=
                 (form.source.document_id, form.source.document_revision, form.source.document_sha256)):
             _deny("tax_review_line_reference_invalid")
+        if form.source.field in ("FORM_1040_SUPERSEDED", "FORM_1040X"):
+            _deny("tax_review_line_historical_or_adjustment")
         values = dict(form.lines)
         if reference.line not in values:
             _deny("tax_review_line_reference_invalid")

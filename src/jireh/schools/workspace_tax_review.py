@@ -26,12 +26,15 @@ from .workspace_submitted_aid import _money, _scope
 _FORM_LABELS = {
     "FORM_W2_BOX_1": "Form W-2",
     "FORM_1040_LINE_1A": "Form 1040",
+    "FORM_1040_SUPERSEDED": "Original Form 1040 (superseded)",
+    "FORM_1040X": "Form 1040-X (amendment comparison)",
     "SCHEDULE_1": "Schedule 1",
     "SCHEDULE_C": "Schedule C",
     "SCHEDULE_E": "Schedule E",
 }
 _HOLD_MESSAGES = {
     "tax_wage_inventory_unresolved": "The submission is missing the complete fictional tax document set.",
+    "tax_amendment_review_required": "The declared amended return remains unresolved. Current tax evidence is held.",
     "tax_wage_source_changed": "The submission changed or was withdrawn. The prior tax review is no longer current.",
     "tax_wage_policy_required": "A current school policy matching the submitted plan is required.",
     "tax_wage_member_review_required": "The filing members or contributor evidence require review.",
@@ -58,10 +61,14 @@ def _document_groups(case):
     for status, members in units:
         documents = []
         w2_count = 0
+        amended = any(form.source.field == "FORM_1040_SUPERSEDED"
+                      and form.source.member_ids == members for form in case.forms)
         for form in case.forms:
             if not set(form.source.member_ids) <= set(members):
                 continue
             label = _FORM_LABELS[form.source.field]
+            if amended and form.source.field == "FORM_1040_LINE_1A":
+                label = "Current Form 1040 (corrected)"
             if form.source.field == "FORM_W2_BOX_1":
                 w2_count += 1
                 label = f"{label} ({w2_count})"
