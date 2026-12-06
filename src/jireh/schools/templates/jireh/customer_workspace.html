@@ -131,11 +131,11 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p>Submitted version {{ tax_case.scope.source_version }}</p>
 <h2>Submitted documents</h2>
 {% for filing_status, documents in tax_documents %}
-<h3>{{ filing_status }}{% if tax_documents|length > 1 %} · Return {{ forloop.counter }}{% endif %}</h3>
+<h3>{{ filing_status }}{% if tax_documents|length > 1 %} · {% if tax_case.exceptions %}Evidence group{% else %}Return{% endif %} {{ forloop.counter }}{% endif %}</h3>
 <ul>{% for document_id, label in documents %}<li><a href="{% url 'jireh_workspace_tax_document' school_id academic_year_id application_id document_id %}">Download {{ label }}</a></li>{% endfor %}</ul>
 {% endfor %}
 {% if tax_receipt %}
-<h2>{% if tax_receipt.comparison.status == "MATCH" %}Reported amounts match{% else %}Discrepancies found{% endif %}</h2>
+<h2>{% if tax_receipt.comparison.status == "MATCH" %}Reported amounts match{% elif tax_receipt.comparison.status == "HELD" %}Filing evidence held{% else %}Discrepancies found{% endif %}</h2>
 <p>Recorded {{ tax_receipt.reviewed_at }} · Receipt {{ tax_receipt.receipt_id }}</p>
 {% for filing_status, exact_wages, lines in tax_groups %}
 <h3>{{ filing_status }}{% if tax_groups|length > 1 %} · Return {{ forloop.counter }}{% endif %}</h3>
@@ -152,7 +152,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% csrf_token %}
 <input type="hidden" name="expected_review_digest" value="{{ tax_case.review_digest }}">
 <label><input type="checkbox" name="confirmed" value="yes" required> I reviewed the complete fictional tax document set for this submitted version.</label>
-<button type="submit">Compare and record tax review</button>
+{% if tax_case.exceptions %}<button type="submit">Record filing evidence hold</button>{% else %}<button type="submit">Compare and record tax review</button>{% endif %}
 </form>
 {% endif %}
 {% endif %}

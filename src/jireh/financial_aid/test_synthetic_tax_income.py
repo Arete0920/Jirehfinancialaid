@@ -9,6 +9,7 @@ from django.test import TestCase, override_settings
 from .models import SyntheticSubmittedAssessment, SyntheticStudentAidDecision, SyntheticTaxWageReview
 from .synthetic_tax_income import (
     FictionalAmendmentLine, FictionalFilingUnit, FictionalIncomeReturn, FictionalReturnAmendment,
+    FictionalTaxFilingException,
     FictionalSchedule1, FictionalTaxIncomePack, FictionalTaxPaymentReturn,
     payment_line_comparisons, payment_return_lines, valid_income_pack,
 )
@@ -44,6 +45,9 @@ class TaxIncomeFixture(TaxWageDocumentFixture):
     def tax_units(self, units):
         return units
 
+    def tax_exceptions(self, units):
+        return ()
+
     def confirm(self):
         member_ids = tuple(UUID(member) for member in self.policy.member_ids[:2])
         unit = FictionalFilingUnit(self.filing_status, member_ids, ((3025049, 970049), ()),
@@ -68,7 +72,7 @@ class TaxIncomeFixture(TaxWageDocumentFixture):
                     w2_box2_cents=((),)),)
         self.pack = FictionalTaxIncomePack(
             self.scope["school_id"], self.scope["household_id"], self.scope["academic_year_id"],
-            self.draft.pk, 2025, self.tax_units(units))
+            self.draft.pk, 2025, self.tax_units(units), self.tax_exceptions(units))
         self.enterContext(self.settings(JIREH_SYNTHETIC_TAX_WAGE_PACK=self.pack))
         self.tax_rows = [store_fictional_tax_wage_document(**self.scope, variant=form.variant)
                          for form in _forms(self.pack)]
@@ -387,3 +391,108 @@ class SyntheticAmendedTaxDiscrepancyTests(AmendedTaxFixture, TestCase):
         with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_review_discrepancy$"):
             self.read_lines(receipt, (self.line_reference(returned, "11a"),))
         self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+
+
+class FilingExceptionFixture(TaxIncomeFixture):
+    filing_status = "SEPARATE"
+    include_payment_review = True
+
+    def tax_units(self, units):
+        return units[:1]
+
+    def tax_exceptions(self, units):
+        return (FictionalTaxFilingException(units[1].member_ids[0],
+                                          "NONFILING_NO_PROCESSED_RETURN"),)
+
+
+@override_settings(**TAX_INCOME_SETTINGS)
+class SyntheticNonfilingEvidenceTests(FilingExceptionFixture, TestCase):
+    def test_mixed_filing_and_nonfiling_holds_without_zero_income_or_line_authority(self):
+        case = self.read_case()
+        exception, = case.exceptions
+        form, = tuple(form for form in case.forms if form.source.field == exception.kind)
+        self.assertEqual(form.source.member_ids, (exception.member_id,))
+        self.assertIsNone(form.amount_cents)
+        self.assertEqual(form.lines, ())
+        self.assertEqual(form.amount_format, "NON_MONETARY")
+        from jireh.schools.workspace_tax_review import _document_groups
+
+        groups = _document_groups(case)
+        self.assertEqual(groups[-1], ("Filing evidence exception", [
+            (form.source.document_id, "No processed return - fictional non-filing evidence")]))
+        self.assertTrue(any(label == "Form 1040" for _, docs in groups[:-1] for _, label in docs))
+        receipt = self.record_income()
+        self.assertEqual(receipt.comparison.status, "HELD")
+        self.assertEqual(receipt.comparison.filing_units, ())
+        self.assertFalse(receipt.comparison.authorizes_assessment)
+        returned = next(form for form in case.forms if form.source.field == "FORM_1040_LINE_1A")
+        with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_review_filing_exception_held$"):
+            self.read_lines(receipt, (self.line_reference(returned, "11a"),))
+        self.assertEqual(read_current_tax_wage_review(**self.director_scope, source_version=1,
+            receipt_id=receipt.receipt_id), receipt)
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+
+    def test_contradictory_duplicate_and_unrecognized_exception_fail_closed(self):
+        exception, = self.pack.exceptions
+        filer = self.pack.filing_member_ids[0]
+        for exceptions in ((replace(exception, member_id=filer),),
+                           (exception, exception),
+                           (replace(exception, kind="ASSUME_ZERO_INCOME"),),
+                           (replace(exception, member_id=UUID(int=0)),)):
+            invalid = replace(self.pack, exceptions=exceptions)
+            self.assertFalse(valid_income_pack(invalid))
+            with self.settings(JIREH_SYNTHETIC_TAX_WAGE_PACK=invalid), self.assertRaises(Http404):
+                self.read_case()
+
+    def test_changed_exception_membership_or_kind_invalidates_receipt(self):
+        receipt = self.record_income()
+        exception, = self.pack.exceptions
+        for changed in (replace(self.pack, exceptions=()),
+                        replace(self.pack, exceptions=(replace(exception, kind="TRANSCRIPT_UNAVAILABLE"),))):
+            with self.settings(JIREH_SYNTHETIC_TAX_WAGE_PACK=changed):
+                with self.assertRaises(TaxWageReconciliationError):
+                    read_current_tax_wage_review(**self.director_scope, source_version=1,
+                                                 receipt_id=receipt.receipt_id)
+        self.assertTrue(SyntheticTaxWageReview.objects.filter(pk=receipt.receipt_id).exists())
+
+
+@override_settings(**TAX_INCOME_SETTINGS)
+class SyntheticUnavailableTranscriptTests(TaxIncomeFixture, TestCase):
+    include_payment_review = True
+
+    def tax_exceptions(self, units):
+        return (FictionalTaxFilingException(units[0].member_ids[0], "TRANSCRIPT_UNAVAILABLE"),)
+
+    def test_return_with_unavailable_transcript_is_not_nonfiling_or_a_match(self):
+        case = self.read_case()
+        self.assertEqual(case.exceptions[0].kind, "TRANSCRIPT_UNAVAILABLE")
+        self.assertTrue(case.scope.filing_member_ids)
+        receipt = self.record_income()
+        self.assertEqual(receipt.comparison.status, "HELD")
+        self.assertFalse(receipt.comparison.authorizes_assessment)
+        self.assertFalse(receipt.comparison.filing_units)
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+
+
+@override_settings(**TAX_INCOME_SETTINGS)
+class SyntheticAllNonfilingTests(FilingExceptionFixture, TestCase):
+    def tax_units(self, units):
+        return ()
+
+    def tax_exceptions(self, units):
+        return tuple(FictionalTaxFilingException(unit.member_ids[0],
+                                                "NONFILING_NO_PROCESSED_RETURN") for unit in units)
+
+    def test_all_nonfilers_have_explicit_evidence_and_no_fabricated_return(self):
+        case = self.read_case()
+        self.assertFalse(case.scope.filing_member_ids)
+        self.assertEqual(len(case.exceptions), 2)
+        self.assertEqual(len(case.forms), 2)
+        self.assertTrue(all(form.amount_cents is None and not form.lines for form in case.forms))
+        receipt = self.record_income()
+        self.assertEqual(receipt.comparison.status, "HELD")
+        self.assertEqual(receipt.comparison.filing_units, ())
+        self.assertEqual(read_current_tax_wage_review(**self.director_scope, source_version=1,
+            receipt_id=receipt.receipt_id), receipt)
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())

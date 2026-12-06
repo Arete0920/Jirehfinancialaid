@@ -28,7 +28,8 @@ from .document_lifecycle import (
 from .models import FinancialDocument, SyntheticQuestionnaireDraft
 from .submitted_aid_policy import PERMISSIONS, canonical
 from .synthetic_tax_income import (
-    FILING_LABELS, TAX_YEAR, FictionalTaxIncomePack, FilingUnitComparison,
+    FILING_EXCEPTION_LABELS, FILING_LABELS, TAX_YEAR, FictionalTaxFilingException,
+    FictionalTaxIncomePack, FilingUnitComparison,
     TaxIncomeComparison, amendment_line_comparisons, amendment_return_lines,
     income_line_comparisons, payment_line_comparisons, payment_return_lines, valid_income_pack,
 )
@@ -60,7 +61,7 @@ class _FixtureForm:
     logical_form_id: UUID
     field: str
     member_ids: tuple[UUID, ...]
-    amount_cents: int
+    amount_cents: int | None
     amount_format: str
     data: bytes
     lines: tuple[tuple[str, int], ...] = ()
@@ -69,7 +70,7 @@ class _FixtureForm:
 @dataclass(frozen=True, slots=True, repr=False)
 class AdmittedTaxWageForm:
     source: TaxWageSource
-    amount_cents: int
+    amount_cents: int | None
     amount_format: str
     lines: tuple[tuple[str, int], ...] = ()
 
@@ -80,6 +81,7 @@ class SubmittedTaxWageCase:
     review_digest: str
     forms: tuple[AdmittedTaxWageForm, ...]
     units: tuple[tuple[str, tuple[UUID, ...]], ...] = ()
+    exceptions: tuple[FictionalTaxFilingException, ...] = ()
 
 
 def _deny(code):
@@ -141,8 +143,9 @@ def _require_members(app, answers, pack):
     members = answers.get("household", {}).get("members", [])
     eligible = {row["member_id"] for row in members if row["role"] in ("ADULT", "CONTRIBUTOR")
                 and row["financial_contributor"] is True and row.get("student_link_id") is None}
-    filers = {str(value) for value in pack.filing_member_ids}
-    if (not filers <= eligible or (type(pack) is FictionalTaxIncomePack and filers != eligible)
+    covered = pack.covered_member_ids if type(pack) is FictionalTaxIncomePack else pack.filing_member_ids
+    declared = {str(value) for value in covered}
+    if (not declared <= eligible or (type(pack) is FictionalTaxIncomePack and declared != eligible)
             or _residence_review_held(app)):
         _deny("tax_wage_member_review_required")
 
@@ -204,6 +207,19 @@ def _income_forms(pack):
                 forms.append(make_form(f"{prefix}-w2-{member_index}-{employer}", "FORM_W2_BOX_1",
                     (member,), w2_lines, f"W-2 member {member_index} employer {employer}",
                     unit.status, "EXACT_CENTS"))
+    # Exception fixtures contain no monetary values. They are scope-bound,
+    # synthetic evidence of the review hold, never issued IRS records.
+    for index, item in enumerate(pack.exceptions, 1):
+        variant = f"filing-exception-{index}"
+        identity = sha256(canonical([str(pack.school_id), str(pack.household_id),
+            str(pack.academic_year_id), str(pack.application_id), pack.tax_year,
+            variant, str(item.member_id), item.kind])).hexdigest().encode("ascii")
+        pdf = _fictional_pdf(
+            f"JIREH FICTIONAL {pack.tax_year} {FILING_EXCEPTION_LABELS[item.kind]}".encode("ascii"),
+            extra_lines=(b"NOT A TAX RECORD", b"Income and filing obligation are not established",
+                         b"Fixture " + identity[:32], identity[32:]))
+        forms.append(_FixtureForm(variant, uuid5(pack.application_id, "jireh:tax-income:form:" + variant),
+                                  item.kind, (item.member_id,), None, "NON_MONETARY", pdf))
     return tuple(forms)
 
 
@@ -353,12 +369,16 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
         [[str(form.source.logical_form_id), str(form.source.document_id), form.source.document_revision,
           form.source.document_sha256, form.source.field, [str(member) for member in form.source.member_ids],
           form.amount_cents, form.amount_format] for form in forms]])).hexdigest()
-    units = ()
+    units, exceptions = (), ()
     if type(pack) is FictionalTaxIncomePack:
         units = tuple((unit.status, unit.member_ids) for unit in pack.units)
+        exceptions = pack.exceptions
         digest = sha256(canonical(["fictional-tax-income-case-v1", TAX_YEAR, digest,
             [[status, [str(member) for member in members]] for status, members in units]])).hexdigest()
-    return SubmittedTaxWageCase(scope, digest, forms, units), reviewer, grant, policy
+        if exceptions:
+            digest = sha256(canonical(["fictional-tax-filing-exception-v1", digest,
+                [[str(item.member_id), item.kind] for item in exceptions]])).hexdigest()
+    return SubmittedTaxWageCase(scope, digest, forms, units, exceptions), reviewer, grant, policy
 
 
 @transaction.atomic
@@ -388,6 +408,10 @@ def _compare_wages(scope, forms, reviewer, grant, at):
 
 
 def _compare_case(case, reviewer, grant, at):
+    if case.exceptions:
+        # No tax-return or wage comparison is asserted for a held household.
+        # A missing source is not a zero amount, including in mixed filer cases.
+        return TaxIncomeComparison("HELD", ())
     if not case.units:
         return _compare_wages(case.scope, case.forms, reviewer, grant, at)
 
