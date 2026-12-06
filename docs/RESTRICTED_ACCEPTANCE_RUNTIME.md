@@ -130,8 +130,16 @@ fictional settlement must already be recorded by the trusted fixture worker;
 HTTP roles receive no payment-event write authority. Unresolved independent
 contributor evidence blocks submission through a scoped boolean journal
 operation without disclosing private amounts or granting HTTP table reads.
-Private evidence review, detailed corrections, geographic assessment and awards
-remain held. Actual-login and target acceptance are separate release gates.
+Original-source fictional residence review uses a separately authorized, source-pinned
+append operation and a separate fixed-schema receipt lookup. Both HTTP roles
+remain denied raw receipt-table reads; the customer lookup checks current school
+and reviewer authority, source revision, independence and contributor holds. The
+operator role has no receipt access, and private contributor and tax tables
+remain inaccessible.
+The journal owner alone can append; the migration's immutable receipt guard
+continues to enforce exact original document, actor, source and review digest.
+Detailed corrections, private contributor and tax review, geographic assessment
+and awards remain held. Actual-login and target acceptance are separate release gates.
 
 The customer storage factory reuses `LocalEncryptedClamdBackend` and
 `ClamdInstreamScanner` with the existing 4096-byte fictional-document bound.

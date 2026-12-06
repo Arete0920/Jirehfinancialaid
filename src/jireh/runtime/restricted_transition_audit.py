@@ -27,8 +27,8 @@ _GUARD_TYPES = _TYPES | {"text[]", "numeric", "void", "trigger"}
 HTTP_PRIVATE_TABLES = (
     "financial_aid_syntheticcontributorevidence",
     "financial_aid_syntheticcontributorevidencereview",
-    "financial_aid_syntheticresidencereview",
     "financial_aid_synthetictaxwagereview",
+    "financial_aid_syntheticresidencereview",
 )
 _PRINCIPALS = """SELECT oid, rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
     FROM pg_catalog.pg_roles
@@ -262,7 +262,7 @@ def _manifest(expected_operations, expected_routines, expected_guards, expected_
         if (type(op) is not Operation or _NAME.fullmatch(op.name) is None
                 or not op.name.startswith("jireh_restricted_") or not op.name.endswith("_v1")
                 or type(op.argument_types) is not tuple or any(kind not in _TYPES for kind in op.argument_types)
-                or op.result_type not in ("uuid", "boolean") or op.language != "plpgsql"
+                or op.result_type not in ("uuid", "boolean", "jsonb") or op.language != "plpgsql"
                 or type(op.surfaces) is not tuple or not op.surfaces
                 or any(surface not in ("customer", "operator", "worker") for surface in op.surfaces)
                 or type(op.protected_tables) is not tuple
@@ -381,7 +381,7 @@ def audit_restricted_transition_boundary(connection, *, config, expected_routine
         return TransitionBoundaryAudit(("candidate_database_identity_invalid",))
     allowed = {op.signature for op in operations if config.surface in op.surfaces}
     protected = tuple(dict.fromkeys((*PROTECTED_TABLES, *(name for op in operations for name in op.protected_tables))))
-    audited_tables = (*protected, *HTTP_PRIVATE_TABLES)
+    audited_tables = tuple(dict.fromkeys((*protected, *HTTP_PRIVATE_TABLES)))
     required_triggers = (*required_triggers, *APPROVED_BASELINE_TRIGGERS)
     trigger_tables = sorted(set(protected) | {trigger.table for trigger in required_triggers})
     try:
@@ -424,6 +424,7 @@ def audit_restricted_transition_boundary(connection, *, config, expected_routine
             reasons.append("protected_tables_missing")
         required_reads = set(PROTECTED_TABLES) if config.surface == "customer" else set()
         required_reads.update(name for op in operations if config.surface in op.surfaces for name in op.protected_tables)
+        required_reads.difference_update(HTTP_PRIVATE_TABLES)
         forbidden_reads = set(HTTP_PRIVATE_TABLES)
         if config.surface == "operator":
             forbidden_reads.update(PROTECTED_TABLES)

@@ -983,4 +983,98 @@ BEGIN
 END;
 """))
 
+OPERATIONS.append(operation("residence_review_append", (
+    ("p_review_id", "uuid"), ("p_action_id", "uuid"), ("p_actor_id", "integer"), ("p_submission_id", "uuid"),
+    ("p_source_version", "integer"), ("p_document_id", "uuid"), ("p_source_digest", "text"),
+    ("p_evidence_authenticator", "text")), r"""
+DECLARE v_final public.financial_aid_syntheticfinalsubmission; v_app public.financial_aid_aidapplication;
+    v_prior public.financial_aid_syntheticresidencereview; v_grant uuid; v_now timestamptz;
+BEGIN
+    SELECT * INTO v_final FROM public.financial_aid_syntheticfinalsubmission WHERE id=p_submission_id;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted residence scope unavailable'; END IF;
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=v_final.application_id;
+    IF NOT public.jireh_restricted_lock_authority_v1(p_actor_id,v_app.school_id,'ASSESS_SUBMITTED')
+       OR v_final.actor_user_id=p_actor_id OR EXISTS (SELECT 1 FROM public.schools_householdaccess
+          WHERE household_id=v_app.household_id AND user_id=p_actor_id AND is_active) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Independent restricted residence review authority required';
+    END IF;
+    SELECT id INTO v_grant FROM public.schools_schoolstaffaccess WHERE school_id=v_app.school_id
+      AND user_id=p_actor_id AND is_active AND role='AID_DIRECTOR';
+    IF p_source_version IS DISTINCT FROM 1 OR public.jireh_amendment_scope(v_final.id,true) IS DISTINCT FROM 1
+       OR p_source_digest IS DISTINCT FROM v_final.review_digest
+       OR p_review_id IS NULL OR p_review_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_action_id IS NULL OR p_action_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_evidence_authenticator IS NULL OR p_evidence_authenticator !~ '^[0-9a-f]{64}$'
+       OR public.jireh_restricted_private_contributor_hold_v1(p_actor_id,v_app.id)
+       OR EXISTS (SELECT 1 FROM public.schools_fictionalcontributorexception m WHERE m.application_id=v_app.id
+          AND NOT EXISTS (SELECT 1 FROM public.schools_fictionalcontributordecision d WHERE d.marker_id=m.id))
+       OR NOT EXISTS (SELECT 1 FROM public.financial_aid_financialdocument d WHERE d.id=p_document_id
+          AND v_final.document_ids ? d.id::text AND d.application_id=v_app.id
+          AND d.school_id=v_app.school_id AND d.household_id=v_app.household_id AND d.state='ACTIVE'
+          AND d.category='FICTIONAL_RESIDENCE'
+          AND d.sha256='42329524a2d4f7eb609957ff14ab3f6d6417f879061899a7c38c4ff270f1afe3') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted residence evidence unavailable';
+    END IF;
+    SELECT * INTO v_prior FROM public.financial_aid_syntheticresidencereview WHERE action_id=p_action_id;
+    IF FOUND THEN
+        IF ROW(v_prior.id,v_prior.submission_id,v_prior.source_version,v_prior.document_id,v_prior.reviewer_id,
+               v_prior.reviewer_grant_id,v_prior.source_digest,v_prior.evidence_authenticator)
+           IS DISTINCT FROM ROW(p_review_id,v_final.id,p_source_version,p_document_id,p_actor_id,v_grant,
+               p_source_digest::varchar,p_evidence_authenticator::varchar) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted residence review action conflict';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    v_now:=pg_catalog.clock_timestamp();
+    INSERT INTO public.financial_aid_syntheticresidencereview
+      (id,created_at,updated_at,action_id,submission_id,amendment_id,document_id,reviewer_id,reviewer_grant_id,
+       source_version,source_digest,document_sha256,evidence_authenticator,evidence_method,effective_on)
+      VALUES(p_review_id,v_now,v_now,p_action_id,v_final.id,NULL,p_document_id,p_actor_id,v_grant,1,p_source_digest,
+       '42329524a2d4f7eb609957ff14ab3f6d6417f879061899a7c38c4ff270f1afe3',p_evidence_authenticator,
+       'fictional-residence-document-v1',DATE '2026-12-02');
+    RETURN p_review_id;
+END;
+"""))
+
+OPERATIONS.append(operation("residence_review_read", (
+    ("p_actor_id", "integer"), ("p_submission_id", "uuid"), ("p_source_version", "integer")), r"""
+DECLARE v_final public.financial_aid_syntheticfinalsubmission; v_app public.financial_aid_aidapplication;
+    v_review public.financial_aid_syntheticresidencereview;
+BEGIN
+    SELECT * INTO v_final FROM public.financial_aid_syntheticfinalsubmission WHERE id=p_submission_id;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted residence scope unavailable'; END IF;
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=v_final.application_id;
+    IF NOT public.jireh_restricted_lock_authority_v1(p_actor_id,v_app.school_id,'ASSESS_SUBMITTED')
+       OR v_final.actor_user_id=p_actor_id OR EXISTS (SELECT 1 FROM public.schools_householdaccess
+          WHERE household_id=v_app.household_id AND user_id=p_actor_id AND is_active) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Independent restricted residence review authority required';
+    END IF;
+    IF p_source_version IS DISTINCT FROM 1 OR public.jireh_amendment_scope(v_final.id,true) IS DISTINCT FROM 1
+       OR public.jireh_restricted_private_contributor_hold_v1(p_actor_id,v_app.id)
+       OR EXISTS (SELECT 1 FROM public.schools_fictionalcontributorexception m WHERE m.application_id=v_app.id
+          AND NOT EXISTS (SELECT 1 FROM public.schools_fictionalcontributordecision d WHERE d.marker_id=m.id)) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted residence evidence unavailable';
+    END IF;
+    SELECT * INTO v_review FROM public.financial_aid_syntheticresidencereview
+      WHERE submission_id=v_final.id AND source_version=p_source_version;
+    IF NOT FOUND THEN RETURN pg_catalog.jsonb_build_object('receipt',NULL); END IF;
+    IF v_review.amendment_id IS NOT NULL OR v_review.source_digest IS DISTINCT FROM v_final.review_digest
+       OR NOT EXISTS (SELECT 1 FROM public.financial_aid_financialdocument d WHERE d.id=v_review.document_id
+          AND v_final.document_ids ? d.id::text AND d.application_id=v_app.id
+          AND d.school_id=v_app.school_id AND d.household_id=v_app.household_id AND d.state='ACTIVE'
+          AND d.category='FICTIONAL_RESIDENCE'
+          AND d.sha256='42329524a2d4f7eb609957ff14ab3f6d6417f879061899a7c38c4ff270f1afe3'
+          AND d.sha256=v_review.document_sha256) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted residence evidence unavailable';
+    END IF;
+    RETURN pg_catalog.jsonb_build_object('receipt',pg_catalog.jsonb_build_object(
+        'id',v_review.id,'action_id',v_review.action_id,'submission_id',v_review.submission_id,
+        'amendment_id',v_review.amendment_id,'document_id',v_review.document_id,'reviewer_id',v_review.reviewer_id,
+        'reviewer_grant_id',v_review.reviewer_grant_id,'source_version',v_review.source_version,
+        'source_digest',v_review.source_digest,'document_sha256',v_review.document_sha256,
+        'evidence_authenticator',v_review.evidence_authenticator,'evidence_method',v_review.evidence_method,
+        'effective_on',v_review.effective_on,'created_at',v_review.created_at,'updated_at',v_review.updated_at));
+END;
+""", "jsonb"))
+
 OPERATIONS = tuple(OPERATIONS)

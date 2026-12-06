@@ -23,7 +23,8 @@
     "src/jireh/financial_aid/migrations/0024_explicit_household_costs.py": "32971ee35704938859e40bfcf11daa74f152c58e9c72728091760abe414c1471",
     "src/jireh/financial_aid/migrations/0025_detailed_policy_publication.py": "0dd362ad0ebd9299a39c60f794a37a92f002151a5e687b482c8ffde899229052",
     "src/jireh/financial_aid/migrations/0026_detailed_assessment_results.py": "3631783faca11ecf79abac2654f27e3d86eab4eb02eabd535a3523a9dcea7ebf",
-    "src/jireh/financial_aid/migrations/0030_geographic_policy_admission.py": "f5032dc7fe84b445533bede873a90d963cb8a0042b28726643c09afb4e999d71"
+    "src/jireh/financial_aid/migrations/0030_geographic_policy_admission.py": "f5032dc7fe84b445533bede873a90d963cb8a0042b28726643c09afb4e999d71",
+    "src/jireh/financial_aid/migrations/0029_synthetic_residence_review.py": "46e1665aef800e29f82ae38204d7c2ab41a3924d40351984e0b3fea4628a4291"
   },
   "guards": [
     {
@@ -733,6 +734,21 @@
       "volatility": "v",
       "set_returning": false,
       "provenance": "src/jireh/schools/migrations/0028_fictional_contributor_decision.py"
+    },
+    {
+      "name": "jireh_residence_review_guard",
+      "arguments": [],
+      "result_type": "trigger",
+      "body": "\nDECLARE\n    case_app RECORD;\n    original RECORD;\nBEGIN\n    IF TG_OP <> 'INSERT' THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Residence review history is immutable';\n    END IF;\n    IF NEW.source_version IS DISTINCT FROM public.jireh_amendment_scope(NEW.submission_id, true) THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Residence review source version changed';\n    END IF;\n    SELECT * INTO original FROM public.financial_aid_syntheticfinalsubmission WHERE id = NEW.submission_id;\n    SELECT * INTO case_app FROM public.financial_aid_aidapplication WHERE id = original.application_id;\n    IF NOT public.jireh_sub_aid_authority(NEW.reviewer_id, NEW.reviewer_grant_id, case_app.school_id,\n                                       'assess_synthetic_submitted_aid')\n        OR NEW.action_id = '00000000-0000-0000-0000-000000000000'::uuid\n        OR NEW.created_at < public.jireh_amendment_base_created(NEW.submission_id, NEW.source_version)\n        OR NEW.reviewer_id = original.actor_user_id\n        OR EXISTS (\n            SELECT 1 FROM public.schools_householdaccess WHERE household_id = case_app.household_id\n                AND user_id = NEW.reviewer_id AND is_active\n        )\n        OR EXISTS (\n            SELECT 1 FROM public.schools_fictionalcontributorexception m\n            WHERE m.application_id = case_app.id AND NOT EXISTS (\n                SELECT 1 FROM public.schools_fictionalcontributordecision WHERE marker_id = m.id\n            )\n        )\n        OR EXISTS (\n            SELECT 1 FROM public.financial_aid_syntheticcontributorevidence WHERE application_id = case_app.id\n        )\n        OR NOT (original.document_ids ? NEW.document_id::text)\n        OR NEW.evidence_method <> 'fictional-residence-document-v1'\n        OR NEW.effective_on <> DATE '2026-12-02'\n        OR NEW.document_sha256 <> '42329524a2d4f7eb609957ff14ab3f6d6417f879061899a7c38c4ff270f1afe3'\n        OR NEW.evidence_authenticator !~ '^[0-9a-f]{64}$'\n        OR NOT EXISTS (\n            SELECT 1 FROM public.financial_aid_financialdocument d\n            WHERE d.id = NEW.document_id AND d.application_id = case_app.id\n                AND d.school_id = case_app.school_id AND d.household_id = case_app.household_id\n                AND d.category = 'FICTIONAL_RESIDENCE' AND d.state = 'ACTIVE' AND d.sha256 = NEW.document_sha256\n        )\n        OR (NEW.source_version = 1 AND NEW.source_digest <> original.review_digest)\n        OR (NEW.source_version > 1 AND NOT EXISTS (\n            SELECT 1 FROM public.financial_aid_syntheticamendmentdecision a\n            JOIN public.financial_aid_syntheticamendmentreceipt r ON r.id = a.request_id\n            JOIN public.financial_aid_syntheticamendmentproposal p ON p.id = r.proposal_id\n            WHERE a.id = NEW.amendment_id AND a.submission_id = original.id\n                AND a.outcome = 'APPROVED' AND a.applied_version = NEW.source_version\n                AND r.purpose = 'CORRECTION_REQUEST' AND r.actor_user_id <> NEW.reviewer_id\n                AND p.review_digest = NEW.source_digest AND p.document_ids ? NEW.document_id::text\n        ))\n    THEN\n        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Residence review scope mismatch';\n    END IF;\n    RETURN NEW;\nEND;\n",
+      "original_source_sha256": "8b1c479973ab9f804ab953ecb1e9944843cd7960690606704f6a956662d4f3f4",
+      "transformations": [
+        "Qualify reviewed public relations and routines."
+      ],
+      "language": "plpgsql",
+      "security_definer": false,
+      "volatility": "v",
+      "set_returning": false,
+      "provenance": "src/jireh/financial_aid/migrations/0029_synthetic_residence_review.py"
     }
   ],
   "triggers": [
@@ -982,6 +998,13 @@
       "routine_signature": "public.jireh_sub_decision_atomic_guard()",
       "trigger_type": 5,
       "deferred": true
+    },
+    {
+      "table": "financial_aid_syntheticresidencereview",
+      "name": "jireh_residence_review_guard",
+      "routine_signature": "public.jireh_residence_review_guard()",
+      "trigger_type": 31,
+      "deferred": false
     }
   ],
   "baseline_trigger_bindings": [

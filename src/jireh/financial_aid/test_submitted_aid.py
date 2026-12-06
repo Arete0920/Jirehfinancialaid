@@ -920,7 +920,7 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         with RestrictedGateway(self) as gateway:
             self._exercise_detailed_submission(geographic=True, successor=True, restricted=True)
         self.assertEqual([name for name, _ in gateway.calls if name != "lock_authority"],
-                         ["policy_publish", "submit"])
+                         ["policy_publish", "submit", "residence_review_append"])
 
     def test_bennett_household_freezes_geographic_original_and_keeps_assessment_held(self):
         self._exercise_detailed_submission(geographic=True)
@@ -1022,7 +1022,7 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                        JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_DETAILED_AWARD_ACCEPTANCE=True)
     def _exercise_detailed_submission(self, *, geographic, successor=False, typed_tax=False, reference_tax=False,
-                                      restricted=False):
+                                      restricted=False, residence_login_check=None):
         from jireh.schools.models import Household
         from jireh.schools.services import link_student_to_household
         from .detailed_financial_profile import PROFILE_VERSION
@@ -1182,9 +1182,43 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 self.assertEqual(submitted.plan.as_plan().grade_bands[0].tuition_cents * 2, 2500000)
                 self.assertNotIn(b"15146", bytes(submitted.evidence_ciphertext))
                 director_scope = {**self.director_scope, "application_id": draft.pk}
+                if residence_login_check is not None:
+                    residence_login_check(director_scope, submitted, residence_document, key)
+                    return
                 if restricted:
+                    from .submitted_aid import record_submitted_residence_review, read_submitted_residence_review
                     self.assertEqual(read_effective_family_submission(**scope, key=key)["answers"], answers)
-                    self.assertFalse(read_director_aid_decisions(**director_scope)["can_assess"])
+                    before = read_director_aid_decisions(**director_scope)
+                    self.assertFalse(before["can_assess"])
+                    source = before["residence_review_source"]
+                    self.assertEqual(source["document_id"], str(residence_document.pk))
+                    review_args = dict(director_scope, action_id=uuid4(), source_version=1,
+                        source_digest=source["source_digest"], document_id=residence_document.pk, confirmed=True)
+                    with self.assertRaises(SubmittedAidError):
+                        record_submitted_residence_review(**(review_args | {"source_digest": "0" * 64}))
+                    from .models import SyntheticResidenceReview
+                    from jireh.runtime import restricted_transition_client as transitions
+                    from jireh.runtime.restricted_transition_client import RestrictedTransitionUnavailable
+
+                    with patch.object(SyntheticResidenceReview.objects, "filter",
+                                      side_effect=AssertionError("Raw residence receipt read attempted")):
+                        recorded = record_submitted_residence_review(**review_args)
+                        self.assertEqual(record_submitted_residence_review(**review_args).pk, recorded.pk)
+                        self.assertEqual(read_submitted_residence_review(**director_scope, source_version=1).pk, recorded.pk)
+                        read_args = dict(actor_id=director_scope["user"].pk, submission_id=submitted.pk, source_version=1)
+                        wire = transitions.residence_review_read(**read_args)
+                        for invalid in ({}, wire | {"submission_id": str(uuid4())}):
+                            with patch.object(transitions, "residence_review_read", return_value=invalid), \
+                                    self.assertRaises(RestrictedTransitionUnavailable):
+                                read_submitted_residence_review(**director_scope, source_version=1)
+                        with patch.object(transitions, "residence_review_read", return_value=wire | {
+                                "evidence_authenticator": "0" * 64}), self.assertRaises(SubmittedAidError):
+                            read_submitted_residence_review(**director_scope, source_version=1)
+                        after = read_director_aid_decisions(**director_scope)
+                    self.assertEqual(after["geographic_summary"]["evidence_status"], "fictional_document_supported")
+                    self.assertFalse(after["can_assess"])
+                    self.assertIsNone(after["geographic_policy_admission"])
+                    self.assertIsNone(after["reference_tax_assessment"])
                     return
                 if successor:
                     with self._successor_clock():
@@ -3075,3 +3109,64 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
             with self.assertRaises(CheckViolation), self.customer_connection() as customer:
                 customer.execute(sql, (uuid4(), uuid4(), *args[2:]))
         self.assertEqual(SyntheticAidPolicyRevision.objects.count(), 3)
+
+    @override_settings(JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True)
+    def test_customer_login_appends_original_residence_review_only(self):
+        from psycopg.errors import CheckViolation, InsufficientPrivilege
+        from .models import SyntheticResidenceReview
+        from .submitted_aid import _residence_authenticator, read_submitted_residence_review
+        from .synthetic_document_views import RESIDENCE_FIXTURE_EFFECTIVE_ON, RESIDENCE_FIXTURE_METHOD
+
+        def check(director_scope, submitted, document, key):
+            reviewer = director_scope["user"]
+            grant = SchoolStaffAccess.objects.get(user=reviewer, school_id=director_scope["school_id"],
+                                                 role="AID_DIRECTOR", is_active=True)
+            row = SyntheticResidenceReview(action_id=uuid4(), submission=submitted, document=document,
+                reviewer=reviewer, reviewer_grant=grant, source_version=1, source_digest=submitted.review_digest,
+                document_sha256=document.sha256, evidence_method=RESIDENCE_FIXTURE_METHOD,
+                effective_on=RESIDENCE_FIXTURE_EFFECTIVE_ON)
+            row.evidence_authenticator = _residence_authenticator(key, row)
+            args = (row.pk, row.action_id, reviewer.pk, submitted.pk, 1, document.pk,
+                    row.source_digest, row.evidence_authenticator)
+            sql = "SELECT public.jireh_restricted_residence_review_append_v1(%s,%s,%s,%s,%s,%s,%s,%s)"
+            table = "public.financial_aid_syntheticresidencereview"
+            for position, bad in ((2, submitted.actor_user_id), (2, self.fixture["director_b"].pk),
+                                  (4, 2), (5, uuid4()), (6, "0" * 64)):
+                invalid = list(args)
+                invalid[position] = bad
+                with self.subTest(position=position), self.assertRaises(CheckViolation), self.customer_connection() as customer:
+                    customer.execute(sql, invalid)
+            read_sql = "SELECT public.jireh_restricted_residence_review_read_v1(%s,%s,%s)"
+            read_args = (reviewer.pk, submitted.pk, 1)
+            for invalid in ((submitted.actor_user_id, submitted.pk, 1),
+                            (self.fixture["director_b"].pk, submitted.pk, 1), (reviewer.pk, submitted.pk, 2)):
+                with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+                    customer.execute(read_sql, invalid)
+            with self.customer_connection() as customer:
+                self.assertEqual(customer.execute("SELECT current_user, session_user").fetchone(),
+                                 (self.customer_role, self.customer_role))
+                self.assertEqual(customer.execute(read_sql, read_args).fetchone(), ({"receipt": None},))
+                self.assertEqual(customer.execute(sql, args).fetchone(), (row.pk,))
+                self.assertEqual(customer.execute(sql, args).fetchone(), (row.pk,))
+                receipt = customer.execute(read_sql, read_args).fetchone()[0]["receipt"]
+                self.assertEqual(receipt["id"], str(row.pk))
+                self.assertEqual(receipt["evidence_authenticator"], row.evidence_authenticator)
+            with self.assertRaises(InsufficientPrivilege), self.customer_connection() as customer:
+                customer.execute("SELECT id FROM " + table + " WHERE id=%s", (row.pk,))
+            with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+                customer.execute(sql, (*args[:-1], "1" * 64))
+            with self.assertRaises(InsufficientPrivilege), self.customer_connection() as customer:
+                customer.execute("DELETE FROM " + table + " WHERE id=%s", (row.pk,))
+            with self.assertRaises(InsufficientPrivilege), self.customer_connection() as customer:
+                customer.execute("INSERT INTO " + table + " DEFAULT VALUES")
+            saved = read_submitted_residence_review(**director_scope, source_version=1, key=key)
+            self.assertEqual(saved.pk, row.pk)
+            self.assertEqual(SyntheticResidenceReview.objects.filter(submission=submitted).count(), 1)
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT has_any_column_privilege(%s,%s,'SELECT'), has_any_column_privilege(%s,%s,'SELECT'), "
+                               "has_table_privilege(%s,%s,'INSERT')", [self.operator_role, table,
+                               self.customer_role, table, self.customer_role, table])
+                self.assertEqual(cursor.fetchone(), (False, False, False))
+
+        SubmittedAidTests._exercise_detailed_submission(self, geographic=True, successor=True,
+                                                        residence_login_check=check)

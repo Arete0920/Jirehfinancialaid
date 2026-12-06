@@ -94,6 +94,11 @@ CORE_OPERATIONS = (
 )
 
 SUBMITTED_AID_OPERATIONS = (
+    Operation("jireh_restricted_residence_review_read_v1", ("integer", "uuid", "integer"), "jsonb",
+        protected_tables=("financial_aid_syntheticresidencereview",)),
+    Operation("jireh_restricted_residence_review_append_v1",
+        ("uuid", "uuid", "integer", "uuid", "integer", "uuid", "text", "text"),
+        protected_tables=("financial_aid_syntheticresidencereview",)),
     Operation("jireh_restricted_policy_publish_v1",
         ("uuid", "uuid", "integer", "uuid", "uuid", "uuid", "integer", "text", "jsonb"),
         protected_tables=("financial_aid_syntheticaidpolicyrevision",)),

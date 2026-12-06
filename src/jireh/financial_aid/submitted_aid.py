@@ -187,10 +187,10 @@ def _residence_fixture_document(state, document_id=None):
                  and (doc["category"], doc["sha256"]) == (RESIDENCE_FIXTURE_CATEGORY, RESIDENCE_FIXTURE_SHA256)), None)
 
 
-def _residence_review_held(app):
+def _residence_review_held(app, *, user=None):
     from jireh.runtime.customer_contributor_sessions import independent_contributor_review_required
 
-    return contributor_review_pending(app.pk) or independent_contributor_review_required(app)
+    return contributor_review_pending(app.pk) or independent_contributor_review_required(app, user=user)
 
 
 def _residence_authenticator(key, row):
@@ -204,10 +204,40 @@ def _residence_authenticator(key, row):
     return hmac_digest(key, b"jireh:synthetic-residence-review:v1\0" + canonical(binding), "sha256").hex()
 
 
-def _residence_review(original, state, key):
+def _restricted_residence_row(transitions, original, state, user):
+    from jireh.runtime.restricted_transition_client import RestrictedTransitionUnavailable
+
+    if not getattr(user, "is_authenticated", False):
+        raise PermissionDenied()
+    values = transitions.residence_review_read(actor_id=user.pk, submission_id=original.pk,
+                                                source_version=state["version"])
+    if values is None:
+        return None
+    fields = {field.attname: field for field in SyntheticResidenceReview._meta.concrete_fields}
+    try:
+        if type(values) is not dict or set(values) != set(fields):
+            raise ValueError()
+        decoded = {name: (field.target_field if field.is_relation else field).to_python(values[name])
+                   for name, field in fields.items()}
+        row = SyntheticResidenceReview(**decoded)
+        if (row.submission_id != original.pk or row.source_version != state["version"]
+                or row.amendment_id is not None or row.created_at is None or row.updated_at is None
+                or timezone.is_naive(row.created_at) or timezone.is_naive(row.updated_at)
+                or row.updated_at < row.created_at):
+            raise ValueError()
+        return row
+    except (ValidationError, TypeError, ValueError, AttributeError):
+        raise RestrictedTransitionUnavailable("Restricted residence readback mismatch") from None
+
+
+def _residence_review(original, state, key, *, user=None):
     from .synthetic_document_views import RESIDENCE_FIXTURE_EFFECTIVE_ON, RESIDENCE_FIXTURE_METHOD
 
-    row = SyntheticResidenceReview.objects.filter(submission=original, source_version=state["version"]).first()
+    transitions = _restricted_client()
+    if transitions is None:
+        row = SyntheticResidenceReview.objects.filter(submission=original, source_version=state["version"]).first()
+    else:
+        row = _restricted_residence_row(transitions, original, state, user)
     if row is not None:
         document = _residence_fixture_document(state, row.document_id)
         amendment = state["decision"]
@@ -221,11 +251,18 @@ def _residence_review(original, state, key):
     return row
 
 
-def _reviewable_residence_source(user, school_id, year_id, application_id, source_version, key):
+def _residence_runtime_allowed(source_version):
     from jireh.runtime.restricted_admission import restricted_profile_requested
+
+    if not restricted_profile_requested():
+        return _geographic_award_runtime_allowed()
+    return source_version == 1 and _restricted_client() is not None
+
+
+def _reviewable_residence_source(user, school_id, year_id, application_id, source_version, key):
     from .synthetic_document_views import synthetic_residence_document_allowed
 
-    if restricted_profile_requested():
+    if not _residence_runtime_allowed(source_version):
         raise Http404()
     _enabled()
     _, reviewer, grant = _actor(user, school_id, PERMISSIONS["assess"])
@@ -234,7 +271,7 @@ def _reviewable_residence_source(user, school_id, year_id, application_id, sourc
         raise Http404()
     _not_family(reviewer, original)
     integer(source_version, 1)
-    if _residence_review_held(app):
+    if _residence_review_held(app, user=reviewer):
         fail("residence_review_held")
     state = _effective(original, _key(key))
     if state["withdrawn"] or source_version != state["version"]:
@@ -295,11 +332,13 @@ def record_submitted_residence_review(*, user, school_id, academic_year_id, appl
     document = _residence_fixture_document(state, document_id)
     if document is None:
         fail("residence_document_required")
-    prior = _residence_review(original, state, key)
+    prior = _residence_review(original, state, key, user=reviewer)
     if prior is not None:
         if (prior.action_id, prior.reviewer_id, prior.reviewer_grant_id, prior.document_id) != (
                 action_id, reviewer.pk, grant.pk, document_id):
             fail("residence_review_conflict")
+        if _restricted_client() is not None:
+            _checked_residence_document(original.application, document)
         return prior
     stored, _ = _checked_residence_document(original.application, document)
     row = SyntheticResidenceReview(submission=original, amendment=state["decision"], document=stored,
@@ -309,8 +348,26 @@ def record_submitted_residence_review(*, user, school_id, academic_year_id, appl
     row.evidence_authenticator = _residence_authenticator(key, row)
     try:
         with transaction.atomic():
-            row._append()
+            transitions = _restricted_client()
+            if transitions is None:
+                row._append()
+            else:
+                # Uniqueness and constraints are enforced by the journal/DB,
+                # not by raw HTTP-role queries against the private receipt table.
+                row.full_clean(validate_unique=False, validate_constraints=False)
+                identity = transitions.residence_review_append(review_id=row.pk, action_id=row.action_id,
+                    actor_id=reviewer.pk, submission_id=original.pk, source_version=source_version,
+                    document_id=stored.pk, source_digest=row.source_digest,
+                    evidence_authenticator=row.evidence_authenticator)
+                saved = _residence_review(original, state, key, user=reviewer)
+                if (identity != row.pk or saved is None or any(
+                        getattr(saved, field.attname) != getattr(row, field.attname)
+                        for field in row._meta.concrete_fields if field.name not in {"created_at", "updated_at"})):
+                    fail("residence_review_integrity_failed")
+                row = saved
     except IntegrityError:
+        if _restricted_client() is not None:
+            fail("residence_review_conflict")
         if SyntheticResidenceReview.objects.filter(action_id=action_id).exists():
             fail("residence_review_conflict")
         raise
@@ -319,15 +376,21 @@ def record_submitted_residence_review(*, user, school_id, academic_year_id, appl
 
 @transaction.atomic
 def read_submitted_residence_review(*, user, school_id, academic_year_id, application_id, source_version, key=None):
-    if not _geographic_award_runtime_allowed():
+    if not _residence_runtime_allowed(source_version):
         raise Http404()
-    _, reviewer, _ = _actor(user, school_id)
+    _, reviewer, _ = _actor(user, school_id, PERMISSIONS["assess"] if _restricted_client() is not None else None)
     app, original = _case(school_id, academic_year_id, application_id)
     _not_family(reviewer, original)
-    if _residence_review_held(app):
+    if _residence_review_held(app, user=reviewer):
         raise Http404()
     key = _key(key)
-    return _residence_review(original, _effective(original, key, source_version), key)
+    state = _effective(original, key, source_version)
+    if _restricted_client() is not None:
+        current = _effective(original, key)
+        if current["withdrawn"] or current["version"] != source_version:
+            raise Http404()
+        state = current
+    return _residence_review(original, state, key, user=reviewer)
 
 
 def _policy_head(school_id, year_id):
@@ -1446,12 +1509,14 @@ def _case_projection(original, user, key, *, director):
 
         residence, household = context["residence"], context["household"]
         reference = residence["hud_reference"] or {}
-        # The frozen applicant-reported context is readable, but the current
-        # restricted journal has not admitted the direct-only review table.
-        held = not geographic_runtime_allowed or _residence_review_held(app)
-        review_unavailable = not geographic_runtime_allowed
+        # Residence review is an independent evidence step, not admission of
+        # the geographic monetary assessment or awards.
+        residence_runtime_allowed = (separate and _residence_runtime_allowed(state["version"])
+            and (_restricted_client() is None or assessment_authorized))
+        held = not residence_runtime_allowed or _residence_review_held(app, user=user)
+        review_unavailable = not residence_runtime_allowed
         try:
-            proof = None if held else _residence_review(original, state, key)
+            proof = None if held else _residence_review(original, state, key, user=user)
         except SubmittedAidError:
             proof = None
             review_unavailable = True
