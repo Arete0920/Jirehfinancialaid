@@ -10,7 +10,7 @@ from django.views.decorators.http import require_http_methods, require_safe
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
 from jireh.financial_aid.submission_contract import SubmissionContractError
 from jireh.financial_aid.submitted_aid import SubmittedAidError
-from jireh.financial_aid.synthetic_tax_income import FILING_LABELS, TaxIncomeComparison
+from jireh.financial_aid.synthetic_tax_income import FILING_EXCEPTION_LABELS, FILING_LABELS, TaxIncomeComparison
 from jireh.financial_aid.synthetic_tax_wage_documents import (
     read_submitted_tax_document, tax_review_configured_for,
 )
@@ -55,8 +55,10 @@ _CASE_READ_ERRORS = (SubmittedAidError, SubmissionContractError, QuestionnaireVa
 def _document_groups(case):
     if not case:
         return ()
-    units = case.units or (("JOINT" if len(case.scope.filing_member_ids) == 2 else "SINGLE",
-                            case.scope.filing_member_ids),)
+    units = case.units
+    if not units and not case.exceptions:
+        units = (("JOINT" if len(case.scope.filing_member_ids) == 2 else "SINGLE",
+                  case.scope.filing_member_ids),)
     groups = []
     for status, members in units:
         documents = []
@@ -64,7 +66,7 @@ def _document_groups(case):
         amended = any(form.source.field == "FORM_1040_SUPERSEDED"
                       and form.source.member_ids == members for form in case.forms)
         for form in case.forms:
-            if not set(form.source.member_ids) <= set(members):
+            if form.source.field in FILING_EXCEPTION_LABELS or not set(form.source.member_ids) <= set(members):
                 continue
             label = _FORM_LABELS[form.source.field]
             if amended and form.source.field == "FORM_1040_LINE_1A":
@@ -74,6 +76,11 @@ def _document_groups(case):
                 label = f"{label} ({w2_count})"
             documents.append((form.source.document_id, label))
         groups.append((FILING_LABELS[status], documents))
+    for item in case.exceptions:
+        documents = [(form.source.document_id, FILING_EXCEPTION_LABELS[item.kind])
+                     for form in case.forms if form.source.field == item.kind
+                     and form.source.member_ids == (item.member_id,)]
+        groups.append(("Filing evidence exception", documents))
     return groups
 
 
@@ -114,6 +121,9 @@ def workspace_tax_review(request, school_id, academic_year_id, application_id):
                                              **form.cleaned_data)
             return redirect("jireh_workspace_tax_review", school_id, academic_year_id, application_id)
         case, receipt = read_submitted_tax_review_panel(**scope)
+        if case.exceptions:
+            message = ("Filing evidence is incomplete. No income amount or filing obligation is inferred; "
+                       "financial evidence remains on hold pending separately authorized resolution.")
     except TaxWageReconciliationError as exc:
         message = _HOLD_MESSAGES.get(str(exc), "Fictional tax review evidence is unavailable.")
         status = 409 if request.method == "POST" else 200

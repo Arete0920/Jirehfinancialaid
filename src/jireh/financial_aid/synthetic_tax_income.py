@@ -92,6 +92,21 @@ class FictionalFilingUnit:
     amendment_pending: bool = False
 
 
+# A non-filing letter describes the absence of a processed return, not
+# the member's filing obligation or income. A missing transcript is different.
+# https://www.irs.gov/individuals/transcript-types-for-individuals-and-ways-to-order-them
+FILING_EXCEPTION_LABELS = {
+    "NONFILING_NO_PROCESSED_RETURN": "No processed return - fictional non-filing evidence",
+    "TRANSCRIPT_UNAVAILABLE": "Transcript unavailable - fictional evidence",
+}
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class FictionalTaxFilingException:
+    member_id: UUID
+    kind: str
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class FictionalTaxIncomePack:
     school_id: UUID
@@ -100,10 +115,16 @@ class FictionalTaxIncomePack:
     application_id: UUID
     tax_year: int
     units: tuple[FictionalFilingUnit, ...]
+    exceptions: tuple[FictionalTaxFilingException, ...] = ()
 
     @property
     def filing_member_ids(self):
         return tuple(member for unit in self.units for member in unit.member_ids)
+
+    @property
+    def covered_member_ids(self):
+        return tuple(dict.fromkeys((*self.filing_member_ids,
+                                    *(item.member_id for item in self.exceptions))))
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -232,13 +253,26 @@ def _valid_unit(unit):
 
 def valid_income_pack(pack):
     if (type(pack.tax_year) is not int or pack.tax_year != TAX_YEAR
-            or type(pack.units) is not tuple or not 1 <= len(pack.units) <= 2
-            or not all(_valid_unit(unit) for unit in pack.units)):
+            or type(pack.units) is not tuple or len(pack.units) > 2
+            or not all(_valid_unit(unit) for unit in pack.units)
+            or type(pack.exceptions) is not tuple or len(pack.exceptions) > 2
+            or not all(type(item) is FictionalTaxFilingException
+                       and type(item.member_id) is UUID and item.member_id.int
+                       and type(item.kind) is str and item.kind in FILING_EXCEPTION_LABELS
+                       for item in pack.exceptions)):
         return False
     if len(pack.units) == 2 and not all(unit.status == "SEPARATE" for unit in pack.units):
         return False
     members = pack.filing_member_ids
-    return (len({unit.payment_return is not None for unit in pack.units}) == 1
+    exception_members = tuple(item.member_id for item in pack.exceptions)
+    if (len(set(exception_members)) != len(exception_members)
+            or any(item.kind == "NONFILING_NO_PROCESSED_RETURN" and item.member_id in members
+                   for item in pack.exceptions)):
+        return False
+    # Unavailable transcripts can apply to a member with an admitted return;
+    # they never establish non-filing. Each bounded contributor needs coverage.
+    return (1 <= len(pack.covered_member_ids) <= 2
+            and len({unit.payment_return is not None for unit in pack.units}) <= 1
             and len(set(members)) == len(members)
             and sum(len(wages) for unit in pack.units for wages in unit.w2_box1_cents) <= MAX_W2_PER_PACK)
 

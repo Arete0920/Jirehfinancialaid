@@ -193,6 +193,8 @@ def read_current_tax_review_lines(*, receipt_id, expected_policy_id, references,
     comparison = receipt.comparison
     if type(comparison) is not TaxIncomeComparison:
         _deny("tax_review_incomplete")
+    if case.exceptions or comparison.status == "HELD":
+        _deny("tax_review_filing_exception_held")
     if comparison.status != "MATCH" or any(not line.matches for unit in comparison.filing_units
                                               for line in unit.lines):
         _deny("tax_review_discrepancy")
