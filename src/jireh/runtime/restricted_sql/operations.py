@@ -1077,4 +1077,100 @@ BEGIN
 END;
 """, "jsonb"))
 
+# Tax receipts are encrypted by the trusted comparison service. The journal
+# enforces relational scope independently, including retries and readback.
+_TAX_REVIEW_SCOPE = r"""
+    SELECT * INTO v_final FROM public.financial_aid_syntheticfinalsubmission WHERE id=p_submission_id;
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted tax review unavailable'; END IF;
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=v_final.application_id;
+    IF NOT public.jireh_restricted_lock_authority_v1(p_actor_id,v_app.school_id,'ASSESS_SUBMITTED')
+       OR v_final.actor_user_id=p_actor_id OR EXISTS (SELECT 1 FROM public.schools_householdaccess
+          WHERE household_id=v_app.household_id AND user_id=p_actor_id AND is_active) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted tax review unavailable';
+    END IF;
+    SELECT id,updated_at INTO v_grant,v_grant_epoch FROM public.schools_schoolstaffaccess WHERE school_id=v_app.school_id
+      AND user_id=p_actor_id AND is_active AND role='AID_DIRECTOR';
+    PERFORM 1 FROM public.schools_academicyear WHERE id=v_app.academic_year_id
+      AND school_id=v_app.school_id FOR UPDATE;
+    IF NOT FOUND OR v_grant IS NULL OR public.jireh_amendment_scope(v_final.id,true) IS DISTINCT FROM 1
+       OR p_confirmation_digest IS NULL OR p_confirmation_digest !~ '^[0-9a-f]{64}$'
+       OR public.jireh_restricted_private_contributor_hold_v1(p_actor_id,v_app.id)
+       OR EXISTS (SELECT 1 FROM public.schools_fictionalcontributorexception m WHERE m.application_id=v_app.id
+          AND NOT EXISTS (SELECT 1 FROM public.schools_fictionalcontributordecision d WHERE d.marker_id=m.id))
+       OR NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticaidpolicyrevision p WHERE p.id=p_policy_id
+          AND p.school_id=v_app.school_id AND p.academic_year_id=v_app.academic_year_id
+          AND p.plan_id=v_final.plan_id AND p.id=(SELECT id FROM public.financial_aid_syntheticaidpolicyrevision
+            WHERE school_id=v_app.school_id AND academic_year_id=v_app.academic_year_id
+            ORDER BY revision DESC LIMIT 1)) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted tax review unavailable';
+    END IF;
+    SELECT count(*),count(DISTINCT sha256) INTO v_document_count,v_digest_count
+      FROM public.financial_aid_financialdocument WHERE application_id=v_app.id
+        AND school_id=v_app.school_id AND household_id=v_app.household_id
+        AND category='FICTIONAL_TAX_WAGE' AND state='ACTIVE' AND detected_media_type='application/pdf'
+        AND v_final.document_ids ? id::text;
+    IF v_document_count NOT BETWEEN 2 AND 16 OR v_document_count<>v_digest_count THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted tax review unavailable';
+    END IF;
+"""
+_TAX_REVIEW_DECLARATIONS = """
+DECLARE v_final public.financial_aid_syntheticfinalsubmission; v_app public.financial_aid_aidapplication;
+    v_review public.financial_aid_synthetictaxwagereview; v_grant uuid; v_grant_epoch timestamptz;
+    v_document_count integer; v_digest_count integer; v_now timestamptz;
+BEGIN
+"""
+
+OPERATIONS.append(operation("tax_review_read", (
+    ("p_actor_id", "integer"), ("p_submission_id", "uuid"), ("p_policy_id", "uuid"),
+    ("p_confirmation_digest", "text")), _TAX_REVIEW_DECLARATIONS + _TAX_REVIEW_SCOPE + r"""
+    SELECT * INTO v_review FROM public.financial_aid_synthetictaxwagereview
+      WHERE submission_id=v_final.id AND reviewer_id=p_actor_id AND reviewer_grant_id=v_grant
+        AND policy_id=p_policy_id AND source_version=1 AND tax_year=2025
+        AND confirmation_digest=p_confirmation_digest AND reviewed_at>=v_grant_epoch;
+    IF NOT FOUND THEN RETURN pg_catalog.jsonb_build_object('receipt',NULL); END IF;
+    RETURN pg_catalog.jsonb_build_object('receipt',pg_catalog.jsonb_build_object(
+        'id',v_review.id,'action_id',v_review.action_id,'submission_id',v_review.submission_id,
+        'policy_id',v_review.policy_id,'reviewer_id',v_review.reviewer_id,'reviewer_grant_id',v_review.reviewer_grant_id,
+        'source_version',v_review.source_version,'tax_year',v_review.tax_year,
+        'confirmation_digest',v_review.confirmation_digest,'reviewed_at',v_review.reviewed_at,
+        'review_ciphertext_hex',pg_catalog.encode(v_review.review_ciphertext,'hex'),
+        'created_at',v_review.created_at,'updated_at',v_review.updated_at));
+END;
+""", "jsonb"))
+
+OPERATIONS.append(operation("tax_review_append", (
+    ("p_review_id", "uuid"), ("p_action_id", "uuid"), ("p_actor_id", "integer"),
+    ("p_submission_id", "uuid"), ("p_policy_id", "uuid"), ("p_confirmation_digest", "text"),
+    ("p_reviewed_at", T), ("p_review_ciphertext", "bytea")), _TAX_REVIEW_DECLARATIONS + _TAX_REVIEW_SCOPE + r"""
+    v_now:=pg_catalog.clock_timestamp();
+    IF p_review_id IS NULL OR p_review_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_action_id IS NULL OR p_action_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_reviewed_at IS NULL OR NOT pg_catalog.isfinite(p_reviewed_at)
+       OR p_reviewed_at<v_final.created_at OR p_reviewed_at<v_grant_epoch OR p_reviewed_at>v_now
+       OR p_review_ciphertext IS NULL OR octet_length(p_review_ciphertext) NOT BETWEEN 29 AND 32796 THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted tax review unavailable';
+    END IF;
+    SELECT * INTO v_review FROM public.financial_aid_synthetictaxwagereview WHERE action_id=p_action_id;
+    IF FOUND THEN
+        IF ROW(v_review.id,v_review.submission_id,v_review.policy_id,v_review.reviewer_id,v_review.reviewer_grant_id,
+               v_review.source_version,v_review.tax_year,v_review.confirmation_digest,v_review.reviewed_at,v_review.review_ciphertext)
+           IS DISTINCT FROM ROW(p_review_id,v_final.id,p_policy_id,p_actor_id,v_grant,
+               1,2025::smallint,p_confirmation_digest::varchar,p_reviewed_at,p_review_ciphertext) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted tax review action conflict';
+        END IF;
+        RETURN v_review.id;
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.financial_aid_synthetictaxwagereview
+        WHERE confirmation_digest=p_confirmation_digest OR id=p_review_id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted tax review action conflict';
+    END IF;
+    INSERT INTO public.financial_aid_synthetictaxwagereview
+      (id,created_at,updated_at,action_id,submission_id,policy_id,reviewer_id,reviewer_grant_id,
+       source_version,tax_year,confirmation_digest,reviewed_at,review_ciphertext)
+      VALUES(p_review_id,v_now,v_now,p_action_id,v_final.id,p_policy_id,p_actor_id,v_grant,
+       1,2025,p_confirmation_digest,p_reviewed_at,p_review_ciphertext);
+    RETURN p_review_id;
+END;
+"""))
+
 OPERATIONS = tuple(OPERATIONS)

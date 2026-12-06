@@ -22,6 +22,22 @@ class PackagedSqlSourceTests(unittest.TestCase):
         return next(routine.body for routine in restricted_sql.routines()
                     if routine.name == "jireh_restricted_" + name + "_v1")
 
+    def test_tax_journal_pins_original_guard_and_requires_current_grant_epoch(self):
+        manifest = restricted_sql.manifest()
+        guard = manifest["guard_source_provenance"]["public.jireh_tax_wage_review_guard()"]
+        path = Path(__file__).resolve().parents[1] / guard["source_file"]
+        source = path.read_bytes()
+        self.assertEqual(sha256(source).hexdigest(), manifest["source_files"][guard["source_file"]])
+        migration = import_module("jireh.financial_aid.migrations.0033_synthetic_tax_wage_review")
+        original = migration.GUARD.split("$body$")[1]
+        self.assertEqual(sha256(original.encode()).hexdigest(), guard["original_source_sha256"])
+        routine = next(r for r in restricted_sql.routines() if r.name == "jireh_tax_wage_review_guard")
+        expected = re.sub(r"(?<![\w.])((?:financial_aid_|schools_)[a-z0-9_]+|jireh_sub_aid_authority|jireh_amendment_scope)\b",
+                          r"public.\1", original)
+        self.assertEqual(routine.body, expected)
+        self.assertIn("reviewed_at>=v_grant_epoch", self.operation_body("tax_review_read"))
+        self.assertIn("p_reviewed_at<v_grant_epoch", self.operation_body("tax_review_append"))
+
     def test_every_pin_covers_exact_emitted_body_names_properties_and_result(self):
         pins = restricted_sql.routine_pins()
         for routine in restricted_sql.routines():
@@ -221,6 +237,24 @@ class PackagedManifestAuditTests(unittest.TestCase):
         arguments = dict(expected_operations=restricted_sql.expected_operations(),
             expected_guards=restricted_sql.expected_guards(), expected_triggers=restricted_sql.expected_triggers())
         return self.fixture.audit(**(arguments | overrides))
+
+    def test_admitted_tax_operations_do_not_admit_raw_table_reads(self):
+        name = "financial_aid_synthetictaxwagereview"
+        self.assertIn(name, {table for op in restricted_sql.expected_operations() for table in op.protected_tables})
+        table = next(row for row in self.fixture.tables if row["name"] == name)
+        self.assertFalse(table["can_select"])
+        self.assertTrue(self.audit().candidate_boundary_pass)
+        for field in ("can_select", "reachable_read", "raw_write", "owner_reachable"):
+            with self.subTest(field=field):
+                table[field] = True
+                self.assertIn("protected_table_acl_invalid:" + name, self.audit().blocking_reasons)
+                table[field] = False
+        self.assertTrue(self.audit().candidate_boundary_pass)
+        signature = "public.jireh_restricted_tax_review_read_v1(integer,uuid,uuid,text)"
+        read = next(row for row in self.fixture.routines if row["signature"] == signature)
+        self.assertEqual(read["result_type"], "jsonb")
+        read["result_type"] = "uuid"
+        self.assertFalse(self.audit().candidate_boundary_pass)
 
     def test_admitted_residence_operations_do_not_admit_raw_table_reads(self):
         name = "financial_aid_syntheticresidencereview"
