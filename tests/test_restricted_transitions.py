@@ -365,7 +365,8 @@ class TransitionAuditTests(unittest.TestCase):
         body = "reviewed operator fixture body"
         self.pins[extra.signature] = RoutinePin(source_sha256(body), True, argument_names=("candidate_id",), result_type="uuid")
         self.routines.append(dict(self.routines[0], signature=extra.signature, source=body,
-            argument_names=["candidate_id"], runtime_execute=True, reachable_execute=True, runtime_granted=True))
+            result_type=extra.result_type, argument_names=["candidate_id"], runtime_execute=True,
+            reachable_execute=True, runtime_granted=True))
         self.tables.append(dict(name="schools_restrictedpreparation", kind="r",
             owner_reachable=False, raw_write=False, can_select=True, reachable_read=True))
         result = self.audit(expected_operations=(extra,))
