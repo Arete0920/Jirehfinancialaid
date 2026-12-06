@@ -264,6 +264,11 @@ def _revalidate_retry(app, grant, snapshot, action_id, digest):
     if (snapshot.action_id != action_id or snapshot.actor_user_id != grant.user_id
             or not compare_digest(snapshot.review_digest, digest)):
         raise SubmissionContractError("submission_prior_snapshot_conflict")
+    from jireh.runtime.customer_contributor_sessions import independent_contributor_review_required
+    from jireh.schools.workspace_contributor_exception import contributor_review_pending
+
+    if contributor_review_pending(app.pk) or independent_contributor_review_required(app, user=grant.user):
+        raise SubmissionContractError("submission_review_changed")
     consent = current_review_receipt(app, snapshot.consent.review)
     if consent is None or consent.pk != snapshot.consent_id or consent.grant_id != grant.pk:
         raise SubmissionContractError("consent_review_required")

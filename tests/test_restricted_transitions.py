@@ -113,6 +113,20 @@ class TransitionClientTests(unittest.TestCase):
         with self.assertRaises(client.RestrictedTransitionUnavailable):
             client.lock_authority(actor_id=7, school_id=self.row_id, authority="auth.add_permission")
 
+    def test_private_contributor_hold_binds_only_actor_and_application_and_requires_boolean(self):
+        self.cursor.fetchone.return_value = (True,)
+        self.assertIs(client.private_contributor_hold(actor_id=7, application_id=self.row_id), True)
+        statement, values = self.cursor.execute.call_args.args
+        self.assertIn('"public"."jireh_restricted_private_contributor_hold_v1"(', statement.as_string())
+        self.assertEqual(values, (7, self.row_id))
+        self.cursor.execute.reset_mock()
+        with self.assertRaises(client.RestrictedTransitionUnavailable):
+            client.private_contributor_hold(actor_id=True, application_id=self.row_id)
+        self.cursor.execute.assert_not_called()
+        self.cursor.fetchone.return_value = (self.row_id,)
+        with self.assertRaises(client.RestrictedTransitionUnavailable):
+            client.private_contributor_hold(actor_id=7, application_id=self.row_id)
+
     def test_epoch_requires_aware_timestamp_and_withdrawal_has_no_caller_timestamp_to_write(self):
         arguments = dict(receipt_id=self.row_id, actor_id=7, expected_grant_epoch=datetime.now(timezone.utc))
         self.assertEqual(client.amend_revoke(**arguments), self.row_id)
@@ -351,7 +365,8 @@ class TransitionAuditTests(unittest.TestCase):
         body = "reviewed operator fixture body"
         self.pins[extra.signature] = RoutinePin(source_sha256(body), True, argument_names=("candidate_id",), result_type="uuid")
         self.routines.append(dict(self.routines[0], signature=extra.signature, source=body,
-            argument_names=["candidate_id"], runtime_execute=True, reachable_execute=True, runtime_granted=True))
+            result_type=extra.result_type, argument_names=["candidate_id"], runtime_execute=True,
+            reachable_execute=True, runtime_granted=True))
         self.tables.append(dict(name="schools_restrictedpreparation", kind="r",
             owner_reachable=False, raw_write=False, can_select=True, reachable_read=True))
         result = self.audit(expected_operations=(extra,))

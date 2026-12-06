@@ -18,6 +18,7 @@ from django.utils import timezone
 from jireh.financial_aid import submitted_aid, synthetic_amendments
 from jireh.financial_aid.models import (
     AidApplication, FictionalIncomeEvidenceReview, FictionalNeedDecision, SyntheticAidPolicyRevision,
+    SyntheticContributorEvidence,
     SyntheticAmendmentDecision, SyntheticAmendmentProposal, SyntheticAmendmentReceipt,
     SyntheticFinalSubmission, SyntheticFinalSubmissionAudit, SyntheticStudentAidDecision,
     SyntheticStudentAidDecisionAudit, SyntheticSubmittedAssessment,
@@ -79,6 +80,7 @@ class RestrictedGateway:
             questionnaire_key=settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
         self.stack.enter_context(override_settings(JIREH_RESTRICTED_CONFIG=config))
         self.stack.enter_context(patch("jireh.runtime.restricted_admission.restricted_profile_requested", return_value=True))
+        self.stack.enter_context(patch("jireh.runtime.customer_contributor_sessions.restricted_profile_requested", return_value=True))
         self.stack.enter_context(patch("jireh.runtime.restricted_admission.restricted_profile_configured", return_value=True))
         self.stack.enter_context(patch("jireh.runtime.restricted_admission.protected_transition_readiness",
             return_value=RestrictedReadiness(())))
@@ -104,6 +106,8 @@ class RestrictedGateway:
             self.stack.enter_context(patch.object(transitions, name, side_effect=append))
         self.stack.enter_context(patch.object(transitions, "amend_revoke", side_effect=self.revoke))
         self.stack.enter_context(patch.object(transitions, "lock_authority", side_effect=self.lock))
+        self.stack.enter_context(patch.object(transitions, "private_contributor_hold", side_effect=lambda *,
+            actor_id, application_id: SyntheticContributorEvidence.objects.filter(application_id=application_id).exists()))
         for module, name in (
             (submitted_aid, "_permission"), (synthetic_amendments, "_permission"),
             (fictional_need_decisions, "decision_authorized"), (fictional_income_reviews, "decision_authorized"),

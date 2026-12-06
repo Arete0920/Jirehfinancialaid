@@ -167,10 +167,8 @@ def _backend():
 
 def synthetic_residence_document_allowed(school_id, household_id, academic_year_id):
     from jireh.runtime.customer_financial_policy import financial_scope_allowed
-    from jireh.runtime.restricted_admission import restricted_profile_requested
 
-    return (not restricted_profile_requested()
-            and getattr(settings, "JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE", False) is True
+    return (getattr(settings, "JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE", False) is True
             and financial_scope_allowed(school_id, household_id, academic_year_id))
 
 

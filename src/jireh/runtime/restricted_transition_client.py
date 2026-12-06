@@ -101,6 +101,10 @@ def redeem_household(*, actor_id, school_id, household_id, invitation_token, mai
     return _execute("redeem_household", (actor_id, school_id, household_id, invitation_token, mailbox_token))
 
 
+def private_contributor_hold(*, actor_id, application_id):
+    return _execute("private_contributor_hold", (actor_id, application_id))
+
+
 def submit(*, snapshot_id, action_id, actor_id, application_id, consent_id, settlement_id,
            questionnaire_id, questionnaire_revision, review_digest, plan_id, evidence_ciphertext):
     return _execute("submit", (snapshot_id, action_id, actor_id, application_id, consent_id,

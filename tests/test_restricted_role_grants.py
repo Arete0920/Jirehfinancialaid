@@ -30,6 +30,17 @@ class RoleGrantsTests(unittest.TestCase):
                         self.assertTrue(all(column["type"] not in ("AutoField", "BigAutoField", "SmallAutoField")
                                             for column in schema[table]["columns"] if column["primary_key"]))
 
+    def test_private_contributor_hold_grants_only_the_application_column_to_the_journal(self):
+        table = "financial_aid_syntheticcontributorevidence"
+        self.assertNotIn(table, CUSTOMER)
+        self.assertNotIn(table, OPERATOR)
+        grant = JOURNAL_OWNER[table]
+        self.assertEqual((grant.select, grant.insert, grant.update, grant.delete),
+                         (("application_id",), (), (), False))
+        statements = acl_statements(**ROLES)
+        self.assertIn(f'GRANT SELECT ("application_id") ON TABLE "public"."{table}" TO "fixture_journal";',
+                      statements)
+
     def test_customer_protected_tables_are_select_only(self):
         for table in PROTECTED_TABLES:
             with self.subTest(table=table):
@@ -122,8 +133,8 @@ class RoleGrantsTests(unittest.TestCase):
     def test_operations_are_exact_and_only_customer_gets_execute(self):
         statements = acl_statements(**ROLES)
         execute = [sql for sql in statements if sql.startswith("GRANT EXECUTE")]
-        self.assertEqual(len(execute), 15)
-        self.assertEqual(len(set(OPERATION_SIGNATURES)), 15)
+        self.assertEqual(len(execute), 16)
+        self.assertEqual(len(set(OPERATION_SIGNATURES)), 16)
         self.assertEqual(set(execute), {
             f'GRANT EXECUTE ON FUNCTION {signature} TO "fixture_customer";'
             for signature in OPERATION_SIGNATURES

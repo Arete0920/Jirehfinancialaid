@@ -270,7 +270,7 @@ def calculate_saved_fictional_need(*, user, context, catalog, key, fixture_scope
     if submitted is None and fixture_scope is not None:
         from jireh.runtime.customer_contributor_sessions import independent_contributor_review_required
 
-        if contributor_review_pending(draft.pk) or independent_contributor_review_required(draft):
+        if contributor_review_pending(draft.pk) or independent_contributor_review_required(draft, user=user):
             raise SavedFictionalNeedError("saved_need_contributor_review_pending")
     plan_row = submitted["plan"] if submitted is not None else read_fictional_school_plan(
         user=user, school_id=school.pk, academic_year_id=year.pk, fixture_scope=fixture_scope,

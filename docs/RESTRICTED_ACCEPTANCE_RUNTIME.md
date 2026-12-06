@@ -124,9 +124,14 @@ migrations and reinstall the source-pinned SQL boundary before admitting this
 profile: the policy validator, scope guard, and result validator have changed.
 The mounted scope guard permits the protected journal operation but retains the
 original geographic terms, school/year and effective-period checks. Detailed
-submission, private evidence review, geographic assessment and awards remain
-held in the restricted profile. Direct financial fixtures and legacy submitted
-history are not substitutes for those outstanding admission steps.
+current submission and scoped fictional residence-document collection use the
+existing restricted customer profile and protected submission journal. The
+fictional settlement must already be recorded by the trusted fixture worker;
+HTTP roles receive no payment-event write authority. Unresolved independent
+contributor evidence blocks submission through a scoped boolean journal
+operation without disclosing private amounts or granting HTTP table reads.
+Private evidence review, detailed corrections, geographic assessment and awards
+remain held. Actual-login and target acceptance are separate release gates.
 
 The customer storage factory reuses `LocalEncryptedClamdBackend` and
 `ClamdInstreamScanner` with the existing 4096-byte fictional-document bound.

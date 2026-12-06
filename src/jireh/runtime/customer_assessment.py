@@ -48,7 +48,7 @@ def _need(user, draft, scope, metadata, *, submitted=None):
         return {"status": "unavailable"}
     from .customer_contributor_sessions import independent_contributor_review_required
 
-    if submitted is None and (contributor_review_pending(draft.pk) or independent_contributor_review_required(draft)):
+    if submitted is None and (contributor_review_pending(draft.pk) or independent_contributor_review_required(draft, user=user)):
         return {"status": "held"}
     try:
         plan = submitted["plan"] if submitted is not None else read_fictional_school_plan(
