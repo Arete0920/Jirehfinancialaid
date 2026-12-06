@@ -230,3 +230,17 @@ revocation audit, private financial answers, contributor consent and
 reconciliation of shared versus separately reported financial amounts require
 additional accepted implementation. No separate contributor answers are
 merged into the financial assessment by this increment.
+
+
+### Private contributor review workspace
+
+The signed, separately permissioned school case workspace lists only current
+reviewable private evidence revisions and their review stage. It omits private
+financial amounts and contributor identities until the authorized reviewer opens
+the exact disclosure. Household members and superusers cannot use this private
+review path. Stale or unavailable disclosures remain held. The review screen
+uses the same version-bound receipt service as the existing JSON adapter; it
+does not aggregate private amounts or clear the independent reconciliation
+hold. A contributor can invalidate their own authenticated session even if the
+grant expires or is removed. The route remains limited to disposable fictional
+acceptance and requires the existing HTTPS and CSRF protections.
