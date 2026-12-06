@@ -16,7 +16,7 @@ _SCHEMA_PATH = files(__package__).joinpath("schema_snapshot.json")
 
 @dataclass(frozen=True, slots=True)
 class TableGrant:
-    select: bool = True
+    select: bool | tuple[str, ...] = True
     insert: tuple[str, ...] = ()
     update: tuple[str, ...] = ()
     delete: bool = False
@@ -153,6 +153,8 @@ OPERATOR = {
 }
 
 JOURNAL_OWNER = {
+    "financial_aid_syntheticcontributorevidence": TableGrant(select=("application_id",),
+        purpose="Reason-free hold only; no contributor identity, ciphertext, or review access."),
     **_reads("""
     auth_group_permissions auth_permission auth_user auth_user_groups auth_user_user_permissions
     django_content_type financial_aid_aidapplication financial_aid_aidapplicationstudent
@@ -233,6 +235,7 @@ JOURNAL_OWNER = {
 ROLE_GRANTS = {"customer": CUSTOMER, "operator": OPERATOR, "journal_owner": JOURNAL_OWNER}
 
 OPERATION_SIGNATURES = (
+    "public.jireh_restricted_private_contributor_hold_v1(integer,uuid)",
     "public.jireh_restricted_redeem_household_v1(integer,uuid,uuid,text,text)",
     "public.jireh_restricted_lock_authority_v1(integer,uuid,text)",
     "public.jireh_restricted_submit_v1(uuid,uuid,integer,uuid,uuid,uuid,uuid,integer,text,uuid,bytea)",
@@ -278,7 +281,7 @@ def _guard_signatures():
 
     contract = manifest()
     operations = contract["operation_signatures"]
-    if set(operations) != set(OPERATION_SIGNATURES) or len(operations) != 15:
+    if set(operations) != set(OPERATION_SIGNATURES) or len(operations) != 16:
         raise ValueError("Reviewed operation contract changed; explicit review is required")
     guards = tuple(signature for signature in contract["routines"]
                    if signature not in OPERATION_SIGNATURES)
@@ -298,7 +301,8 @@ def privilege_inventory():
         result[surface] = {}
         for table, grant in sorted(grants.items()):
             columns = {column["name"] for column in schema[table]["columns"]}
-            if not set((*grant.insert, *grant.update)) <= columns:
+            select_columns = grant.select if isinstance(grant.select, tuple) else ()
+            if not set((*select_columns, *grant.insert, *grant.update)) <= columns:
                 raise ValueError("Privilege column missing from reviewed schema")
             if len(set(grant.insert)) != len(grant.insert) or len(set(grant.update)) != len(grant.update):
                 raise ValueError("Duplicate privilege column")
@@ -334,7 +338,9 @@ def acl_statements(*, customer_role, operator_role, journal_role, migration_role
             target = '"public".' + _quote(table)
             privileges = []
             if grant["select"]:
-                if table in ("schools_restrictedcustomersession", "schools_restrictedoperatorsession"):
+                if isinstance(grant["select"], tuple):
+                    privileges.append("SELECT (" + ", ".join(_quote(name) for name in grant["select"]) + ")")
+                elif table in ("schools_restrictedcustomersession", "schools_restrictedoperatorsession"):
                     privileges.append("SELECT (" + ", ".join(_quote(name) for name in _SESSION_COLUMNS) + ")")
                 else:
                     privileges.append("SELECT")

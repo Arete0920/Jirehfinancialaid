@@ -333,13 +333,13 @@ def _require_bound_policy(binding, policy):
         raise QuestionnaireValidationError("questionnaire_policy_binding_mismatch")
 
 
-def detailed_submission_enabled(draft):
-    """Never enable the detailed submission experiment outside disposable fixtures."""
+def detailed_submission_enabled(draft, *, allow_restricted=False):
+    """Require an admitted fictional scope; other detailed operations retain their own holds."""
     from jireh.runtime.customer_financial_policy import financial_scope_allowed
     from jireh.runtime.restricted_admission import restricted_profile_requested
 
     return (
-        not restricted_profile_requested()
+        (allow_restricted or not restricted_profile_requested())
         and financial_scope_allowed(draft.school_id, draft.household_id, draft.academic_year_id)
         and all(getattr(settings, flag, False) is True for flag in (
             "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE",
@@ -370,7 +370,7 @@ def detailed_submission_basis(draft, answers, binding, selected_link_ids, *,
     try:
         if (binding is None or binding.revision_id is None or not binding.member_ids
                 or any(answers.get(section) for section in _SECTIONS)
-                or current and not detailed_submission_enabled(draft)):
+                or current and not detailed_submission_enabled(draft, allow_restricted=True)):
             raise QuestionnaireValidationError("detailed_submission_policy_required")
         policy = _resolve_policy_reference(
             binding.revision_id, binding.revision_sha256, draft, binding.member_ids)

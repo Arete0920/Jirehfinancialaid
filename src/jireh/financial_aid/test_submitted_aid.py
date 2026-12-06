@@ -913,6 +913,15 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
     def test_detailed_household_consent_settlement_submission_and_historical_correction(self):
         self._exercise_detailed_submission(geographic=False)
 
+    @override_settings(JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True)
+    def test_restricted_geographic_submission_uses_protected_adapter_and_requires_settlement(self):
+        from .test_restricted_service_adapters import RestrictedGateway
+
+        with RestrictedGateway(self) as gateway:
+            self._exercise_detailed_submission(geographic=True, successor=True, restricted=True)
+        self.assertEqual([name for name, _ in gateway.calls if name != "lock_authority"],
+                         ["policy_publish", "submit"])
+
     def test_bennett_household_freezes_geographic_original_and_keeps_assessment_held(self):
         self._exercise_detailed_submission(geographic=True)
 
@@ -1012,7 +1021,8 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
     @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_DETAILED_SUBMISSION_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_DETAILED_AWARD_ACCEPTANCE=True)
-    def _exercise_detailed_submission(self, *, geographic, successor=False, typed_tax=False, reference_tax=False):
+    def _exercise_detailed_submission(self, *, geographic, successor=False, typed_tax=False, reference_tax=False,
+                                      restricted=False):
         from jireh.schools.models import Household
         from jireh.schools.services import link_student_to_household
         from .detailed_financial_profile import PROFILE_VERSION
@@ -1131,6 +1141,16 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.assertFalse(SyntheticFinalSubmission.objects.filter(application=draft).exists())
             settlement = record_fictional_payment_event(attempt_id=attempt.pk, event_key=uuid4(),
                 kind="SETTLED", amount_cents=5500, currency="USD")
+            if restricted:
+                from jireh.runtime import restricted_transition_client as transitions
+
+                with patch.object(transitions, "private_contributor_hold", return_value=True):
+                    self.assertIn("Independent contributor financial review is required before submission.",
+                                  read_fictional_application_review(**review_scope)["reasons"])
+                    with self.assertRaises(SubmissionContractError):
+                        submit_fictional_application(**submission_args)
+                draft.refresh_from_db()
+                self.assertEqual(draft.status, AidApplication.STATUS_DRAFT)
             submitted = submit_fictional_application(**submission_args)
             if connection.vendor == "postgresql":
                 with connection.cursor() as cursor:
@@ -1162,6 +1182,10 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                 self.assertEqual(submitted.plan.as_plan().grade_bands[0].tuition_cents * 2, 2500000)
                 self.assertNotIn(b"15146", bytes(submitted.evidence_ciphertext))
                 director_scope = {**self.director_scope, "application_id": draft.pk}
+                if restricted:
+                    self.assertEqual(read_effective_family_submission(**scope, key=key)["answers"], answers)
+                    self.assertFalse(read_director_aid_decisions(**director_scope)["can_assess"])
+                    return
                 if successor:
                     with self._successor_clock():
                         projection = read_director_aid_decisions(**director_scope)

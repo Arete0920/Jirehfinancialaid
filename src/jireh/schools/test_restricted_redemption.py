@@ -171,6 +171,43 @@ class RestrictedRedemptionPostgresTests(RestrictedPostgresLoginMixin, Transactio
                 customer.rollback()
         self.assertEqual(self.authority_rows(), before)
 
+    def test_actual_login_private_contributor_hold_is_scoped_and_read_only(self):
+        from datetime import date
+        from psycopg.errors import CheckViolation
+        from jireh.financial_aid.models import AidApplication, SyntheticContributorEvidence
+        from .models import AcademicYear
+
+        year = AcademicYear.objects.create(school=self.school, name="Fictional year",
+            start_date=date(2026, 7, 1), end_date=date(2027, 6, 30))
+        HouseholdAccess.objects.create(household=self.household, user=self.parent)
+        app = AidApplication.objects.create(school=self.school, household=self.household,
+            academic_year=year, created_by=self.parent)
+        outsider = get_user_model().objects.create_user(username="private-hold-outsider")
+        sql = "SELECT public.jireh_restricted_private_contributor_hold_v1(%s,%s)"
+        with self.customer_connection() as customer:
+            self.assertEqual(customer.execute(sql, (self.parent.pk, app.pk)).fetchone(), (False,))
+            self.assertEqual(customer.execute(sql, (self.director.pk, app.pk)).fetchone(), (False,))
+        with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+            customer.execute(sql, (outsider.pk, app.pk))
+        # Emulate an opaque immutable row restored by the migration role. The
+        # hold must not depend on whether the HTTP profile has a grant registry.
+        SyntheticContributorEvidence.objects.bulk_create([SyntheticContributorEvidence(
+            application=app, actor_user=outsider, grant_id=uuid4(), member_id=uuid4(), action_id=uuid4(),
+            questionnaire_revision=1, revision=1, grant_sha256="a" * 64, policy_sha256="b" * 64,
+            reporting_year=2026, balance_date="2026-06-30", ciphertext=b"opaque-test-evidence")])
+        with self.customer_connection() as customer:
+            self.assertEqual(customer.execute(sql, (self.parent.pk, app.pk)).fetchone(), (True,))
+            self.assertEqual(customer.execute(sql, (self.director.pk, app.pk)).fetchone(), (True,))
+        with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+            customer.execute(sql, (outsider.pk, app.pk))
+        self.assert_acl_denied("SELECT application_id FROM public.financial_aid_syntheticcontributorevidence", ())
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT has_column_privilege(%s,%s,%s,'SELECT'), "
+                           "has_column_privilege(%s,%s,%s,'SELECT')", (
+                self.journal_role, "public.financial_aid_syntheticcontributorevidence", "application_id",
+                self.journal_role, "public.financial_aid_syntheticcontributorevidence", "ciphertext"))
+            self.assertEqual(cursor.fetchone(), (True, False))
+
     def test_restricted_customer_login_has_no_private_evidence_access(self):
         self.assertEqual(set(HTTP_PRIVATE_TABLES), {
             "financial_aid_syntheticcontributorevidence",

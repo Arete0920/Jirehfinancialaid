@@ -70,6 +70,7 @@ def source_sha256(source):
 
 
 CORE_OPERATIONS = (
+    Operation("jireh_restricted_private_contributor_hold_v1", ("integer", "uuid"), "boolean"),
     Operation("jireh_restricted_redeem_household_v1",
         ("integer", "uuid", "uuid", "text", "text")),
     Operation("jireh_restricted_submit_v1",

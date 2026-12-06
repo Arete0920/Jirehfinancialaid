@@ -195,6 +195,33 @@ BEGIN
         WHERE ug.user_id=p_actor_id AND gp.permission_id=v_permission));
 END;
 """, "boolean"),
+operation("private_contributor_hold", (
+    ("p_actor_id", "integer"), ("p_application_id", "uuid")), r"""
+BEGIN
+    -- Disclose only a reason-free hold, never contributor identity or contents.
+    IF NOT EXISTS (
+        SELECT 1 FROM public.financial_aid_aidapplication a
+        JOIN public.schools_school s ON s.id=a.school_id AND s.is_active
+        JOIN public.schools_household h ON h.id=a.household_id AND h.school_id=s.id AND h.is_active
+        JOIN public.schools_academicyear y ON y.id=a.academic_year_id AND y.school_id=s.id
+        JOIN public.auth_user u ON u.id=p_actor_id AND u.is_active AND NOT u.is_staff AND NOT u.is_superuser
+        WHERE a.id=p_application_id AND NOT EXISTS (
+            SELECT 1 FROM public.auth_user_groups ug WHERE ug.user_id=u.id)
+          AND (
+            (EXISTS (SELECT 1 FROM public.schools_householdaccess g
+                WHERE g.household_id=h.id AND g.user_id=u.id AND g.is_active)
+             AND NOT EXISTS (SELECT 1 FROM public.auth_user_user_permissions up WHERE up.user_id=u.id)
+             AND NOT EXISTS (SELECT 1 FROM public.schools_schoolstaffaccess st WHERE st.user_id=u.id AND st.is_active))
+            OR EXISTS (SELECT 1 FROM public.schools_schoolstaffaccess st
+                WHERE st.school_id=s.id AND st.user_id=u.id AND st.is_active AND st.role='AID_DIRECTOR')
+          )
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor hold scope unavailable';
+    END IF;
+    RETURN EXISTS (SELECT 1 FROM public.financial_aid_syntheticcontributorevidence
+        WHERE application_id=p_application_id);
+END;
+""", "boolean"),
 operation("submit", (
     ("p_snapshot_id", "uuid"), ("p_action_id", "uuid"), ("p_actor_id", "integer"),
     ("p_application_id", "uuid"), ("p_consent_id", "uuid"), ("p_settlement_id", "uuid"),
@@ -229,6 +256,9 @@ BEGIN
       FOR UPDATE OF u;
     IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted family account unavailable'; END IF;
     SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=p_application_id FOR UPDATE;
+    IF public.jireh_restricted_private_contributor_hold_v1(p_actor_id,v_app.id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor review pending';
+    END IF;
     SELECT * INTO v_prior FROM public.financial_aid_syntheticfinalsubmission WHERE action_id=p_action_id;
     IF FOUND THEN
         IF ROW(v_prior.id,v_prior.application_id,v_prior.actor_user_id,v_prior.consent_id,v_prior.settlement_id,
@@ -576,6 +606,9 @@ BEGIN
     IF NOT FOUND OR EXISTS (SELECT 1 FROM public.schools_householdaccess
        WHERE household_id=v_app.household_id AND user_id=p_actor_id AND is_active) THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Independent restricted draft decision required';
+    END IF;
+    IF public.jireh_restricted_private_contributor_hold_v1(p_actor_id,v_app.id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor review pending';
     END IF;
     SELECT * INTO v_questionnaire FROM public.financial_aid_syntheticquestionnairedraft
       WHERE id=p_questionnaire_id AND application_id=v_app.id AND revision=p_expected_questionnaire_revision;

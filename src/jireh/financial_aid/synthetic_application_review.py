@@ -94,7 +94,7 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
     reasons = []
     from jireh.runtime.customer_contributor_sessions import independent_contributor_review_required
 
-    if independent_contributor_review_required(draft):
+    if independent_contributor_review_required(draft, user=user):
         reasons.append("Independent contributor financial review is required before submission.")
     detailed_policy = None
     if "financial_profile" in answers:
