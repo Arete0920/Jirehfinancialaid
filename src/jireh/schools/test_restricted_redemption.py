@@ -17,7 +17,7 @@ from django.utils import timezone
 
 from jireh.runtime import restricted_sql
 from jireh.runtime.restricted_sql.role_grants import acl_statements
-from jireh.runtime.restricted_transition_audit import _ROLE_SQL, _TABLE_SQL
+from jireh.runtime.restricted_transition_audit import HTTP_PRIVATE_TABLES, _ROLE_SQL, _TABLE_SQL
 from jireh.runtime.restricted_transition_contract import CORE_OPERATIONS
 
 from .attempt_budget import charge_redemption_attempt
@@ -174,12 +174,62 @@ class RestrictedRedemptionPostgresTests(TransactionTestCase):
                 customer.rollback()
         self.assertEqual(self.authority_rows(), before)
 
-    def test_restricted_customer_login_has_no_tax_receipt_access(self):
-        table = "public.financial_aid_synthetictaxwagereview"
-        for statement in (f"SELECT id FROM {table}", f"INSERT INTO {table} DEFAULT VALUES",
-                          f"DELETE FROM {table}"):
-            with self.subTest(statement=statement):
-                self.assert_acl_denied(statement, ())
+    def test_restricted_customer_login_has_no_private_evidence_access(self):
+        self.assertEqual(set(HTTP_PRIVATE_TABLES), {
+            "financial_aid_syntheticcontributorevidence",
+            "financial_aid_syntheticcontributorevidencereview",
+            "financial_aid_syntheticresidencereview",
+            "financial_aid_synthetictaxwagereview",
+        })
+        for name in HTTP_PRIVATE_TABLES:
+            table = "public." + name
+            for statement in (f"SELECT id FROM {table}", f"INSERT INTO {table} DEFAULT VALUES",
+                              f"DELETE FROM {table}"):
+                with self.subTest(statement=statement):
+                    self.assert_acl_denied(statement, ())
+
+    def test_unadmitted_residence_acl_is_reset_and_derived_view_reads_are_detected(self):
+        from psycopg import sql
+
+        table = "financial_aid_syntheticresidencereview"
+        view = "jireh_private_evidence_" + uuid4().hex
+        nested = "jireh_nested_evidence_" + uuid4().hex
+        resets = [statement for statement in acl_statements(customer_role=self.customer_role,
+            operator_role=self.operator_role, journal_role=self.journal_role, migration_role=self.migration_role)
+            if statement.startswith("REVOKE ALL PRIVILEGES") and f'ON TABLE "public"."{table}" FROM ' in statement]
+        self.assertEqual(len(resets), 2)
+        with connection.cursor() as cursor:
+            cursor.execute(sql.SQL("GRANT SELECT (id) ON public.{} TO {}").format(
+                sql.Identifier(table), sql.Identifier(self.customer_role)))
+        try:
+            with self.customer_connection() as customer:
+                def access():
+                    row = customer.execute(_TABLE_SQL, ([table],)).fetchone()[0]
+                    return row["can_select"], row["reachable_read"], row["raw_write"]
+
+                self.assertEqual(access(), (False, True, False))
+                with connection.cursor() as cursor:
+                    for statement in resets:
+                        cursor.execute(statement)
+                self.assertEqual(access(), (False, False, False))
+                with connection.cursor() as cursor:
+                    cursor.execute(sql.SQL("CREATE VIEW public.{} AS SELECT id FROM public.{}").format(
+                        sql.Identifier(view), sql.Identifier(table)))
+                    cursor.execute(sql.SQL("CREATE VIEW public.{} AS SELECT id FROM public.{}").format(
+                        sql.Identifier(nested), sql.Identifier(view)))
+                    cursor.execute(sql.SQL("GRANT SELECT (id) ON public.{} TO {}").format(
+                        sql.Identifier(nested), sql.Identifier(self.customer_role)))
+                self.assertEqual(access(), (False, True, False))
+                with connection.cursor() as cursor:
+                    cursor.execute(sql.SQL("REVOKE SELECT (id) ON public.{} FROM {}").format(
+                        sql.Identifier(nested), sql.Identifier(self.customer_role)))
+                self.assertEqual(access(), (False, False, False))
+        finally:
+            with connection.cursor() as cursor:
+                for name in (nested, view):
+                    cursor.execute(sql.SQL("DROP VIEW IF EXISTS public.{}").format(sql.Identifier(name)))
+                for statement in resets:
+                    cursor.execute(statement)
 
     def test_tax_receipt_catalog_detects_and_clears_privilege_drift(self):
         from psycopg import sql

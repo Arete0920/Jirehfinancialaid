@@ -1649,6 +1649,86 @@
     ],
     "model": "financial_aid.SyntheticQuestionnaireEvent"
   },
+  "financial_aid_syntheticresidencereview": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "submission_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "amendment_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "document_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "reviewer_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "reviewer_grant_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "source_version",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "source_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "document_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "evidence_authenticator",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "evidence_method",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "effective_on",
+        "primary_key": false,
+        "type": "DateField"
+      }
+    ],
+    "model": "financial_aid.SyntheticResidenceReview"
+  },
   "financial_aid_syntheticstudentaiddecision": {
     "columns": [
       {
