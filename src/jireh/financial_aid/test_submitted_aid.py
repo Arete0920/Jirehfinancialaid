@@ -6,6 +6,7 @@ from datetime import date, timedelta
 from hashlib import sha256
 import json
 from uuid import UUID, uuid4
+from unittest import skipUnless
 from threading import Barrier, local
 from unittest.mock import patch
 
@@ -26,6 +27,7 @@ from .models import (
     AidApplicationStudent, FictionalSchoolPlanRevision, SyntheticAidPolicyRevision, SyntheticStudentAidDecision,
     SyntheticStudentAidDecisionAudit, SyntheticSubmittedAssessment, SyntheticPaymentEvent,
 )
+from jireh.schools.test_restricted_redemption import RestrictedPostgresLoginMixin
 from jireh.schools.models import HouseholdAccess, HouseholdStudent, SchoolStaffAccess, Student
 from .services import select_student_for_draft
 from .regional_need import FictionalLivingAllowance, FictionalLivingAllowanceTable
@@ -139,6 +141,78 @@ class SubmittedAidFixtureMixin(submission_fixture.FinalSubmissionFixture):
                 900000 if self.two_students and index == 0 else 1000000, buckets)
                 for index, selection in enumerate(self.selections)))
         self.enterContext(self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES={self.aid_fixture.fixture_id: self.aid_fixture}))
+
+    def staged_detailed_payload(self):
+        from .detailed_financial_treatment import (
+            DetailedFieldTreatment, DetailedFinancialTreatmentPolicy, detailed_treatment_digest,
+            detailed_treatment_paths, detailed_treatment_payload,
+        )
+
+        treatment = DetailedFinancialTreatmentPolicy(
+            str(self.scope["school_id"]), str(self.scope["academic_year_id"]),
+            "fictional-staged-treatment-v1", 2026, date(2026, 6, 30),
+            "CAP_AT_ASSET_VALUE", "EXPLICIT_VALUES_ONLY",
+            tuple(DetailedFieldTreatment(path, "INCOME" if path == "income.wages" else "INFORMATIONAL")
+                  for path, _ in detailed_treatment_paths()),
+        )
+        return deepcopy(self.payload) | {
+            "schema": DETAILED_POLICY_SCHEMA, "calculation_version": "synthetic-arithmetic-v3",
+            "household_costs": {"discount_mode": "VERIFIED_PER_STUDENT_AMOUNTS"},
+            "detailed_treatment": detailed_treatment_payload(treatment),
+            "detailed_treatment_sha256": detailed_treatment_digest(treatment),
+        }
+
+    def _geographic_policy_payload(self, *, children=2, reference_tax=False):
+        from .detailed_financial_treatment import (
+            detailed_treatment_digest, detailed_treatment_from_payload, detailed_treatment_payload,
+        )
+        from .geographic_need import (
+            ExpenseCategory, GeographicAllowance, GeographicAllowanceBreakdown, GeographicNeedPolicy,
+            allowance_breakdown_digest, geographic_policy_digest, geographic_policy_payload,
+        )
+        from .hud_safmr import (
+            FY2027_DATASET_VERSION, FY2027_DEMO_SHA256, FY2027_NORMALIZED_SCHEMA, FY2027_WORKBOOK_SHA256,
+        )
+        from .regional_need import FictionalGraduatedNeedPolicy, IncomeContributionBracket
+
+        housing = GeographicAllowance(FY2027_DATASET_VERSION, FY2027_DEMO_SHA256, 1824000,
+            (ExpenseCategory.BASIC_UTILITIES, ExpenseCategory.SHELTER))
+        food = GeographicAllowance("fictional-food-v1", "a" * 64, 1200000, (ExpenseCategory.FOOD_AT_HOME,))
+        breakdown = GeographicAllowanceBreakdown("METRO38300M38300", 2, children, (housing, food))
+        total = ["METRO38300M38300", 2, children, 3024000]
+        from .submitted_geographic_policy import REFERENCE_TAX_TERMS_VERSION
+
+        terms = GeographicNeedPolicy(
+            str(self.scope["school_id"]), str(self.scope["academic_year_id"]),
+            REFERENCE_TAX_TERMS_VERSION if reference_tax else "fictional-geographic-policy-benchmark",
+            date(2026, 10, 1), date(2027, 7, 1),
+            FictionalGraduatedNeedPolicy("fictional-aggregate-v1", 2027,
+                digest(["fictional-aggregate-v1", 2027, [total]]), 0, "HALF_UP",
+                "fictional-marginal-v1", (IncomeContributionBracket(0, None, 1000),)),
+            0, allowance_breakdown_digest((breakdown,)), (ExpenseCategory.FEDERAL_INCOME_TAX,), (),
+        )
+        staged = self.staged_detailed_payload()
+        treatment = detailed_treatment_from_payload(staged["detailed_treatment"],
+            expected_sha256=staged["detailed_treatment_sha256"], school_id=str(self.scope["school_id"]),
+            academic_year_id=str(self.scope["academic_year_id"]))
+        # Test-only policy exercises nonzero balances without admitting
+        # retirement assets or changing the distributed demonstration.
+        selected = {"assets.checking": "ASSET", "assets.savings": "ASSET", "debts.credit_cards": "LIABILITY"}
+        treatment = replace(treatment, fields=tuple(replace(field, disposition=selected.get(
+            field.path, field.disposition)) for field in treatment.fields))
+        return staged | {
+            "detailed_treatment": detailed_treatment_payload(treatment),
+            "detailed_treatment_sha256": detailed_treatment_digest(treatment),
+            "schema": "synthetic-submitted-aid-policy-v4",
+            "calculation_version": "fictional-geographic-need-v1",
+            "geographic": {
+                "terms": geographic_policy_payload(terms), "terms_sha256": geographic_policy_digest(terms),
+                "housing": {"bedrooms": 2, "dataset_version": FY2027_DATASET_VERSION,
+                    "dataset_schema": FY2027_NORMALIZED_SCHEMA,
+                    "workbook_sha256": FY2027_WORKBOOK_SHA256, "extract_sha256": FY2027_DEMO_SHA256},
+                "aggregate_rows": [total], "components": [json.loads(json.dumps(asdict(breakdown)))],
+            },
+        }
 
     def assessment_plan(self):
         return FictionalAnnualSchoolPlan("15145", (FictionalGradeBand("elementary", "K–5", 20, 10, 1000000),),
@@ -477,26 +551,6 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         with self.assertRaises(SubmittedAidError):
             project_questionnaire_policy(payload, member_ids=members)
 
-    def staged_detailed_payload(self):
-        from .detailed_financial_treatment import (
-            DetailedFieldTreatment, DetailedFinancialTreatmentPolicy, detailed_treatment_digest,
-            detailed_treatment_paths, detailed_treatment_payload,
-        )
-
-        treatment = DetailedFinancialTreatmentPolicy(
-            str(self.scope["school_id"]), str(self.scope["academic_year_id"]),
-            "fictional-staged-treatment-v1", 2026, date(2026, 6, 30),
-            "CAP_AT_ASSET_VALUE", "EXPLICIT_VALUES_ONLY",
-            tuple(DetailedFieldTreatment(path, "INCOME" if path == "income.wages" else "INFORMATIONAL")
-                  for path, _ in detailed_treatment_paths()),
-        )
-        return deepcopy(self.payload) | {
-            "schema": DETAILED_POLICY_SCHEMA, "calculation_version": "synthetic-arithmetic-v3",
-            "household_costs": {"discount_mode": "VERIFIED_PER_STUDENT_AMOUNTS"},
-            "detailed_treatment": detailed_treatment_payload(treatment),
-            "detailed_treatment_sha256": detailed_treatment_digest(treatment),
-        }
-
     def test_staged_publication_is_explicit_and_holds_existing_assessment_path(self):
         payload = self.staged_detailed_payload()
         prior_assessment = self.assess()
@@ -545,6 +599,18 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
 
     @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True)
     def test_staged_detailed_answers_are_encrypted_and_pinned_on_first_save(self):
+        self._check_policy_bound_save_resume(self.staged_detailed_payload())
+
+    @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True, JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True)
+    def test_restricted_geographic_questionnaire_retains_original_policy_on_resume(self):
+        from .test_restricted_service_adapters import RestrictedGateway
+
+        with RestrictedGateway(self) as gateway:
+            self._check_policy_bound_save_resume(self._geographic_policy_payload())
+        self.assertEqual([name for name, _ in gateway.calls if name != "lock_authority"],
+                         ["policy_publish", "policy_publish"])
+
+    def _check_policy_bound_save_resume(self, payload):
         from jireh.schools.models import Household
         from .detailed_financial_profile import PROFILE_VERSION
         from .services import get_or_create_annual_draft
@@ -555,7 +621,7 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         )
         from .models import SyntheticQuestionnaireDraft
 
-        record = self.next_policy(self.staged_detailed_payload())
+        record = self.next_policy(payload)
         user = get_user_model().objects.create_user(username="fictional-detailed-stage-parent")
         household = Household.objects.create(school_id=self.scope["school_id"], name="Fictional staged household")
         HouseholdAccess.objects.create(household=household, user=user)
@@ -568,6 +634,10 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             draft = get_or_create_annual_draft(**scope)
             record_collection_consent(**scope, action_id=uuid4(), use_affirmed=True, use_version=USE_CONSENT_VERSION)
             policy = _policy_for_draft(draft, key, self.policy)
+            from jireh.schools.workspace_financial_profile import profile_enabled
+            self.assertTrue(profile_enabled(policy, draft=draft))
+            with override_settings(JIREH_FINANCIAL_FIXTURE_SCOPES=()):
+                self.assertFalse(profile_enabled(policy, draft=draft))
             self.assertEqual(policy.revision_id, str(record.pk))
             args = dict(**scope, key=key, expected_revision=0, catalog=self.catalog, policy=policy, answers=profile)
             with self.assertRaises(QuestionnaireValidationError):
@@ -575,6 +645,8 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             with self.assertRaises(QuestionnaireValidationError):
                 save_fictional_questionnaire(**(args | {"answers": profile | {"income": self.answers["income"]}}))
             self.assertEqual(save_fictional_questionnaire(**args), 1)
+            with self.assertRaisesRegex(QuestionnaireValidationError, "questionnaire_revision_conflict"):
+                save_fictional_questionnaire(**args)
             saved = SyntheticQuestionnaireDraft.objects.get(application=draft)
             self.assertNotIn(b"1234567", bytes(saved.ciphertext))
             decoded, binding = _decode_snapshot(saved, draft, key)
@@ -857,58 +929,6 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
                        JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE=True)
     def test_geographic_reference_tax_policy_drives_assessment_and_award(self):
         self._exercise_detailed_submission(geographic=True, successor=True, typed_tax=True, reference_tax=True)
-
-    def _geographic_policy_payload(self, *, children=2, reference_tax=False):
-        from .detailed_financial_treatment import (
-            detailed_treatment_digest, detailed_treatment_from_payload, detailed_treatment_payload,
-        )
-        from .geographic_need import (
-            ExpenseCategory, GeographicAllowance, GeographicAllowanceBreakdown, GeographicNeedPolicy,
-            allowance_breakdown_digest, geographic_policy_digest, geographic_policy_payload,
-        )
-        from .hud_safmr import (
-            FY2027_DATASET_VERSION, FY2027_DEMO_SHA256, FY2027_NORMALIZED_SCHEMA, FY2027_WORKBOOK_SHA256,
-        )
-        from .regional_need import FictionalGraduatedNeedPolicy, IncomeContributionBracket
-
-        housing = GeographicAllowance(FY2027_DATASET_VERSION, FY2027_DEMO_SHA256, 1824000,
-            (ExpenseCategory.BASIC_UTILITIES, ExpenseCategory.SHELTER))
-        food = GeographicAllowance("fictional-food-v1", "a" * 64, 1200000, (ExpenseCategory.FOOD_AT_HOME,))
-        breakdown = GeographicAllowanceBreakdown("METRO38300M38300", 2, children, (housing, food))
-        total = ["METRO38300M38300", 2, children, 3024000]
-        from .submitted_geographic_policy import REFERENCE_TAX_TERMS_VERSION
-
-        terms = GeographicNeedPolicy(
-            str(self.scope["school_id"]), str(self.scope["academic_year_id"]),
-            REFERENCE_TAX_TERMS_VERSION if reference_tax else "fictional-geographic-policy-benchmark",
-            date(2026, 10, 1), date(2027, 7, 1),
-            FictionalGraduatedNeedPolicy("fictional-aggregate-v1", 2027,
-                digest(["fictional-aggregate-v1", 2027, [total]]), 0, "HALF_UP",
-                "fictional-marginal-v1", (IncomeContributionBracket(0, None, 1000),)),
-            0, allowance_breakdown_digest((breakdown,)), (ExpenseCategory.FEDERAL_INCOME_TAX,), (),
-        )
-        staged = self.staged_detailed_payload()
-        treatment = detailed_treatment_from_payload(staged["detailed_treatment"],
-            expected_sha256=staged["detailed_treatment_sha256"], school_id=str(self.scope["school_id"]),
-            academic_year_id=str(self.scope["academic_year_id"]))
-        # Test-only policy exercises nonzero balances without admitting
-        # retirement assets or changing the distributed demonstration.
-        selected = {"assets.checking": "ASSET", "assets.savings": "ASSET", "debts.credit_cards": "LIABILITY"}
-        treatment = replace(treatment, fields=tuple(replace(field, disposition=selected.get(
-            field.path, field.disposition)) for field in treatment.fields))
-        return staged | {
-            "detailed_treatment": detailed_treatment_payload(treatment),
-            "detailed_treatment_sha256": detailed_treatment_digest(treatment),
-            "schema": "synthetic-submitted-aid-policy-v4",
-            "calculation_version": "fictional-geographic-need-v1",
-            "geographic": {
-                "terms": geographic_policy_payload(terms), "terms_sha256": geographic_policy_digest(terms),
-                "housing": {"bedrooms": 2, "dataset_version": FY2027_DATASET_VERSION,
-                    "dataset_schema": FY2027_NORMALIZED_SCHEMA,
-                    "workbook_sha256": FY2027_WORKBOOK_SHA256, "extract_sha256": FY2027_DEMO_SHA256},
-                "aggregate_rows": [total], "components": [json.loads(json.dumps(asdict(breakdown)))],
-            },
-        }
 
     @override_settings(JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE=True)
     def test_successor_publication_rejects_disabled_profile_and_substituted_dataset(self):
@@ -3001,3 +3021,33 @@ class SubmittedAidPostgresTests(SubmittedAidFixtureMixin, TransactionTestCase):
                 inserted = True
         self.assertFalse(inserted, "A retired policy must fail at decision insertion.")
         self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+
+
+@skipUnless(connection.vendor == "postgresql", "Requires the actual restricted PostgreSQL customer login")
+@override_settings(**_SETTINGS)
+class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAidFixtureMixin, TransactionTestCase):
+    def setUp(self):
+        self.setUpTestData()
+        super().setUp()
+
+    def test_customer_login_publishes_detailed_and_geographic_revisions(self):
+        from psycopg.errors import CheckViolation
+        from psycopg.types.json import Jsonb
+
+        sql = "SELECT public.jireh_restricted_policy_publish_v1(%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+        for revision, payload in enumerate((self.staged_detailed_payload(), self._geographic_policy_payload()), 2):
+            identity, action = uuid4(), uuid4()
+            args = (identity, action, self.fixture["director_a"].pk, self.scope["school_id"],
+                    self.scope["academic_year_id"], self.plan.pk, revision - 1,
+                    f"restricted-fictional-v{revision}", Jsonb(payload))
+            with self.customer_connection() as customer:
+                self.assertEqual(customer.execute("SELECT current_user, session_user").fetchone(),
+                                 (self.customer_role, self.customer_role))
+                self.assertEqual(customer.execute(sql, args).fetchone(), (identity,))
+                self.assertEqual(customer.execute(sql, args).fetchone(), (identity,))
+            row = SyntheticAidPolicyRevision.objects.get(pk=identity)
+            self.assertEqual((row.revision, row.policy_payload, row.policy_sha256),
+                             (revision, payload, policy_digest(payload)))
+            with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+                customer.execute(sql, (uuid4(), uuid4(), *args[2:]))
+        self.assertEqual(SyntheticAidPolicyRevision.objects.count(), 3)

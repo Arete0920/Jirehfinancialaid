@@ -341,10 +341,10 @@ def _validate_detailed_policy_scope(payload, school_id, year_id, *, writing=Fals
         return
     published_detailed_treatment(payload, school_id=school_id, academic_year_id=year_id)
     if writing:
-        from jireh.runtime.restricted_admission import restricted_profile_requested
+        from jireh.runtime.restricted_admission import restricted_profile_available, restricted_profile_requested
 
-        if (restricted_profile_requested()
-                or getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is not True):
+        if (getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is not True
+                or (restricted_profile_requested() and not restricted_profile_available("customer"))):
             fail("detailed_policy_publication_held")
         if schema == GEOGRAPHIC_POLICY_SCHEMA:
             from .submitted_geographic_policy import published_geographic_basis

@@ -1,11 +1,13 @@
 """Prepared SQL/source checks; no PostgreSQL or persistent runtime proof."""
 import ast
 import json
+from importlib import import_module
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 import re
 import unittest
+from unittest.mock import Mock
 
 import test_restricted_transitions as catalog_fixtures
 from jireh.runtime import restricted_sql
@@ -35,18 +37,27 @@ class PackagedSqlSourceTests(unittest.TestCase):
 
     def test_installer_uses_current_policy_and_assessment_migration_validators(self):
         manifest = restricted_sql.manifest()
-        for name in ("jireh_sub_aid_policy_valid", "jireh_sub_aid_policy_guard", "jireh_sub_assessment_result_valid"):
+        migration = import_module("jireh.financial_aid.migrations.0030_geographic_policy_admission")
+        editor = Mock()
+        editor.connection.vendor = "postgresql"
+        migration.install_guards(None, editor)
+        self.assertEqual(editor.execute.call_count, 3)
+        for call in editor.execute.call_args_list:
+            sql = call.args[0]
+            name = re.search(r"CREATE OR REPLACE FUNCTION (\w+)\(", sql).group(1)
             routine = next(row for row in restricted_sql.routines() if row.name == name)
             provenance = manifest["guard_source_provenance"][routine.signature]
-            source = (Path(__file__).resolve().parents[1] / provenance["source_file"]).read_bytes()
-            self.assertEqual(sha256(source).hexdigest(), manifest["source_files"][provenance["source_file"]])
-            assignment = next(node for node in ast.parse(source).body if isinstance(node, ast.Assign)
-                and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "FORWARD_GUARD")
-            sql = ast.literal_eval(assignment.value)
-            original = re.search(r"CREATE OR REPLACE FUNCTION " + name
-                + r"\([^)]*\)\s*RETURNS\b.*?\$body\$(.*?)\$body\$ LANGUAGE plpgsql;", sql, re.S).group(1)
+            path = Path(migration.__file__)
+            self.assertEqual(provenance["source_file"], path.relative_to(Path(__file__).resolve().parents[1]).as_posix())
+            self.assertEqual(sha256(path.read_bytes()).hexdigest(), manifest["source_files"][provenance["source_file"]])
+            original = sql.split("$body$")[1]
             self.assertEqual(sha256(original.encode()).hexdigest(), provenance["original_source_sha256"])
-            self.assertEqual(routine.body.replace("public.", ""), original)
+            expected = original
+            if name == "jireh_sub_aid_policy_guard":
+                direct_only = "IF current_user <> session_user\n           OR terms->>"
+                self.assertEqual(original.count(direct_only), 1)
+                expected = original.replace(direct_only, "IF terms->>")
+            self.assertEqual(routine.body.replace("public.", ""), expected)
 
     def test_detailed_sql_catalog_matches_every_python_treatment_path(self):
         from jireh.financial_aid.detailed_financial_treatment import detailed_treatment_paths

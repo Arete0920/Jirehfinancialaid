@@ -15,15 +15,14 @@ from jireh.financial_aid.questionnaire_validation import QuestionnaireValidation
 
 
 def profile_enabled(policy, *, draft=None):
-    if restricted_profile_requested():
-        return False
     if policy.detailed_treatment_sha256 is not None:
         from jireh.runtime.customer_financial_policy import financial_scope_allowed
 
         return (draft is not None
                 and getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is True
                 and financial_scope_allowed(draft.school_id, draft.household_id, draft.academic_year_id))
-    return (getattr(settings, "JIREH_DETAILED_PROFILE_REHEARSAL", False) is True
+    return (not restricted_profile_requested()
+            and getattr(settings, "JIREH_DETAILED_PROFILE_REHEARSAL", False) is True
             and settings.ROOT_URLCONF in ("jireh.schools.demo_urls", "jireh.schools.customer_workspace_urls")
             and policy.revision_id is None)
 

@@ -117,6 +117,17 @@ admitting this source version: its two validator fingerprints differ. Downgrade
 refuses retained V2 policy or assessment history; recover a matching encrypted
 backup in an isolated target instead.
 
+The restricted customer profile admits detailed V3 and geographic V4 policy
+publication through the existing authorized journal operation, and encrypted
+save/resume under the exact published school/year policy. Apply the current
+migrations and reinstall the source-pinned SQL boundary before admitting this
+profile: the policy validator, scope guard, and result validator have changed.
+The mounted scope guard permits the protected journal operation but retains the
+original geographic terms, school/year and effective-period checks. Detailed
+submission, private evidence review, geographic assessment and awards remain
+held in the restricted profile. Direct financial fixtures and legacy submitted
+history are not substitutes for those outstanding admission steps.
+
 The customer storage factory reuses `LocalEncryptedClamdBackend` and
 `ClamdInstreamScanner` with the existing 4096-byte fictional-document bound.
 It does not generate encryption keys, create a temporary document root, or use
