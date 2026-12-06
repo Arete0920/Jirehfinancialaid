@@ -1278,6 +1278,49 @@ def read_submitted_aid_fixture_choices(*, user, school_id, academic_year_id, app
                 (school_id, academic_year_id, application_id, original.pk)]
 
 
+def _reference_tax_assessment_offer(original, state, head, user):
+    """Discover a server-derived, ready fictional assessment for this reviewer.
+
+    No submitted monetary inputs are accepted by the form. The writer still
+    authenticates the receipt and the selected fixture in its own transaction.
+    """
+    from .submitted_geographic_policy import reference_tax_treatment_selected
+    from .synthetic_tax_wage_receipts import read_submitted_tax_review_panel
+    from .tax_wage_reconciliation import TaxWageReconciliationError
+
+    if not reference_tax_treatment_selected(head.policy_payload):
+        return None
+    app = original.application
+    scope = dict(user=user, school_id=app.school_id, academic_year_id=app.academic_year_id,
+                 application_id=app.pk)
+    try:
+        _require_geographic_persistence()
+        case, receipt = read_submitted_tax_review_panel(**scope, source_version=state["version"])
+        if receipt is None or receipt.policy_id != head.pk:
+            return None
+        basis = prepare_submitted_geographic_tax_basis(**scope, source_version=state["version"],
+            policy_id=head.pk, receipt_id=receipt.receipt_id)
+    except (SubmittedAidError, TaxWageReconciliationError, PermissionDenied, Http404):
+        return None
+    options = []
+    for choice in read_submitted_aid_fixture_choices(**scope):
+        if choice["policy_id"] != head.pk or choice["source_version"] != state["version"]:
+            continue
+        try:
+            candidate = preview_submitted_geographic_assessment(**scope,
+                expected_source_version=state["version"], policy_id=head.pk, fixture_id=choice["fixture_id"],
+                expected_fixture_revision=choice["fixture_revision"],
+                expected_fixture_digest=choice["fixture_digest"], monetary_basis=basis)
+        except (SubmittedAidError, PermissionDenied, Http404):
+            continue
+        if candidate.result["ready"] is True:
+            options.append(choice | {"fixture_id": str(choice["fixture_id"]), "policy_id": str(choice["policy_id"])})
+    if not options:
+        return None
+    return {"receipt_id": str(receipt.receipt_id), "review_digest": case.review_digest,
+            "tax_year": basis.reference_tax_review.tax_year, "fixtures": options}
+
+
 def _assessment_blocker(original, state, head, key):
     """Advertise the same scoped financial basis that the write service accepts."""
     if state["withdrawn"]:
@@ -1342,6 +1385,7 @@ def _case_projection(original, user, key, *, director):
     assessment_authorized = bool(writable and separate and not state["withdrawn"]
         and aid_authorized(user, app.school_id, PERMISSIONS["assess"]))
     geographic_admission = None
+    reference_tax_assessment = None
     if head is not None and head.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA and not state["withdrawn"]:
         unavailable_reason = "submitted_aid_geographic_review_pending"
         if director:
@@ -1351,6 +1395,10 @@ def _case_projection(original, user, key, *, director):
                 unavailable_reason = str(error)
             else:
                 unavailable_reason = "submitted_aid_geographic_financial_evidence_required"
+                if assessment_authorized:
+                    reference_tax_assessment = _reference_tax_assessment_offer(original, state, head, user)
+                    if reference_tax_assessment is not None:
+                        unavailable_reason = None
     else:
         unavailable_reason = _assessment_blocker(original, state, head, key)
     can_assess = assessment_authorized and unavailable_reason is None
@@ -1376,7 +1424,9 @@ def _case_projection(original, user, key, *, director):
             buckets.append({"bucket": bucket, "recommendation_cents": recommendations.get(bucket), "decision": decision,
                 "amount_cents": decision.amount_cents if decision else None, "revision": decision.revision if decision else 0,
                 "can_decide": bool(decide and latest and latest["current"] and latest["ready"]
-                                   and (unavailable_reason is None or geographic_decision_ready)), "can_release": can_release})
+                                   and (geographic_decision_ready if latest["policy"].policy_payload["schema"]
+                                        == GEOGRAPHIC_POLICY_SCHEMA else unavailable_reason is None)),
+                "can_release": can_release})
         students.append({name: child[name] for name in ("selection_id", "student_id", "first_name", "last_name")} | {"buckets": buckets})
     current_ids = {row.pk for row in rows}
     history = []
@@ -1421,6 +1471,7 @@ def _case_projection(original, user, key, *, director):
     return {"original_submission": original, "source_version": state["version"], "withdrawn": state["withdrawn"],
         "geographic_summary": geographic_summary, "residence_review_source": residence_review_source,
         "geographic_policy_admission": geographic_admission if director else None,
+        "reference_tax_assessment": reference_tax_assessment if director else None,
         "current_policy": head, "assessment": latest, "assessments": assessments, "students": students,
         "approved_total_cents": sum(row.amount_cents for row in rows),
         "recommended_total_cents": latest["totals"]["recommendation_cents"] if latest and latest["current"] else None,
