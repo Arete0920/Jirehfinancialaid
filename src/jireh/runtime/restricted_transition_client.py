@@ -39,8 +39,9 @@ def _execute(name, values):
              and connection.in_atomic_block is True)
     operation = _OPERATIONS[name]
     _require(len(values) == len(operation.argument_types))
-    nullable = {("submit", 9), ("amend_propose", 6)}
-    zero_revisions = {("need_decide", 3), ("policy_publish", 6), ("student_decide", 7)}
+    nullable = {("submit", 9), ("amend_propose", 6), ("private_contributor_collect_read", 10)}
+    zero_revisions = {("need_decide", 3), ("policy_publish", 6), ("student_decide", 7),
+                      ("private_contributor_collect_append", 12)}
     encoded = list(values)
     for index, (value, kind) in enumerate(zip(values, operation.argument_types)):
         if value is None:
@@ -56,7 +57,8 @@ def _execute(name, values):
         elif kind == "bytea":
             maximum = 262172 if name in ("assessment_append", "geographic_assessment_append") else (
                 65564 if (name, index) in (("submit", 10), ("amend_propose", 9)) else (
-                    32796 if (name, index) in (("amend_propose", 8), ("tax_review_append", 7)) else 16412))
+                    32796 if (name, index) in (("amend_propose", 8), ("tax_review_append", 7),
+                                                ("private_contributor_collect_append", 13)) else 16412))
             _require(type(value) is bytes and 29 <= len(value) <= maximum)
         elif kind == "text":
             if name == "redeem_household":
@@ -73,6 +75,8 @@ def _execute(name, values):
                 _require(type(value) is str and _VERSION.fullmatch(value) is not None)
             elif name == "student_decide":
                 _require(type(value) is str and value in ("need", "mission", "marketing", "merit", "hardship"))
+            elif name in ("private_contributor_collect_read", "private_contributor_collect_append") and index == 8:
+                _require(type(value) is str and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value) is not None)
             elif name == "private_contributor_review_append" and index == 6:
                 _require(type(value) is str and value in ("VERIFIED", "NEEDS_CORRECTION"))
             else:
@@ -116,6 +120,20 @@ def redeem_household(*, actor_id, school_id, household_id, invitation_token, mai
 
 def private_contributor_hold(*, actor_id, application_id):
     return _execute("private_contributor_hold", (actor_id, application_id))
+
+
+def private_contributor_collect_read(*, actor_id, application_id, grant_id, member_id, questionnaire_revision,
+                                     grant_sha256, policy_sha256, reporting_year, balance_date, expires_at, action_id):
+    return _execute("private_contributor_collect_read", (actor_id, application_id, grant_id, member_id,
+        questionnaire_revision, grant_sha256, policy_sha256, reporting_year, balance_date, expires_at, action_id))
+
+
+def private_contributor_collect_append(*, actor_id, application_id, grant_id, member_id, questionnaire_revision,
+                                       grant_sha256, policy_sha256, reporting_year, balance_date, expires_at,
+                                       action_id, evidence_id, expected_revision, ciphertext):
+    return _execute("private_contributor_collect_append", (actor_id, application_id, grant_id, member_id,
+        questionnaire_revision, grant_sha256, policy_sha256, reporting_year, balance_date, expires_at,
+        action_id, evidence_id, expected_revision, ciphertext))
 
 
 def private_contributor_review_list(*, actor_id, application_id):

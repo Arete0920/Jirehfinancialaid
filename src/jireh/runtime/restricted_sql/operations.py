@@ -1328,4 +1328,117 @@ BEGIN
 END;
 """))
 
+
+# The trusted application authenticates the protected manifest and encrypted draft.
+# These routines independently serialize and validate the relational binding.
+_COLLECTION_ARGUMENTS = (
+    ("p_actor_id", "integer"), ("p_application_id", "uuid"), ("p_grant_id", "uuid"),
+    ("p_member_id", "uuid"), ("p_questionnaire_revision", "integer"), ("p_grant_sha256", "text"),
+    ("p_policy_sha256", "text"), ("p_reporting_year", "integer"), ("p_balance_date", "text"),
+    ("p_expires_at", T),
+)
+_COLLECTION_SCOPE = r"""
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=p_application_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor collection unavailable';
+    END IF;
+    PERFORM 1 FROM public.schools_school WHERE id=v_app.school_id AND is_active FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor collection unavailable';
+    END IF;
+    PERFORM 1 FROM public.auth_user u WHERE u.id=p_actor_id AND u.is_active AND NOT u.is_staff AND NOT u.is_superuser
+      AND NOT EXISTS (SELECT 1 FROM public.auth_user_groups x WHERE x.user_id=u.id)
+      AND NOT EXISTS (SELECT 1 FROM public.auth_user_user_permissions x WHERE x.user_id=u.id)
+      AND NOT EXISTS (SELECT 1 FROM public.schools_schoolstaffaccess x WHERE x.user_id=u.id AND x.is_active)
+      AND NOT EXISTS (SELECT 1 FROM public.schools_householdaccess x
+        WHERE x.user_id=u.id AND x.household_id=v_app.household_id AND x.is_active)
+      FOR UPDATE OF u;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor collection unavailable';
+    END IF;
+    PERFORM 1 FROM public.financial_aid_aidapplication a
+      JOIN public.schools_household h ON h.id=a.household_id AND h.school_id=a.school_id AND h.is_active
+      JOIN public.schools_academicyear y ON y.id=a.academic_year_id AND y.school_id=a.school_id
+      WHERE a.id=v_app.id AND a.school_id=v_app.school_id AND a.household_id=v_app.household_id
+        AND a.academic_year_id=v_app.academic_year_id AND a.status='DRAFT' FOR UPDATE OF a;
+    IF NOT FOUND OR p_expires_at IS NULL OR p_expires_at<=pg_catalog.clock_timestamp()
+       OR p_grant_id IS NULL OR p_grant_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_member_id IS NULL OR p_member_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_questionnaire_revision IS NULL OR p_questionnaire_revision<1
+       OR p_grant_sha256 IS NULL OR p_grant_sha256 !~ '^[0-9a-f]{64}$'
+       OR p_policy_sha256 IS NULL OR p_policy_sha256 !~ '^[0-9a-f]{64}$'
+       OR p_reporting_year IS NULL OR p_reporting_year NOT BETWEEN 1900 AND 9998
+       OR p_balance_date IS NULL OR p_balance_date !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+       OR NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticquestionnairedraft q
+          WHERE q.application_id=v_app.id AND q.revision=p_questionnaire_revision)
+       OR NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticaidpolicyrevision p
+          WHERE p.school_id=v_app.school_id AND p.academic_year_id=v_app.academic_year_id
+            AND p.policy_sha256=p_policy_sha256)
+       OR EXISTS (SELECT 1 FROM public.financial_aid_syntheticcontributorevidence e
+          WHERE e.grant_id=p_grant_id AND ROW(e.application_id,e.actor_user_id,e.member_id,e.questionnaire_revision,
+              e.grant_sha256,e.policy_sha256,e.reporting_year,e.balance_date)
+            IS DISTINCT FROM ROW(v_app.id,p_actor_id,p_member_id,p_questionnaire_revision,
+              p_grant_sha256::varchar,p_policy_sha256::varchar,p_reporting_year,p_balance_date::varchar)) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor collection unavailable';
+    END IF;
+"""
+_COLLECTION_WIRE = r"""
+    pg_catalog.jsonb_build_object('id',e.id,'application_id',e.application_id,'actor_user_id',e.actor_user_id,
+        'grant_id',e.grant_id,'member_id',e.member_id,'action_id',e.action_id,
+        'questionnaire_revision',e.questionnaire_revision,'revision',e.revision,'grant_sha256',e.grant_sha256,
+        'policy_sha256',e.policy_sha256,'reporting_year',e.reporting_year,'balance_date',e.balance_date,
+        'ciphertext_hex',pg_catalog.encode(e.ciphertext,'hex'))
+"""
+
+OPERATIONS.append(operation("private_contributor_collect_read", (*_COLLECTION_ARGUMENTS, ("p_action_id", "uuid")),
+    "DECLARE v_app public.financial_aid_aidapplication; v_latest jsonb; v_prior jsonb;\nBEGIN\n"
+    + _COLLECTION_SCOPE + "SELECT " + _COLLECTION_WIRE + r"""
+      INTO v_latest FROM public.financial_aid_syntheticcontributorevidence e
+      WHERE e.grant_id=p_grant_id ORDER BY e.revision DESC LIMIT 1;
+    SELECT """ + _COLLECTION_WIRE + r"""
+      INTO v_prior FROM public.financial_aid_syntheticcontributorevidence e
+      WHERE e.grant_id=p_grant_id AND e.action_id=p_action_id;
+    RETURN pg_catalog.jsonb_build_object('receipt',pg_catalog.jsonb_build_object('latest',v_latest,'prior',v_prior));
+END;
+""", "jsonb"))
+
+OPERATIONS.append(operation("private_contributor_collect_append", (*_COLLECTION_ARGUMENTS, ("p_action_id", "uuid"),
+    ("p_evidence_id", "uuid"), ("p_expected_revision", "integer"), ("p_ciphertext", "bytea")),
+    r"""
+DECLARE v_app public.financial_aid_aidapplication; v_prior record; v_revision integer; v_now timestamptz;
+BEGIN
+""" + _COLLECTION_SCOPE + r"""
+    IF p_action_id IS NULL OR p_action_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_evidence_id IS NULL OR p_evidence_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_expected_revision IS NULL OR p_expected_revision<0 OR p_expected_revision>=2147483647
+       OR p_ciphertext IS NULL OR pg_catalog.octet_length(p_ciphertext) NOT BETWEEN 29 AND 32796 THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor collection unavailable';
+    END IF;
+    SELECT id,grant_id,revision,ciphertext INTO v_prior
+      FROM public.financial_aid_syntheticcontributorevidence WHERE action_id=p_action_id;
+    IF FOUND THEN
+        IF ROW(v_prior.id,v_prior.grant_id,v_prior.revision,v_prior.ciphertext)
+           IS DISTINCT FROM ROW(p_evidence_id,p_grant_id,p_expected_revision+1,p_ciphertext) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor collection conflict';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    SELECT coalesce(max(revision),0) INTO v_revision
+      FROM public.financial_aid_syntheticcontributorevidence WHERE grant_id=p_grant_id;
+    IF v_revision IS DISTINCT FROM p_expected_revision THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor collection conflict';
+    END IF;
+    v_now:=pg_catalog.clock_timestamp();
+    IF p_expires_at<=v_now THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor collection unavailable';
+    END IF;
+    INSERT INTO public.financial_aid_syntheticcontributorevidence
+      (id,created_at,updated_at,application_id,actor_user_id,grant_id,member_id,action_id,
+       questionnaire_revision,revision,grant_sha256,policy_sha256,reporting_year,balance_date,ciphertext)
+      VALUES(p_evidence_id,v_now,v_now,v_app.id,p_actor_id,p_grant_id,p_member_id,p_action_id,
+       p_questionnaire_revision,p_expected_revision+1,p_grant_sha256,p_policy_sha256,p_reporting_year,p_balance_date,p_ciphertext);
+    RETURN p_evidence_id;
+END;
+"""))
+
 OPERATIONS = tuple(OPERATIONS)

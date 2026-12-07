@@ -209,7 +209,7 @@ class RestrictedRedemptionPostgresTests(RestrictedPostgresLoginMixin, Transactio
                 self.journal_role, "public.financial_aid_syntheticcontributorevidence", "application_id",
                 self.journal_role, "public.financial_aid_syntheticcontributorevidence", "ciphertext",
                 self.journal_role, "public.financial_aid_syntheticcontributorevidence", "action_id"))
-            self.assertEqual(cursor.fetchone(), (True, True, False))
+            self.assertEqual(cursor.fetchone(), (True, True, True))
 
     def test_restricted_customer_login_has_no_private_evidence_access(self):
         self.assertEqual(set(HTTP_PRIVATE_TABLES), {

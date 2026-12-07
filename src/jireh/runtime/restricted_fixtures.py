@@ -165,7 +165,7 @@ def _manifest(raw, scopes):
         value = json.loads(raw.decode("utf-8"), object_pairs_hook=_object, parse_constant=_constant)
         names = ("schema", "submitted_aid", "saved_need", "legacy_income_review")
         if type(value) is dict:
-            names += tuple(name for name in ("tax_wage", "contributor_grants") if name in value)
+            names += tuple(name for name in ("tax_wage", "contributor_grants", "contributor_collection") if name in value)
         _exact(value, names)
         if (value["schema"] != MANIFEST_SCHEMA or type(value["submitted_aid"]) is not list
                 or len(value["submitted_aid"]) > MAX_FIXTURES
@@ -190,8 +190,11 @@ def _manifest(raw, scopes):
                     or re.fullmatch(r"[0-9a-f]{64}", row["sha256"]) is None
                     or not compare_digest(sha256(encoded).hexdigest(), row["sha256"])):
                 _invalid()
-        return (value, saved, _tax_pack(value.get("tax_wage"), scopes),
-                _contributor_grants(value.get("contributor_grants", []), scopes))
+        grants = _contributor_grants(value.get("contributor_grants", []), scopes)
+        collection = value.get("contributor_collection", False)
+        if type(collection) is not bool or (collection and not grants):
+            _invalid()
+        return value, saved, _tax_pack(value.get("tax_wage"), scopes), grants
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, UnicodeError):
         raise RuntimeConfigurationError(_ERROR) from None
 
@@ -299,6 +302,7 @@ class _LoadedFixtures:
     legacy_income_review: bool
     tax_wage_pack: object
     contributor_grants: tuple
+    contributor_collection: bool
 
 
 @lru_cache(maxsize=4)
@@ -319,7 +323,8 @@ def _typed_manifest(raw, scopes):
             fixtures.append(fixture)
         return _LoadedFixtures(tuple(fixtures), None if saved is None else SavedNeedFixture(*saved),
                                value["legacy_income_review"], tax_pack,
-                               tuple(ContributorFixtureGrant(*grant) for grant in contributor_grants))
+                               tuple(ContributorFixtureGrant(*grant) for grant in contributor_grants),
+                               value.get("contributor_collection", False))
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, UnicodeError):
         raise RuntimeConfigurationError(_ERROR) from None
 
@@ -340,6 +345,7 @@ def fixture_settings(config):
         "JIREH_SYNTHETIC_TAX_WAGE_PACK": loaded.tax_wage_pack,
         "JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE": bool(loaded.contributor_grants),
         "JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS": loaded.contributor_grants,
+        "JIREH_SYNTHETIC_CONTRIBUTOR_COLLECTION_ACCEPTANCE": loaded.contributor_collection,
     }
 
 

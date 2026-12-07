@@ -154,15 +154,23 @@ reviewed reference-year tax treatment can use the live tax and residence
 receipts for a preview or persisted assessment. The assessment journal checks
 both receipts and holds cases with unresolved contributor evidence. Reinstall
 the reviewed SQL boundary to admit the new assessment routine and result pin.
-An optional `contributor_grants` array identifies which existing private evidence
+An optional `contributor_grants` array identifies private fictional evidence
 an authorized director may review. Each entry binds a grant and user to the
 school, household, academic year, application, declared member, questionnaire
-revision and UTC expiration. Restricted review discovers current evidence and
-appends the result through scoped journal routines. Both HTTP roles retain raw
-private-table denials. A reviewed receipt keeps the independent reconciliation
-hold in place until policy reconciliation is implemented.
-Detailed corrections, restricted contributor collection and geographic awards
-remain held. Actual-login and target acceptance are separate gates.
+revision and UTC expiration. The separate optional boolean
+`contributor_collection` defaults to false and requires a nonempty validated
+grant registry when true. Review-only manifests remain review-only.
+Collection uses the existing independent contributor authentication and
+encrypted profile service. The trusted application validates the manifest,
+declared member and encrypted questionnaire/policy; fixed journal routines
+serialize the relational case, require a current nonprivileged account,
+unexpired grant context and current questionnaire revision, and bind every
+stored row to its grant and policy. The journal does not independently
+authenticate the filesystem manifest. Both HTTP roles retain raw private-table
+denials. No private amount is aggregated, and a reviewed receipt keeps the
+independent reconciliation hold in place until policy reconciliation is
+implemented. Detailed corrections and geographic awards remain held.
+Actual-login and target acceptance are separate gates.
 
 The customer storage factory reuses `LocalEncryptedClamdBackend` and
 `ClamdInstreamScanner` with the existing 4096-byte fictional-document bound.
