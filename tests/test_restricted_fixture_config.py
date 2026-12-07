@@ -281,5 +281,65 @@ assert getattr(settings, "JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES", None) is None
 ''', surface="operator")
 
 
+    def test_tax_pack_is_scoped_digest_bound_and_inactive(self):
+        scope = self.fixture.scope
+        fixture = {"school_id": scope[0], "household_id": scope[1], "academic_year_id": scope[2],
+            "application_id": "55555555-5555-4555-8555-555555555555", "tax_year": 2025,
+            "units": [{"status": "SINGLE", "member_ids": ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"],
+                "w2_box1_cents": [[4567890]], "return_values": {"line1a_cents": 4567900,
+                    "line8_cents": 0, "line9_cents": 4567900, "line10_cents": 0, "line11a_cents": 4567900},
+                "schedule1": {"line3_cents": 0, "line5_cents": 0, "line10_cents": 0, "line26_cents": 0},
+                "schedule_c_net_cents": 0, "schedule_e_pass_through_cents": 0,
+                "payment_return": None, "w2_box2_cents": None, "amendment": None, "amendment_pending": False}],
+            "exceptions": []}
+
+        def envelope(value):
+            return self.manifest() | {"tax_wage": {"fixture": value, "sha256": sha256(canonical(value)).hexdigest()}}
+
+        self.write(envelope(fixture))
+        self.fixture.read()
+        self.assert_startup('''
+from dataclasses import replace
+from uuid import UUID
+from jireh.financial_aid.synthetic_tax_income import FictionalTaxIncomePack, valid_income_pack
+pack = settings.JIREH_SYNTHETIC_TAX_WAGE_PACK
+assert type(pack) is FictionalTaxIncomePack and valid_income_pack(pack)
+assert pack.tax_year == 2025 and pack.units[0].w2_box1_cents == ((4567890,),)
+assert pack.application_id == UUID("55555555-5555-4555-8555-555555555555")
+assert restricted_profile_configured("customer")
+assert settings.JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE is False
+settings.JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE = True
+assert not restricted_profile_configured("customer")
+settings.JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE = False
+settings.JIREH_SYNTHETIC_TAX_WAGE_PACK = replace(pack, tax_year=2024)
+assert not restricted_profile_configured("customer")
+''')
+        cases = [envelope(fixture | {"unexpected": True}), envelope(fixture | {"tax_year": 2024}),
+                 envelope(fixture | {"tax_year": True}), envelope(fixture | {"units": "invalid"}),
+                 envelope(fixture | {"household_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"}),
+                 envelope(fixture | {"application_id": "00000000-0000-0000-0000-000000000000"}),
+                 envelope(fixture | {"units": []}), envelope(fixture | {"exceptions": [{}]}),
+                 envelope(fixture | {"units": fixture["units"] * 2}), envelope(fixture | {"units": [None]})]
+        for field, invalid in (("status", "UNKNOWN"), ("member_ids", []), ("w2_box1_cents", [[True]]),
+                               ("w2_box1_cents", [[-1]]), ("w2_box1_cents", [[2**63]]),
+                               ("amendment_pending", 1), ("return_values", {}),
+                               ("schedule1", None), ("payment_return", {}), ("amendment", {})):
+            cases.append(envelope(fixture | {"units": [fixture["units"][0] | {field: invalid}]}))
+        bad = envelope(fixture)
+        bad["tax_wage"]["sha256"] = "0" * 64
+        cases.append(bad)
+        for index, value in enumerate(cases):
+            self.write(value)
+            with self.subTest(index=index), self.assertRaises(RuntimeConfigurationError) as error:
+                self.fixture.read()
+            self.assertNotIn(scope[1], str(error.exception))
+        for value in (self.manifest(), self.manifest() | {"tax_wage": None}):
+            self.write(value)
+            self.assert_startup('''
+assert restricted_profile_configured("customer")
+assert settings.JIREH_SYNTHETIC_TAX_WAGE_PACK is None
+assert settings.JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE is False
+''')
+
 if __name__ == "__main__":
     unittest.main()
