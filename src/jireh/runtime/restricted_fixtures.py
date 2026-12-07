@@ -1,5 +1,6 @@
 """Bounded external fictional fixtures, frozen before Django model imports."""
 from dataclasses import dataclass, fields, is_dataclass
+from datetime import datetime, timezone
 from functools import lru_cache
 from hashlib import sha256
 from hmac import compare_digest
@@ -132,14 +133,39 @@ def _tax_pack(row, scopes):
     return pack
 
 
+def _contributor_grants(rows, scopes):
+    if type(rows) is not list or len(rows) > MAX_FIXTURES:
+        _invalid()
+    names = ("grant_id", "user_id", "school_id", "household_id", "academic_year_id",
+             "application_id", "member_id", "questionnaire_revision", "expires_at")
+    grants = []
+    for row in rows:
+        _exact(row, names)
+        school, household, year = _scope(row, scopes)
+        user, revision = row["user_id"], row["questionnaire_revision"]
+        expires = row["expires_at"]
+        if (type(user) is not int or not 0 < user < 2**31 or type(revision) is not int
+                or not 0 < revision < 2**31 or type(expires) is not str
+                or re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", expires) is None):
+            _invalid()
+        grants.append((_identifier(row["grant_id"]), user, school, household, year,
+            _identifier(row["application_id"]), _identifier(row["member_id"]), revision,
+            datetime.fromisoformat(expires).astimezone(timezone.utc)))
+    if (len({grant[0] for grant in grants}) != len(grants)
+            or len({(grant[5], grant[6]) for grant in grants}) != len(grants)
+            or len({(grant[5], grant[1]) for grant in grants}) != len(grants)):
+        _invalid()
+    return tuple(grants)
+
+
 def _manifest(raw, scopes):
     try:
         if type(raw) is not bytes or not 0 < len(raw) <= MAX_MANIFEST_BYTES:
             _invalid()
         value = json.loads(raw.decode("utf-8"), object_pairs_hook=_object, parse_constant=_constant)
         names = ("schema", "submitted_aid", "saved_need", "legacy_income_review")
-        if type(value) is dict and "tax_wage" in value:
-            names += ("tax_wage",)
+        if type(value) is dict:
+            names += tuple(name for name in ("tax_wage", "contributor_grants") if name in value)
         _exact(value, names)
         if (value["schema"] != MANIFEST_SCHEMA or type(value["submitted_aid"]) is not list
                 or len(value["submitted_aid"]) > MAX_FIXTURES
@@ -164,7 +190,8 @@ def _manifest(raw, scopes):
                     or re.fullmatch(r"[0-9a-f]{64}", row["sha256"]) is None
                     or not compare_digest(sha256(encoded).hexdigest(), row["sha256"])):
                 _invalid()
-        return value, saved, _tax_pack(value.get("tax_wage"), scopes)
+        return (value, saved, _tax_pack(value.get("tax_wage"), scopes),
+                _contributor_grants(value.get("contributor_grants", []), scopes))
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, UnicodeError):
         raise RuntimeConfigurationError(_ERROR) from None
 
@@ -271,6 +298,7 @@ class _LoadedFixtures:
     saved_need: object
     legacy_income_review: bool
     tax_wage_pack: object
+    contributor_grants: tuple
 
 
 @lru_cache(maxsize=4)
@@ -278,8 +306,9 @@ def _typed_manifest(raw, scopes):
     # This function is called only after Django has imported every model.
     from jireh.financial_aid.submitted_aid_policy import fixture_digest, fixture_from_json
     from jireh.schools.saved_need_workspace import SavedNeedFixture
+    from .customer_contributor_sessions import ContributorFixtureGrant
 
-    value, saved, tax_pack = _manifest(raw, scopes)
+    value, saved, tax_pack, contributor_grants = _manifest(raw, scopes)
     try:
         fixtures = []
         for row in value["submitted_aid"]:
@@ -289,7 +318,8 @@ def _typed_manifest(raw, scopes):
                 _invalid()
             fixtures.append(fixture)
         return _LoadedFixtures(tuple(fixtures), None if saved is None else SavedNeedFixture(*saved),
-                               value["legacy_income_review"], tax_pack)
+                               value["legacy_income_review"], tax_pack,
+                               tuple(ContributorFixtureGrant(*grant) for grant in contributor_grants))
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, UnicodeError):
         raise RuntimeConfigurationError(_ERROR) from None
 
@@ -308,6 +338,8 @@ def fixture_settings(config):
         "JIREH_RESTRICTED_LEGACY_INCOME_REVIEW": loaded.legacy_income_review,
         "JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE": loaded.tax_wage_pack is not None,
         "JIREH_SYNTHETIC_TAX_WAGE_PACK": loaded.tax_wage_pack,
+        "JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE": bool(loaded.contributor_grants),
+        "JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS": loaded.contributor_grants,
     }
 
 

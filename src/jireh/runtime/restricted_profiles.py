@@ -62,6 +62,8 @@ def profile_settings(config):
         "JIREH_OPERATOR_PREPARATION_ACCEPTANCE": False,
         "JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE": False,
         "JIREH_SYNTHETIC_TAX_WAGE_PACK": None,
+        "JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE": False,
+        "JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS": (),
     })
     enabled = _CUSTOMER if config.surface == "customer" else _OPERATOR
     values.update({name: True for name in enabled})

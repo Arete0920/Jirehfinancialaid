@@ -69,8 +69,8 @@ def _configured_grants():
     return grants
 
 
-def _registry():
-    if (restricted_profile_requested() or not financial_profile_available()
+def _registry(*, allow_restricted=False):
+    if ((restricted_profile_requested() and not allow_restricted) or not financial_profile_available()
             or getattr(settings, "JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE", False) is not True
             or getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is not True):
         raise Http404()
@@ -116,7 +116,7 @@ def independent_contributor_review_required(draft, *, user=None):
 
 
 @transaction.atomic
-def require_contributor_fixture_access(user, *, grant_id):
+def require_contributor_fixture_access(user, *, grant_id, allow_restricted=False):
     """Authorize one pre-registered identity and exact encrypted draft revision.
 
     Return only the trusted grant, not the decrypted household or any amount.
@@ -125,7 +125,7 @@ def require_contributor_fixture_access(user, *, grant_id):
     """
     if not getattr(user, "is_authenticated", False):
         raise PermissionDenied()
-    grant = next((row for row in _registry() if row.grant_id == grant_id
+    grant = next((row for row in _registry(allow_restricted=allow_restricted) if row.grant_id == grant_id
                   and row.user_id == user.pk), None)
     if (grant is None or grant.expires_at <= timezone.now()
             or not financial_scope_allowed(grant.school_id, grant.household_id, grant.academic_year_id)):

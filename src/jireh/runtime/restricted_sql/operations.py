@@ -169,6 +169,9 @@ BEGIN
       WHEN 'CONTRIBUTOR_REVIEW' THEN
         v_code:='view_fictionalcontributorexception'; v_model:='fictionalcontributorexception';
         v_app_label:='schools'; v_direct_only:=true;
+      WHEN 'PRIVATE_CONTRIBUTOR_REVIEW' THEN
+        v_code:='review_private_contributor_evidence'; v_model:='syntheticcontributorevidencereview';
+        v_direct_only:=true;
       ELSE RETURN false;
     END CASE;
     PERFORM 1 FROM public.schools_school WHERE id=p_school_id AND is_active FOR UPDATE;
@@ -1207,6 +1210,120 @@ OPERATIONS.append(operation("tax_review_append", (
        source_version,tax_year,confirmation_digest,reviewed_at,review_ciphertext)
       VALUES(p_review_id,v_now,v_now,p_action_id,v_final.id,p_policy_id,p_actor_id,v_grant,
        1,2025,p_confirmation_digest,p_reviewed_at,p_review_ciphertext);
+    RETURN p_review_id;
+END;
+"""))
+
+_PRIVATE_REVIEW_ARGUMENTS = (("p_actor_id", "integer"), ("p_application_id", "uuid"))
+_PRIVATE_REVIEW_SCOPE = r"""
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=p_application_id;
+    IF NOT FOUND OR NOT public.jireh_restricted_lock_authority_v1(
+        p_actor_id,v_app.school_id,'PRIVATE_CONTRIBUTOR_REVIEW')
+       OR NOT EXISTS (SELECT 1 FROM public.auth_user u WHERE u.id=p_actor_id AND u.is_active AND NOT u.is_superuser)
+       OR EXISTS (SELECT 1 FROM public.schools_householdaccess h
+          WHERE h.household_id=v_app.household_id AND h.user_id=p_actor_id AND h.is_active) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted private contributor review unavailable';
+    END IF;
+    PERFORM 1 FROM public.financial_aid_aidapplication a
+      JOIN public.schools_household h ON h.id=a.household_id AND h.school_id=a.school_id AND h.is_active
+      JOIN public.schools_academicyear y ON y.id=a.academic_year_id AND y.school_id=a.school_id
+      WHERE a.id=v_app.id AND a.status='DRAFT' FOR UPDATE OF a;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted private contributor review unavailable';
+    END IF;
+    SELECT revision INTO v_revision FROM public.financial_aid_syntheticquestionnairedraft WHERE application_id=v_app.id;
+"""
+_PRIVATE_EVIDENCE_CURRENT = r"""
+    e.application_id=v_app.id AND e.questionnaire_revision=v_revision AND e.actor_user_id<>p_actor_id
+    AND NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticcontributorevidence n
+        WHERE n.grant_id=e.grant_id AND n.revision>e.revision)
+"""
+_PRIVATE_REVIEW_MATCH = r"""
+    SELECT e.id,e.application_id,e.actor_user_id,e.grant_id,e.member_id,e.questionnaire_revision,e.revision,
+        e.grant_sha256,e.policy_sha256,e.reporting_year,e.balance_date,e.ciphertext
+      INTO v_evidence FROM public.financial_aid_syntheticcontributorevidence e
+      WHERE e.id=p_evidence_id AND """ + _PRIVATE_EVIDENCE_CURRENT + r""";
+"""
+_PRIVATE_REVIEW_DECLARATIONS = "DECLARE v_app public.financial_aid_aidapplication; v_revision integer;"
+
+OPERATIONS.append(operation("private_contributor_review_list", _PRIVATE_REVIEW_ARGUMENTS,
+    _PRIVATE_REVIEW_DECLARATIONS + "\nBEGIN\n" + _PRIVATE_REVIEW_SCOPE + r"""
+    RETURN pg_catalog.jsonb_build_object('receipt',pg_catalog.jsonb_build_object(
+        'ids',coalesce(pg_catalog.jsonb_agg(ids.id ORDER BY ids.id),'[]'::jsonb)))
+      FROM (SELECT e.id FROM public.financial_aid_syntheticcontributorevidence e WHERE """ + _PRIVATE_EVIDENCE_CURRENT + r"""
+          ORDER BY e.id LIMIT 101) AS ids;
+END;
+""", "jsonb"))
+
+OPERATIONS.append(operation("private_contributor_review_read", (*_PRIVATE_REVIEW_ARGUMENTS, ("p_evidence_id", "uuid")),
+    _PRIVATE_REVIEW_DECLARATIONS + r"""
+    v_evidence record; v_receipt jsonb;
+BEGIN
+""" + _PRIVATE_REVIEW_SCOPE + _PRIVATE_REVIEW_MATCH + r"""
+    IF NOT FOUND THEN RETURN pg_catalog.jsonb_build_object('receipt',NULL); END IF;
+    SELECT pg_catalog.jsonb_build_object('id',r.id,'action_id',r.action_id,'reviewer_id',r.reviewer_id,
+        'reviewer_grant_id',r.reviewer_grant_id,'evidence_sha256',r.evidence_sha256,'outcome',r.outcome)
+      INTO v_receipt
+      FROM public.financial_aid_syntheticcontributorevidencereview r
+      JOIN public.schools_schoolstaffaccess g ON g.id=r.reviewer_grant_id AND g.user_id=r.reviewer_id
+        AND g.is_active AND g.role='AID_DIRECTOR' AND g.school_id=v_app.school_id
+      JOIN public.auth_user u ON u.id=g.user_id AND u.is_active AND NOT u.is_superuser
+      WHERE r.evidence_id=v_evidence.id AND r.created_at>=g.updated_at
+        AND EXISTS (SELECT 1 FROM public.auth_user_user_permissions up
+          JOIN public.auth_permission p ON p.id=up.permission_id
+          JOIN public.django_content_type ct ON ct.id=p.content_type_id
+          WHERE up.user_id=u.id AND ct.app_label='financial_aid' AND ct.model='syntheticcontributorevidencereview'
+            AND p.codename='review_private_contributor_evidence')
+        AND NOT EXISTS (SELECT 1 FROM public.schools_householdaccess h
+          WHERE h.household_id=v_app.household_id AND h.user_id=u.id AND h.is_active)
+        AND NOT EXISTS (SELECT 1 FROM public.schools_granttransitionevent event
+          WHERE event.grant_kind='STAFF' AND event.grant_id=g.id AND event.created_at>r.created_at);
+    RETURN pg_catalog.jsonb_build_object('receipt',pg_catalog.jsonb_build_object(
+        'review',v_receipt,'evidence',pg_catalog.jsonb_build_object(
+        'id',v_evidence.id,'application_id',v_evidence.application_id,'actor_user_id',v_evidence.actor_user_id,
+        'grant_id',v_evidence.grant_id,'member_id',v_evidence.member_id,
+        'questionnaire_revision',v_evidence.questionnaire_revision,'revision',v_evidence.revision,
+        'grant_sha256',v_evidence.grant_sha256,'policy_sha256',v_evidence.policy_sha256,
+        'reporting_year',v_evidence.reporting_year,'balance_date',v_evidence.balance_date,
+        'ciphertext_hex',pg_catalog.encode(v_evidence.ciphertext,'hex'))));
+END;
+""", "jsonb"))
+
+OPERATIONS.append(operation("private_contributor_review_append", (*_PRIVATE_REVIEW_ARGUMENTS,
+    ("p_evidence_id", "uuid"), ("p_review_id", "uuid"), ("p_action_id", "uuid"),
+    ("p_evidence_digest", "text"), ("p_outcome", "text")),
+    _PRIVATE_REVIEW_DECLARATIONS + r"""
+    v_evidence record; v_prior record;
+    v_grant uuid; v_epoch timestamptz; v_now timestamptz;
+BEGIN
+""" + _PRIVATE_REVIEW_SCOPE + _PRIVATE_REVIEW_MATCH + r"""
+    IF NOT FOUND OR p_evidence_digest IS DISTINCT FROM pg_catalog.encode(pg_catalog.sha256(v_evidence.ciphertext),'hex')
+       OR p_review_id IS NULL OR p_review_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_action_id IS NULL OR p_action_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_outcome IS NULL OR p_outcome NOT IN ('VERIFIED','NEEDS_CORRECTION') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted private contributor review unavailable';
+    END IF;
+    SELECT id,updated_at INTO v_grant,v_epoch FROM public.schools_schoolstaffaccess
+      WHERE school_id=v_app.school_id AND user_id=p_actor_id AND is_active AND role='AID_DIRECTOR';
+    SELECT GREATEST(v_epoch,max(created_at)) INTO v_epoch FROM public.schools_granttransitionevent
+      WHERE grant_kind='STAFF' AND grant_id=v_grant AND school_id=v_app.school_id;
+    SELECT id,action_id,reviewer_id,reviewer_grant_id,evidence_sha256,outcome,created_at INTO v_prior
+      FROM public.financial_aid_syntheticcontributorevidencereview WHERE evidence_id=p_evidence_id;
+    IF FOUND THEN
+        IF ROW(v_prior.id,v_prior.action_id,v_prior.reviewer_id,v_prior.reviewer_grant_id,v_prior.evidence_sha256,v_prior.outcome)
+           IS DISTINCT FROM ROW(p_review_id,p_action_id,p_actor_id,v_grant,p_evidence_digest::varchar,p_outcome::varchar)
+           OR v_prior.created_at<v_epoch THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted private contributor review conflict';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.financial_aid_syntheticcontributorevidencereview WHERE action_id=p_action_id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted private contributor review conflict';
+    END IF;
+    v_now:=pg_catalog.clock_timestamp();
+    INSERT INTO public.financial_aid_syntheticcontributorevidencereview
+      (id,created_at,updated_at,evidence_id,reviewer_id,reviewer_grant_id,action_id,evidence_sha256,outcome)
+      VALUES(p_review_id,v_now,v_now,p_evidence_id,p_actor_id,v_grant,p_action_id,p_evidence_digest,p_outcome);
     RETURN p_review_id;
 END;
 """))

@@ -348,5 +348,35 @@ assert settings.JIREH_SYNTHETIC_TAX_WAGE_PACK is None
 assert settings.JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE is False
 ''')
 
+    def test_private_contributor_review_registry_requires_exact_fictional_scopes(self):
+        school, household, year = self.fixture.scope
+        grant = {"grant_id": "55555555-5555-4555-8555-555555555555", "user_id": 101,
+            "school_id": school, "household_id": household, "academic_year_id": year,
+            "application_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "member_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "questionnaire_revision": 2,
+            "expires_at": "2027-01-01T00:00:00Z"}
+        self.write(self.manifest() | {"contributor_grants": [grant]})
+        self.assert_startup('''
+assert restricted_profile_configured("customer")
+assert settings.JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE is True
+grant, = settings.JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS
+assert grant.user_id == 101 and grant.questionnaire_revision == 2
+assert grant.expires_at.isoformat() == "2027-01-01T00:00:00+00:00"
+settings.JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS = ()
+assert not restricted_profile_configured("customer")
+''')
+        self.assert_startup('''
+assert restricted_profile_configured("operator")
+assert settings.JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE is False
+assert settings.JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS == ()
+''', surface="operator")
+        for rows in ([grant, grant], [grant | {"user_id": True}], [grant | {"questionnaire_revision": 0}],
+                     [grant | {"household_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"}],
+                     [grant | {"expires_at": "2027-01-01T00:00:00"}]):
+            self.write(self.manifest() | {"contributor_grants": rows})
+            with self.assertRaises(RuntimeConfigurationError):
+                self.fixture.read()
+
+
 if __name__ == "__main__":
     unittest.main()

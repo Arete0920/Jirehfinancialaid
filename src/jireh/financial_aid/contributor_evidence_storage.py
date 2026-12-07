@@ -21,10 +21,10 @@ from .synthetic_questionnaire_storage import _decode_snapshot, _resolve_policy_r
 _MAX_REVISION = 2147483647
 
 
-def _context(user, grant_id):
+def _context(user, grant_id, *, allow_restricted=False):
     # The outer transaction retains the school, actor and application locks
     # acquired by the existing independent contributor authorization.
-    grant = require_contributor_fixture_access(user, grant_id=grant_id)
+    grant = require_contributor_fixture_access(user, grant_id=grant_id, allow_restricted=allow_restricted)
     app = AidApplication.objects.get(pk=grant.application_id)
     snapshot = SyntheticQuestionnaireDraft.objects.get(application=app, revision=grant.questionnaire_revision)
     key = settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY

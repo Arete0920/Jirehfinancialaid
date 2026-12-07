@@ -113,6 +113,13 @@ SUBMITTED_AID_OPERATIONS = (
     Operation("jireh_restricted_geographic_assessment_append_v1",
         ("uuid", "uuid", "integer", "uuid", "integer", "uuid", "uuid", "integer", TIMESTAMP, TIMESTAMP, "bytea", "jsonb",
          "uuid", "uuid", "text"), protected_tables=("financial_aid_syntheticsubmittedassessment",)),
+    Operation("jireh_restricted_private_contributor_review_list_v1", ("integer", "uuid"), "jsonb",
+        protected_tables=("financial_aid_syntheticcontributorevidence",)),
+    Operation("jireh_restricted_private_contributor_review_read_v1", ("integer", "uuid", "uuid"), "jsonb",
+        protected_tables=("financial_aid_syntheticcontributorevidence", "financial_aid_syntheticcontributorevidencereview")),
+    Operation("jireh_restricted_private_contributor_review_append_v1",
+        ("integer", "uuid", "uuid", "uuid", "uuid", "text", "text"),
+        protected_tables=("financial_aid_syntheticcontributorevidence", "financial_aid_syntheticcontributorevidencereview")),
     Operation("jireh_restricted_student_decide_v1",
         ("uuid", "uuid", "integer", "uuid", "uuid", "uuid", "text", "integer", "bigint", "bytea"),
         protected_tables=("financial_aid_syntheticstudentaiddecision", "financial_aid_syntheticstudentaiddecisionaudit")),
@@ -188,6 +195,13 @@ BASELINE_TRIGGER_SOURCES = (
         "src/jireh/financial_aid/migrations/0016_synthetic_pending_payment.py"),
     (_trigger("financial_aid_syntheticquestionnairedraft", "jireh_syn_questionnaire_guard", trigger_type=23),
         "src/jireh/financial_aid/migrations/0008_synthetic_questionnaire.py"),
+    (_trigger("financial_aid_syntheticcontributorevidence", "jireh_private_contributor_immutable", trigger_type=27),
+        "src/jireh/financial_aid/migrations/0027_private_contributor_evidence.py"),
+    (_trigger("financial_aid_syntheticcontributorevidencereview", "jireh_private_contributor_review_scope", trigger_type=7),
+        "src/jireh/financial_aid/migrations/0028_private_contributor_review.py"),
+    (_trigger("financial_aid_syntheticcontributorevidencereview", "jireh_private_contributor_immutable",
+        name="jireh_private_contributor_review_immutable", trigger_type=27),
+        "src/jireh/financial_aid/migrations/0028_private_contributor_review.py"),
 )
 
 APPROVED_BASELINE_TRIGGERS = tuple(trigger for trigger, _ in BASELINE_TRIGGER_SOURCES)

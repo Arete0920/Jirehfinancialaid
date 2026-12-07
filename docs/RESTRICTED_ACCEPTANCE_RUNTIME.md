@@ -154,8 +154,15 @@ reviewed reference-year tax treatment can use the live tax and residence
 receipts for a preview or persisted assessment. The assessment journal checks
 both receipts and holds cases with unresolved contributor evidence. Reinstall
 the reviewed SQL boundary to admit the new assessment routine and result pin.
-Detailed corrections, private contributor reconciliation and geographic
-awards remain held. Actual-login and target acceptance are separate gates.
+An optional `contributor_grants` array identifies which existing private evidence
+an authorized director may review. Each entry binds a grant and user to the
+school, household, academic year, application, declared member, questionnaire
+revision and UTC expiration. Restricted review discovers current evidence and
+appends the result through scoped journal routines. Both HTTP roles retain raw
+private-table denials. A reviewed receipt keeps the independent reconciliation
+hold in place until policy reconciliation is implemented.
+Detailed corrections, restricted contributor collection and geographic awards
+remain held. Actual-login and target acceptance are separate gates.
 
 The customer storage factory reuses `LocalEncryptedClamdBackend` and
 `ClamdInstreamScanner` with the existing 4096-byte fictional-document bound.
