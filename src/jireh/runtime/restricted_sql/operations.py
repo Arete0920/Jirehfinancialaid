@@ -1021,6 +1021,72 @@ BEGIN
 END;
 """))
 
+# Keep the established student_decide contract legacy-only. Geographic decisions
+# reuse its exact slot, retry, amount and audit machinery with an independently
+# checked original-source, reference-tax evidence boundary.
+_STUDENT_DECISION = OPERATIONS[-1]
+if _STUDENT_DECISION.name != "jireh_restricted_student_decide_v1":
+    raise ValueError("Restricted student decision source unavailable")
+
+_GEOGRAPHIC_DECISION_POLICY = """v_policy.policy_payload->>'schema' IN ('synthetic-submitted-aid-policy-v3','synthetic-submitted-aid-policy-v4')"""
+_GEOGRAPHIC_DECISION_SCOPE = r"""
+    IF v_release IS DISTINCT FROM true THEN
+        IF v_base IS DISTINCT FROM 1
+           OR p_residence_authenticator IS NULL OR p_residence_authenticator !~ '^[0-9a-f]{64}$'
+           OR p_tax_receipt_id IS NULL OR p_tax_confirmation_digest IS NULL
+           OR NOT public.jireh_sub_aid_authority(v_assessment.actor_user_id,v_assessment.actor_grant_id,
+                                                v_app.school_id,'assess_synthetic_submitted_aid')
+           OR NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticresidencereview r
+                WHERE r.submission_id=v_final.id AND r.source_version=1
+                  AND r.evidence_authenticator=p_residence_authenticator
+                  AND r.created_at<=v_assessment.assessed_at
+                  AND r.effective_on<=(v_assessment.assessed_at AT TIME ZONE 'UTC')::date
+                  AND r.reviewer_id<>v_final.actor_user_id
+                  AND NOT EXISTS (SELECT 1 FROM public.schools_householdaccess h
+                      WHERE h.household_id=v_app.household_id AND h.user_id=r.reviewer_id AND h.is_active)
+                  AND public.jireh_sub_aid_authority(r.reviewer_id,r.reviewer_grant_id,v_app.school_id,
+                                                     'assess_synthetic_submitted_aid'))
+           OR NOT EXISTS (SELECT 1 FROM public.financial_aid_synthetictaxwagereview r
+                WHERE r.id=p_tax_receipt_id AND r.reviewed_at<=v_assessment.assessed_at)
+           OR public.jireh_restricted_residence_review_read_v1(v_assessment.actor_user_id,v_final.id,1)
+                ->'receipt'->>'evidence_authenticator' IS DISTINCT FROM p_residence_authenticator
+           OR public.jireh_restricted_tax_review_read_v1(v_assessment.actor_user_id,v_final.id,v_policy.id,
+                p_tax_confirmation_digest)->'receipt'->>'id' IS DISTINCT FROM p_tax_receipt_id::text THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted geographic award evidence unavailable';
+        END IF;
+    END IF;
+"""
+
+
+def _geographic_decision_body():
+    body = _STUDENT_DECISION.body
+    replacements = (
+        (_GEOGRAPHIC_DECISION_POLICY,
+         "v_policy.policy_payload->>'schema' IS DISTINCT FROM 'synthetic-submitted-aid-policy-v4'\n"
+         "       OR v_policy.policy_payload->'geographic'->'terms'->>'version' "
+         "IS DISTINCT FROM 'fictional-geographic-reference-tax-2025-line22-v1'\n"
+         "       OR v_assessment.source_version IS DISTINCT FROM 1\n"
+         "       OR v_assessment.result_payload->>'schema' IS DISTINCT FROM 'synthetic-submitted-assessment-v4'"),
+        ("        RETURN v_retry.id;", "        SELECT audit.metadata->'release'='true'::jsonb INTO v_release\n"
+         "          FROM public.financial_aid_syntheticstudentaiddecisionaudit audit WHERE audit.decision_id=v_retry.id;\n"
+         + _GEOGRAPHIC_DECISION_SCOPE + "        RETURN v_retry.id;"),
+        ("    -- The BEFORE guard rechecks normalized assessment, positive predecessor for",
+         "    v_release:=p_amount_cents=0 AND v_prior.id IS NOT NULL AND v_prior.amount_cents>0 "
+         "AND v_prior.assessment_id=v_assessment.id\n"
+         "      AND v_policy.policy_payload->'adjustments'->'allow_zero_release_from_historical_assessment'='true'::jsonb;\n"
+         + _GEOGRAPHIC_DECISION_SCOPE + "    -- The BEFORE guard rechecks normalized assessment, positive predecessor for"),
+    )
+    for before, after in replacements:
+        if body.count(before) != 1:
+            raise ValueError("Restricted geographic decision source anchor unavailable")
+        body = body.replace(before, after)
+    return body
+
+
+OPERATIONS.append(operation("geographic_student_decide", (*_STUDENT_DECISION.arguments,
+    ("p_residence_authenticator", "text"), ("p_tax_receipt_id", "uuid"), ("p_tax_confirmation_digest", "text")),
+    _geographic_decision_body()))
+
 OPERATIONS.append(operation("residence_review_append", (
     ("p_review_id", "uuid"), ("p_action_id", "uuid"), ("p_actor_id", "integer"), ("p_submission_id", "uuid"),
     ("p_source_version", "integer"), ("p_document_id", "uuid"), ("p_source_digest", "text"),

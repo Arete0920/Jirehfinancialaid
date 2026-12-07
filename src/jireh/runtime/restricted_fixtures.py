@@ -165,7 +165,7 @@ def _manifest(raw, scopes):
         value = json.loads(raw.decode("utf-8"), object_pairs_hook=_object, parse_constant=_constant)
         names = ("schema", "submitted_aid", "saved_need", "legacy_income_review")
         if type(value) is dict:
-            names += tuple(name for name in ("tax_wage", "contributor_grants", "contributor_collection") if name in value)
+            names += tuple(name for name in ("tax_wage", "contributor_grants", "contributor_collection", "geographic_awards") if name in value)
         _exact(value, names)
         if (value["schema"] != MANIFEST_SCHEMA or type(value["submitted_aid"]) is not list
                 or len(value["submitted_aid"]) > MAX_FIXTURES
@@ -194,7 +194,11 @@ def _manifest(raw, scopes):
         collection = value.get("contributor_collection", False)
         if type(collection) is not bool or (collection and not grants):
             _invalid()
-        return value, saved, _tax_pack(value.get("tax_wage"), scopes), grants
+        tax_pack = _tax_pack(value.get("tax_wage"), scopes)
+        awards = value.get("geographic_awards", False)
+        if type(awards) is not bool or (awards and (tax_pack is None or not value["submitted_aid"])):
+            _invalid()
+        return value, saved, tax_pack, grants
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, UnicodeError):
         raise RuntimeConfigurationError(_ERROR) from None
 
@@ -303,6 +307,7 @@ class _LoadedFixtures:
     tax_wage_pack: object
     contributor_grants: tuple
     contributor_collection: bool
+    geographic_awards: bool
 
 
 @lru_cache(maxsize=4)
@@ -324,7 +329,7 @@ def _typed_manifest(raw, scopes):
         return _LoadedFixtures(tuple(fixtures), None if saved is None else SavedNeedFixture(*saved),
                                value["legacy_income_review"], tax_pack,
                                tuple(ContributorFixtureGrant(*grant) for grant in contributor_grants),
-                               value.get("contributor_collection", False))
+                               value.get("contributor_collection", False), value.get("geographic_awards", False))
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, UnicodeError):
         raise RuntimeConfigurationError(_ERROR) from None
 
@@ -346,6 +351,7 @@ def fixture_settings(config):
         "JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE": bool(loaded.contributor_grants),
         "JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS": loaded.contributor_grants,
         "JIREH_SYNTHETIC_CONTRIBUTOR_COLLECTION_ACCEPTANCE": loaded.contributor_collection,
+        "JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE": loaded.geographic_awards,
     }
 
 

@@ -265,6 +265,28 @@ class SubmittedAidFixtureMixin(submission_fixture.FinalSubmissionFixture):
 
 @override_settings(**_SETTINGS)
 class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
+    def test_restricted_geographic_award_admission_requires_explicit_profile_and_current_source(self):
+        from types import SimpleNamespace
+        from .submitted_aid import _geographic_award_runtime_allowed, _require_geographic_award_runtime
+        from .submitted_aid_policy import GEOGRAPHIC_POLICY_SCHEMA
+
+        # Only the separately admitted original reference-tax policy is eligible.
+        payload = {"schema": GEOGRAPHIC_POLICY_SCHEMA, "geographic": {"terms": {
+            "version": "fictional-geographic-reference-tax-2025-line22-v1"}}}
+        assessment = SimpleNamespace(source_version=1, policy=SimpleNamespace(policy_payload=payload))
+        with patch("jireh.runtime.restricted_admission.restricted_profile_requested", return_value=True), \
+                patch("jireh.financial_aid.submitted_aid._restricted_client", return_value=object()):
+            with self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=False):
+                self.assertFalse(_geographic_award_runtime_allowed())
+            with self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=True):
+                self.assertTrue(_geographic_award_runtime_allowed())
+                _require_geographic_award_runtime(assessment)
+                with self.assertRaises(Http404):
+                    _require_geographic_award_runtime(SimpleNamespace(source_version=2, policy=assessment.policy))
+                with self.assertRaises(Http404):
+                    _require_geographic_award_runtime(SimpleNamespace(source_version=1,
+                        policy=SimpleNamespace(policy_payload={"schema": GEOGRAPHIC_POLICY_SCHEMA})))
+
     def test_all_five_buckets_use_submitted_evidence_and_independent_approved_amounts(self):
         assessment = self.assess()
         result = read_submitted_assessment(**self.director_scope, assessment_id=assessment.pk)
@@ -3212,6 +3234,37 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
                     with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=(contributor,)):
                         with self.assertRaisesRegex(SubmittedAidError, "geographic_reference_tax_evidence_unavailable"):
                             preview_submitted_geographic_assessment(**args)
+                    with self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=True):
+                        award_args = dict(director_scope, action_id=uuid4(), assessment_id=saved.pk,
+                            selection_id=UUID(submitted.selection_ids[0]), bucket="need", expected_revision=0,
+                            amount_cents=40000, reason="Fictional restricted reference-year award")
+                        self.assertTrue(any(bucket["can_decide"] for student in
+                            read_director_aid_decisions(**director_scope)["students"] for bucket in student["buckets"]))
+                        with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                            with connection.cursor() as cursor:
+                                cursor.execute("INSERT INTO financial_aid_syntheticstudentaiddecision DEFAULT VALUES")
+                        self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
+                        with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=(contributor,)):
+                            with self.assertRaises(SubmittedAidError):
+                                record_student_bucket_decision(**award_args)
+                        with self.assertRaises((PermissionDenied, Http404)):
+                            record_student_bucket_decision(**(award_args | {"user": self.fixture["director_b"]}))
+                        with transaction.atomic():
+                            temporary = record_student_bucket_decision(**award_args)
+                            self.assertEqual(temporary.audit.metadata["school_allocated_cents"], 40000)
+                            transaction.set_rollback(True)
+                        self.assertFalse(SyntheticStudentAidDecision.objects.filter(submission=submitted).exists())
+                        award = record_student_bucket_decision(**award_args)
+                        self.assertEqual(record_student_bucket_decision(**award_args).pk, award.pk)
+                        self.assertEqual(award.audit.metadata["school_allocated_cents"], 40000)
+                        self.assertEqual(read_family_aid_decisions(**family_scope)["approved_total_cents"], 40000)
+                        with self.assertRaisesRegex(SubmittedAidError, "action_conflict"):
+                            record_student_bucket_decision(**(award_args | {"amount_cents": 40001}))
+                        with self.assertRaisesRegex(SubmittedAidError, "revision_changed"):
+                            record_student_bucket_decision(**(award_args | {"action_id": uuid4()}))
+                        with self.assertRaisesRegex(SubmittedAidError, "award_cap_exceeded"):
+                            record_student_bucket_decision(**(award_args | {"action_id": uuid4(),
+                                "expected_revision": 1, "amount_cents": 100000000}))
                 grant = SchoolStaffAccess.objects.get(pk=saved.actor_grant_id)
                 SchoolStaffAccess.objects.filter(pk=grant.pk).update(is_active=False)
                 with actual_customer(key), self.assertRaises(PermissionDenied):
@@ -3222,7 +3275,8 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
                     with self.assertRaises(Http404):
                         preview_submitted_geographic_assessment(**args)
                 self.assertEqual(SyntheticSubmittedAssessment.objects.filter(submission=submitted).count(), 1)
-                self.assertFalse(SyntheticStudentAidDecision.objects.filter(submission=submitted).exists())
+                self.assertEqual(SyntheticStudentAidDecision.objects.filter(submission=submitted).count(), 1)
+                self.assertEqual(SyntheticStudentAidDecisionAudit.objects.filter(decision__submission=submitted).count(), 1)
 
             SubmittedAidTests._exercise_reference_tax_assessment(self, director_scope, family_scope, submitted,
                 policy, key, receipt, preview_check=preview_and_record)
