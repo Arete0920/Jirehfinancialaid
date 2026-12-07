@@ -1,5 +1,5 @@
 """Bounded external fictional fixtures, frozen before Django model imports."""
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from functools import lru_cache
 from hashlib import sha256
 from hmac import compare_digest
@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import stat
+from types import UnionType
+from typing import get_args, get_origin
 from uuid import UUID
 
 from .config import RuntimeConfigurationError
@@ -81,12 +83,64 @@ def _saved_need(value, scopes):
     return school, year, household, tuple(parsed), plan
 
 
+def _tax_value(value, annotation):
+    """Decode only the trusted tax dataclass schema, without coercing inputs."""
+    if annotation is UUID:
+        return _identifier(value)
+    if annotation in (int, str, bool):
+        if type(value) is not annotation:
+            _invalid()
+        return value
+    origin = get_origin(annotation)
+    if origin is tuple:
+        item, repeat = get_args(annotation)
+        if repeat is not Ellipsis or type(value) is not list:
+            _invalid()
+        return tuple(_tax_value(row, item) for row in value)
+    if origin is UnionType:
+        item, absent = get_args(annotation)
+        if absent is not type(None):
+            _invalid()
+        return None if value is None else _tax_value(value, item)
+    if not is_dataclass(annotation):
+        _invalid()
+    members = fields(annotation)
+    _exact(value, tuple(member.name for member in members))
+    return annotation(**{member.name: _tax_value(value[member.name], member.type) for member in members})
+
+
+def _tax_pack(row, scopes):
+    if row is None:
+        return None
+    # The tax-income value module is model-free: validate before Django startup.
+    from jireh.financial_aid.synthetic_tax_income import FictionalTaxIncomePack, valid_income_pack
+
+    _exact(row, ("fixture", "sha256"))
+    fixture = row["fixture"]
+    if type(fixture) is not dict:
+        _invalid()
+    _scope(fixture, scopes)
+    encoded = _canonical(fixture)
+    digest = row["sha256"]
+    if (len(encoded) > MAX_FIXTURE_BYTES or type(digest) is not str
+            or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+            or not compare_digest(sha256(encoded).hexdigest(), digest)):
+        _invalid()
+    pack = _tax_value(fixture, FictionalTaxIncomePack)
+    if not valid_income_pack(pack):
+        _invalid()
+    return pack
+
+
 def _manifest(raw, scopes):
     try:
         if type(raw) is not bytes or not 0 < len(raw) <= MAX_MANIFEST_BYTES:
             _invalid()
         value = json.loads(raw.decode("utf-8"), object_pairs_hook=_object, parse_constant=_constant)
-        _exact(value, ("schema", "submitted_aid", "saved_need", "legacy_income_review"))
+        names = ("schema", "submitted_aid", "saved_need", "legacy_income_review")
+        if type(value) is dict and "tax_wage" in value:
+            names += ("tax_wage",)
+        _exact(value, names)
         if (value["schema"] != MANIFEST_SCHEMA or type(value["submitted_aid"]) is not list
                 or len(value["submitted_aid"]) > MAX_FIXTURES
                 or type(value["legacy_income_review"]) is not bool):
@@ -110,7 +164,7 @@ def _manifest(raw, scopes):
                     or re.fullmatch(r"[0-9a-f]{64}", row["sha256"]) is None
                     or not compare_digest(sha256(encoded).hexdigest(), row["sha256"])):
                 _invalid()
-        return value, saved
+        return value, saved, _tax_pack(value.get("tax_wage"), scopes)
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, UnicodeError):
         raise RuntimeConfigurationError(_ERROR) from None
 
@@ -216,6 +270,7 @@ class _LoadedFixtures:
     submitted_aid: tuple
     saved_need: object
     legacy_income_review: bool
+    tax_wage_pack: object
 
 
 @lru_cache(maxsize=4)
@@ -224,7 +279,7 @@ def _typed_manifest(raw, scopes):
     from jireh.financial_aid.submitted_aid_policy import fixture_digest, fixture_from_json
     from jireh.schools.saved_need_workspace import SavedNeedFixture
 
-    value, saved = _manifest(raw, scopes)
+    value, saved, tax_pack = _manifest(raw, scopes)
     try:
         fixtures = []
         for row in value["submitted_aid"]:
@@ -233,7 +288,8 @@ def _typed_manifest(raw, scopes):
             if not compare_digest(fixture_digest(fixture), row["sha256"]):
                 _invalid()
             fixtures.append(fixture)
-        return _LoadedFixtures(tuple(fixtures), None if saved is None else SavedNeedFixture(*saved), value["legacy_income_review"])
+        return _LoadedFixtures(tuple(fixtures), None if saved is None else SavedNeedFixture(*saved),
+                               value["legacy_income_review"], tax_pack)
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, UnicodeError):
         raise RuntimeConfigurationError(_ERROR) from None
 
@@ -250,6 +306,7 @@ def fixture_settings(config):
         "JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES": {fixture.fixture_id: fixture for fixture in loaded.submitted_aid},
         "JIREH_SAVED_NEED_FIXTURE": loaded.saved_need,
         "JIREH_RESTRICTED_LEGACY_INCOME_REVIEW": loaded.legacy_income_review,
+        "JIREH_SYNTHETIC_TAX_WAGE_PACK": loaded.tax_wage_pack,
     }
 
 
