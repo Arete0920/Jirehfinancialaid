@@ -160,9 +160,11 @@ JOURNAL_OWNER = {
         insert="id created_at updated_at action_id submission_id amendment_id document_id reviewer_id reviewer_grant_id source_version source_digest document_sha256 evidence_authenticator evidence_method effective_on",
         purpose="Append authenticated original fictional residence review metadata; immutable history."),
     "financial_aid_syntheticcontributorevidence": TableGrant(
-        select=_columns("id application_id actor_user_id grant_id member_id questionnaire_revision revision "
+        select=_columns("id application_id actor_user_id grant_id member_id action_id questionnaire_revision revision "
                         "grant_sha256 policy_sha256 reporting_year balance_date ciphertext"),
-        purpose="Read immutable encrypted evidence only through scoped reviewer operations."),
+        insert=_columns("id created_at updated_at application_id actor_user_id grant_id member_id action_id "
+                        "questionnaire_revision revision grant_sha256 policy_sha256 reporting_year balance_date ciphertext"),
+        purpose="Read and append immutable encrypted evidence through scoped collection and reviewer operations."),
     "financial_aid_syntheticcontributorevidencereview": TableGrant(
         select=_columns("id created_at evidence_id reviewer_id reviewer_grant_id action_id evidence_sha256 outcome"),
         insert=_columns("id created_at updated_at evidence_id reviewer_id reviewer_grant_id action_id evidence_sha256 outcome"),
@@ -267,6 +269,8 @@ OPERATION_SIGNATURES = (
     "public.jireh_restricted_policy_publish_v1(uuid,uuid,integer,uuid,uuid,uuid,integer,text,jsonb)",
     "public.jireh_restricted_assessment_append_v1(uuid,uuid,integer,uuid,integer,uuid,uuid,integer,timestamp with time zone,timestamp with time zone,bytea,jsonb)",
     "public.jireh_restricted_geographic_assessment_append_v1(uuid,uuid,integer,uuid,integer,uuid,uuid,integer,timestamp with time zone,timestamp with time zone,bytea,jsonb,uuid,uuid,text)",
+    "public.jireh_restricted_private_contributor_collect_read_v1(integer,uuid,uuid,uuid,integer,text,text,integer,text,timestamp with time zone,uuid)",
+    "public.jireh_restricted_private_contributor_collect_append_v1(integer,uuid,uuid,uuid,integer,text,text,integer,text,timestamp with time zone,uuid,uuid,integer,bytea)",
     "public.jireh_restricted_private_contributor_review_list_v1(integer,uuid)",
     "public.jireh_restricted_private_contributor_review_read_v1(integer,uuid,uuid)",
     "public.jireh_restricted_private_contributor_review_append_v1(integer,uuid,uuid,uuid,uuid,text,text)",

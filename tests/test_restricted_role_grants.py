@@ -30,17 +30,21 @@ class RoleGrantsTests(unittest.TestCase):
                         self.assertTrue(all(column["type"] not in ("AutoField", "BigAutoField", "SmallAutoField")
                                             for column in schema[table]["columns"] if column["primary_key"]))
 
-    def test_private_contributor_evidence_is_read_only_for_the_journal(self):
+    def test_private_contributor_evidence_is_append_only_for_the_journal(self):
         table = "financial_aid_syntheticcontributorevidence"
         self.assertNotIn(table, CUSTOMER)
         self.assertNotIn(table, OPERATOR)
         grant = JOURNAL_OWNER[table]
         self.assertEqual(set(grant.select), {"id", "application_id", "actor_user_id", "grant_id", "member_id",
-            "questionnaire_revision", "revision", "grant_sha256", "policy_sha256", "reporting_year", "balance_date", "ciphertext"})
-        self.assertEqual((grant.insert, grant.update, grant.delete), ((), (), False))
+            "action_id", "questionnaire_revision", "revision", "grant_sha256", "policy_sha256",
+            "reporting_year", "balance_date", "ciphertext"})
+        self.assertEqual(set(grant.insert), set(grant.select) | {"created_at", "updated_at"})
+        self.assertEqual((grant.update, grant.delete), ((), False))
         statements = acl_statements(**ROLES)
         columns = ", ".join(f'"{column}"' for column in grant.select)
-        self.assertIn(f'GRANT SELECT ({columns}) ON TABLE "public"."{table}" TO "fixture_journal";', statements)
+        inserts = ", ".join(f'"{column}"' for column in grant.insert)
+        self.assertIn(f'GRANT SELECT ({columns}), INSERT ({inserts}) ON TABLE "public"."{table}" TO "fixture_journal";',
+                      statements)
 
     def _assert_private_receipt_is_journal_only(self, table):
         self.assertNotIn(table, CUSTOMER)
@@ -133,7 +137,8 @@ class RoleGrantsTests(unittest.TestCase):
         self.assertEqual({table for table, grant in JOURNAL_OWNER.items() if grant.insert},
                          (PROTECTED_TABLES - {"financial_aid_syntheticpaymentevent", "financial_aid_syntheticintakewindow"})
                          | {"schools_householdaccess", "schools_schoolinvitationevent", "financial_aid_syntheticresidencereview",
-                            "financial_aid_synthetictaxwagereview", "financial_aid_syntheticcontributorevidencereview"})
+                            "financial_aid_synthetictaxwagereview", "financial_aid_syntheticcontributorevidencereview",
+                            "financial_aid_syntheticcontributorevidence"})
         self.assertEqual({table for table, grant in JOURNAL_OWNER.items() if grant.delete}, set())
 
     def test_session_columns_and_roles_are_isolated(self):
@@ -157,8 +162,8 @@ class RoleGrantsTests(unittest.TestCase):
     def test_operations_are_exact_and_only_customer_gets_execute(self):
         statements = acl_statements(**ROLES)
         execute = [sql for sql in statements if sql.startswith("GRANT EXECUTE")]
-        self.assertEqual(len(execute), 24)
-        self.assertEqual(len(set(OPERATION_SIGNATURES)), 24)
+        self.assertEqual(len(execute), 26)
+        self.assertEqual(len(set(OPERATION_SIGNATURES)), 26)
         self.assertEqual(set(execute), {
             f'GRANT EXECUTE ON FUNCTION {signature} TO "fixture_customer";'
             for signature in OPERATION_SIGNATURES

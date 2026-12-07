@@ -359,6 +359,7 @@ assert settings.JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE is False
         self.assert_startup('''
 assert restricted_profile_configured("customer")
 assert settings.JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE is True
+assert settings.JIREH_SYNTHETIC_CONTRIBUTOR_COLLECTION_ACCEPTANCE is False
 grant, = settings.JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS
 assert grant.user_id == 101 and grant.questionnaire_revision == 2
 assert grant.expires_at.isoformat() == "2027-01-01T00:00:00+00:00"
@@ -368,8 +369,21 @@ assert not restricted_profile_configured("customer")
         self.assert_startup('''
 assert restricted_profile_configured("operator")
 assert settings.JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE is False
+assert settings.JIREH_SYNTHETIC_CONTRIBUTOR_COLLECTION_ACCEPTANCE is False
 assert settings.JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS == ()
 ''', surface="operator")
+        self.write(self.manifest() | {"contributor_grants": [grant], "contributor_collection": True})
+        self.assert_startup('''
+assert restricted_profile_configured("customer")
+assert settings.JIREH_SYNTHETIC_CONTRIBUTOR_COLLECTION_ACCEPTANCE is True
+settings.JIREH_SYNTHETIC_CONTRIBUTOR_COLLECTION_ACCEPTANCE = False
+assert not restricted_profile_configured("customer")
+''')
+        for invalid in ({"contributor_collection": True},
+                        {"contributor_grants": [grant], "contributor_collection": 1}):
+            self.write(self.manifest() | invalid)
+            with self.assertRaises(RuntimeConfigurationError):
+                self.fixture.read()
         for rows in ([grant, grant], [grant | {"user_id": True}], [grant | {"questionnaire_revision": 0}],
                      [grant | {"household_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"}],
                      [grant | {"expires_at": "2027-01-01T00:00:00"}]):

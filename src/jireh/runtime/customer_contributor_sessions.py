@@ -1,7 +1,7 @@
 """Independent contributor session boundary for pre-authorized disposable fixtures.
 
 A registered declaration is not an account grant. This acceptance module
-exposes only admission status; it does not collect financial answers, issue
+exposes scoped admission for fictional evidence; it does not issue
 invitations, disclose household evidence, or authorize live use.
 """
 from dataclasses import dataclass
@@ -75,6 +75,19 @@ def _registry(*, allow_restricted=False):
             or getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is not True):
         raise Http404()
     return _configured_grants()
+
+
+def _collection_registry():
+    """Review-only restricted manifests do not authorize collection."""
+    if (restricted_profile_requested()
+            and getattr(settings, "JIREH_SYNTHETIC_CONTRIBUTOR_COLLECTION_ACCEPTANCE", False) is not True):
+        raise Http404()
+    return _registry(allow_restricted=True)
+
+
+def require_contributor_collection_access(user, *, grant_id):
+    _collection_registry()
+    return require_contributor_fixture_access(user, grant_id=grant_id, allow_restricted=True)
 
 
 def _session_binding(grant):
@@ -170,7 +183,7 @@ def require_contributor_fixture_access(user, *, grant_id, allow_restricted=False
 
 def _eligible(user, grant_id):
     try:
-        require_contributor_fixture_access(user, grant_id=grant_id)
+        require_contributor_collection_access(user, grant_id=grant_id)
     except (Http404, PermissionDenied):
         return False
     return True
@@ -180,7 +193,7 @@ def _eligible(user, grant_id):
 @require_http_methods(["GET", "POST"])
 @transaction.atomic
 def contributor_login(request, grant_id):
-    grants = _registry()
+    grants = _collection_registry()
     if request.GET:
         raise Http404()
     if request.method == "GET":
@@ -204,7 +217,7 @@ def require_contributor_session(request, grant_id):
         raise PermissionDenied()
     if request.GET:
         raise Http404()
-    grant = require_contributor_fixture_access(request.user, grant_id=grant_id)
+    grant = require_contributor_collection_access(request.user, grant_id=grant_id)
     if marker != _session_binding(grant):
         raise Http404()
     return grant
