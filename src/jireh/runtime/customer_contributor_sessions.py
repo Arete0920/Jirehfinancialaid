@@ -98,6 +98,7 @@ def _session_binding(grant):
     return {"grant_id": str(grant.grant_id), "binding": digest}
 
 
+@transaction.atomic
 def contributor_reconciliation_status(draft, *, user=None):
     """Return a reason-free hold and opaque review binding, never private data."""
     restricted = restricted_profile_requested()
