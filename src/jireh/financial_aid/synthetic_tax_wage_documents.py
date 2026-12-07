@@ -278,14 +278,21 @@ def scoped_tax_wage_fixture_matches(app, answers, data, *, user=None):
         return False
 
 
-@transaction.atomic
-def store_fictional_tax_wage_document(*, user, school_id, household_id, academic_year_id, variant):
-    """Server-owned fixture setup only; no browser or arbitrary upload route."""
-    from .synthetic_document_views import _backend
+def restricted_tax_document_digests(app):
+    """Identify the complete form inventory required for the configured draft."""
+    if not restricted_profile_requested():
+        return None
+    try:
+        pack = _case_pack(app)
+    except Http404:
+        return None
+    return sorted(sha256(form.data).hexdigest() for form in _forms(pack))
+
+
+def _draft_forms(scope):
+    """Resolve exact fixture forms under the same locks as questionnaire edits."""
     from .synthetic_questionnaire_storage import _decode_snapshot, _guard
 
-    scope = dict(user=user, school_id=school_id, household_id=household_id,
-                 academic_year_id=academic_year_id)
     app = _authorized_draft(**scope, lock=True)
     pack = _case_pack(app)
     key = getattr(settings, "JIREH_SYNTHETIC_QUESTIONNAIRE_KEY", None)
@@ -294,10 +301,53 @@ def store_fictional_tax_wage_document(*, user, school_id, household_id, academic
     if snapshot is None:
         _deny("tax_wage_member_review_required")
     answers, _ = _decode_snapshot(snapshot, app, key)
-    _require_members(app, answers, pack, user=user)
+    _require_members(app, answers, pack, user=scope["user"])
+    return app, _forms(pack)
+
+
+@transaction.atomic
+def restricted_tax_document_samples(**scope):
+    """Return only fictional forms for the authenticated current draft."""
+    from jireh.runtime.customer_family_sessions import nonprivileged_family_account
+
+    if not restricted_profile_requested():
+        raise Http404()
+    _, forms = _draft_forms(scope)
+    if not nonprivileged_family_account(scope["user"]):
+        raise Http404()
+    return {form.variant: form.data for form in forms}
+
+
+@transaction.atomic
+def upload_restricted_tax_document(*, request_key, data, **scope):
+    """Admit exact case-owned bytes using the existing encrypted lifecycle."""
+    from .synthetic_document_views import _backend
+
+    if not restricted_profile_requested():
+        raise Http404()
+    app, forms = _draft_forms(scope)
+    if type(data) is not bytes or not any(data == form.data for form in forms):
+        _deny("tax_wage_document_unrecognized")
+    if FinancialDocument.objects.filter(
+        application=app, category=CATEGORY, state=FinancialDocument.STATE_ACTIVE,
+        sha256=sha256(data).hexdigest(),
+    ).exclude(request_key=request_key).exists():
+        _deny("tax_wage_document_already_active")
+    return create_synthetic_document(**scope, request_key=request_key, category=CATEGORY,
+        data=data, policy=_POLICY, backend=_backend())
+
+
+@transaction.atomic
+def store_fictional_tax_wage_document(*, user, school_id, household_id, academic_year_id, variant):
+    """Store one server-owned fixture for disposable rehearsal setup."""
+    from .synthetic_document_views import _backend
+
+    scope = dict(user=user, school_id=school_id, household_id=household_id,
+                 academic_year_id=academic_year_id)
+    app, forms = _draft_forms(scope)
     if type(variant) is not str:
         raise Http404()
-    form = next((row for row in _forms(pack) if row.variant == variant), None)
+    form = next((row for row in forms if row.variant == variant), None)
     if form is None:
         raise Http404()
     return create_synthetic_document(**scope,

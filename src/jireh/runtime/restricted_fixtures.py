@@ -306,6 +306,7 @@ def fixture_settings(config):
         "JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES": {fixture.fixture_id: fixture for fixture in loaded.submitted_aid},
         "JIREH_SAVED_NEED_FIXTURE": loaded.saved_need,
         "JIREH_RESTRICTED_LEGACY_INCOME_REVIEW": loaded.legacy_income_review,
+        "JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE": loaded.tax_wage_pack is not None,
         "JIREH_SYNTHETIC_TAX_WAGE_PACK": loaded.tax_wage_pack,
     }
 

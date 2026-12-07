@@ -281,7 +281,7 @@ assert getattr(settings, "JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES", None) is None
 ''', surface="operator")
 
 
-    def test_tax_pack_is_scoped_digest_bound_and_inactive(self):
+    def test_tax_pack_admission_is_scoped_digest_bound_and_customer_only(self):
         scope = self.fixture.scope
         fixture = {"school_id": scope[0], "household_id": scope[1], "academic_year_id": scope[2],
             "application_id": "55555555-5555-4555-8555-555555555555", "tax_year": 2025,
@@ -307,16 +307,23 @@ assert type(pack) is FictionalTaxIncomePack and valid_income_pack(pack)
 assert pack.tax_year == 2025 and pack.units[0].w2_box1_cents == ((4567890,),)
 assert pack.application_id == UUID("55555555-5555-4555-8555-555555555555")
 assert restricted_profile_configured("customer")
-assert settings.JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE is False
-settings.JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE = True
-assert not restricted_profile_configured("customer")
+assert settings.JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE is True
 settings.JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE = False
+assert not restricted_profile_configured("customer")
+settings.JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE = True
 settings.JIREH_SYNTHETIC_TAX_WAGE_PACK = replace(pack, tax_year=2024)
 assert not restricted_profile_configured("customer")
 ''')
+        self.assert_startup('''
+assert restricted_profile_configured("operator")
+assert settings.JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE is False
+assert settings.JIREH_SYNTHETIC_TAX_WAGE_PACK is None
+''', surface="operator")
         cases = [envelope(fixture | {"unexpected": True}), envelope(fixture | {"tax_year": 2024}),
                  envelope(fixture | {"tax_year": True}), envelope(fixture | {"units": "invalid"}),
+                 envelope(fixture | {"school_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"}),
                  envelope(fixture | {"household_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"}),
+                 envelope(fixture | {"academic_year_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"}),
                  envelope(fixture | {"application_id": "00000000-0000-0000-0000-000000000000"}),
                  envelope(fixture | {"units": []}), envelope(fixture | {"exceptions": [{}]}),
                  envelope(fixture | {"units": fixture["units"] * 2}), envelope(fixture | {"units": [None]})]

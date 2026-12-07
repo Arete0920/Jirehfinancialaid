@@ -86,7 +86,7 @@ profile. Required secrets, actual fixture scope IDs, certificate material,
 operator IDs, and target locations must come from the authorized environment.
 Keep separate secrets and runtime logins for the two processes.
 
-The external fixture manifest has exactly these four keys:
+The external fixture manifest requires these four keys:
 
 ```json
 {
@@ -106,6 +106,16 @@ model initialization without database access. It freezes at startup; deliberate
 external replacement requires a worker restart. Legacy income review requires
 an explicit saved-need scenario and opt-in; it is not inferred from a new
 assessment fixture. The fixed $250 demo offer remains separate.
+
+The customer manifest accepts an optional `tax_wage` entry. Leave it absent or
+`null` to keep the fictional tax workflow disabled. An enabled entry has a
+`fixture` containing the typed fictional tax-income pack and `sha256` of its
+canonical JSON. The pack must match the configured school, household, academic
+year and exact application. After saving the applicable household declarations,
+an authenticated family can download and upload the generated PDFs from its
+existing documents page. The complete set is required for review of that draft.
+Uploads use the configured ClamAV scanner and encrypted store. The director
+review uses the scoped tax journal. Operator access stays unavailable.
 
 Submitted fixtures may include more than two selected students when their saved
 policy explicitly selects the version-2 per-student cost contract described in
