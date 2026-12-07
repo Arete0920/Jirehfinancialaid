@@ -86,7 +86,7 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         if row.category == "FICTIONAL_TAX_WAGE":
             from .synthetic_tax_wage_documents import scoped_tax_wage_fixture_matches
 
-            valid = scoped_tax_wage_fixture_matches(draft, answers, data)
+            valid = scoped_tax_wage_fixture_matches(draft, answers, data, user=user)
         else:
             valid = data in fixtures.get(row.category, ())
         if not valid:

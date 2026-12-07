@@ -1,6 +1,7 @@
 """Durable fictional tax wage review receipts, integrity and replay."""
 from datetime import timedelta
 from unittest import skipUnless
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -14,7 +15,7 @@ from jireh.schools.test_restricted_redemption import RestrictedPostgresLoginMixi
 from .models import SyntheticTaxWageReview, SyntheticSubmittedAssessment, SyntheticStudentAidDecision
 from .synthetic_tax_wage_documents import _review_case
 from .synthetic_tax_wage_receipts import (
-    _receipt, read_current_tax_wage_review, record_submitted_tax_wage_review,
+    _receipt, read_current_tax_wage_review, read_submitted_tax_review_panel, record_submitted_tax_wage_review,
 )
 from .tax_wage_reconciliation import TaxWageReconciliationError
 from .test_synthetic_tax_wage_documents import TaxWageDocumentFixture, _SETTINGS
@@ -79,6 +80,48 @@ class SyntheticTaxWageReceiptTests(TaxWageDocumentFixture, TestCase):
         with self.settings(JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE=False), self.assertRaises(Http404):
             self.read_receipt(first)
 
+    def test_restricted_service_uses_validated_scoped_journal_and_exact_retry(self):
+        from .test_restricted_service_adapters import RestrictedGateway
+
+        with RestrictedGateway(self) as gateway, patch.object(SyntheticTaxWageReview.objects, "filter",
+                side_effect=AssertionError("Private ORM query attempted")):
+            scope = self.director_scope | {"source_version": 1}
+            self.assertEqual(read_submitted_tax_review_panel(**scope), (self.read_case(), None))
+            first = self.record_review()
+            self.assertEqual(read_submitted_tax_review_panel(**scope), (self.read_case(), first))
+            self.assertEqual(self.record_review(action_id=first.action_id), first)
+            self.assertEqual(self.read_receipt(first), first)
+            with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_review_conflict$"):
+                self.record_review()
+            with self.assertRaises(Http404):
+                self.read_receipt(first, receipt_id=uuid4())
+            with self.assertRaises(PermissionDenied):
+                self.read_receipt(first, user=self.fixture["parent"])
+            self.assertFalse(first.comparison.authorizes_assessment)
+            self.assertEqual(sum(name == "tax_review_append" for name, _ in gateway.calls), 1)
+        self.assertEqual(SyntheticTaxWageReview.objects.count(), 1)
+
+    def test_restricted_append_wrong_identity_and_bad_wire_roll_back(self):
+        from .test_restricted_service_adapters import RestrictedGateway
+        from jireh.runtime import restricted_transition_client as transitions
+        from jireh.runtime.restricted_transition_client import RestrictedTransitionUnavailable
+
+        with RestrictedGateway(self, wrong_id=True), self.assertRaisesRegex(
+                TaxWageReconciliationError, "^tax_wage_receipt_integrity_failed$"):
+            self.record_review()
+        self.assertFalse(SyntheticTaxWageReview.objects.exists())
+        with RestrictedGateway(self) as gateway:
+            def malformed(**values):
+                row = gateway.tax_read(**values)
+                if row is not None:
+                    row["review_ciphertext_hex"] = "not hexadecimal"
+                return row
+
+            with patch.object(transitions, "tax_review_read", side_effect=malformed), self.assertRaises(
+                    RestrictedTransitionUnavailable):
+                self.record_review()
+        self.assertFalse(SyntheticTaxWageReview.objects.exists())
+
     def test_postgresql_guards_block_mutation_and_unscoped_insert(self):
         if connection.vendor != "postgresql":
             self.skipTest("PostgreSQL receipt guard")
@@ -102,6 +145,107 @@ class RestrictedTaxReviewPostgresTests(RestrictedPostgresLoginMixin, TaxWageDocu
     def setUp(self):
         self.setUpTestData()
         super().setUp()
+
+    def test_customer_django_login_executes_tax_review_service(self):
+        """Exercise the real ORM connection and SQL journal, not the adapter double."""
+        from contextlib import ExitStack, contextmanager
+
+        from django.conf import settings
+        from django.db import DatabaseError
+        from psycopg.errors import InsufficientPrivilege
+        from jireh.runtime.restricted_config import RestrictedRuntimeConfig
+        from jireh.schools.models import SchoolStaffAccess
+        from .synthetic_document_views import _backend
+
+        backend = _backend()
+        config = RestrictedRuntimeConfig(surface="customer", runtime=None,
+            origin="", rp_id="", other_origin="", migration_role=self.migration_role,
+            journal_role=self.journal_role, fixture_scopes=settings.JIREH_FINANCIAL_FIXTURE_SCOPES,
+            questionnaire_key=settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+
+        @contextmanager
+        def actual_customer():
+            # Use Django's default connection with an actual customer login.
+            # Stub only hosted-profile readiness and storage in this disposable
+            # test; authority, ORM reads, SQL operations and transactions are real.
+            self.assertFalse(connection.in_atomic_block)
+            connection.close()
+            with ExitStack() as stack:
+                stack.enter_context(patch.dict(connection.settings_dict, {
+                    "USER": self.customer_role, "PASSWORD": self.customer_password}))
+                stack.enter_context(self.settings(JIREH_RESTRICTED_CONFIG=config))
+                for target in (
+                    "jireh.runtime.restricted_admission.restricted_profile_requested",
+                    "jireh.runtime.customer_contributor_sessions.restricted_profile_requested",
+                    "jireh.financial_aid.synthetic_tax_wage_documents.restricted_profile_requested",
+                    "jireh.runtime.restricted_admission.restricted_profile_configured",
+                    "jireh.runtime.restricted_admission.restricted_profile_available",
+                    "jireh.runtime.restricted_transition_client.restricted_profile_configured",
+                ):
+                    stack.enter_context(patch(target, return_value=True))
+                stack.enter_context(patch("jireh.runtime.restricted_storage.restricted_document_backend",
+                    return_value=backend))
+                try:
+                    with connection.cursor() as cursor:
+                        cursor.execute("SELECT current_user, session_user")
+                        self.assertEqual(cursor.fetchone(), (self.customer_role, self.customer_role))
+                    yield
+                finally:
+                    connection.close()
+
+        def record(action_id, digest, **changes):
+            return record_submitted_tax_wage_review(**(self.director_scope | {
+                "source_version": 1, "action_id": action_id, "expected_review_digest": digest,
+                "confirmed": True} | changes))
+
+        def read(receipt_id, **changes):
+            return read_current_tax_wage_review(**(self.director_scope | {
+                "source_version": 1, "receipt_id": receipt_id} | changes))
+
+        with actual_customer():
+            case = self.read_case()
+            panel_scope = self.director_scope | {"source_version": 1}
+            self.assertEqual(read_submitted_tax_review_panel(**panel_scope), (case, None))
+            with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_review_changed$"):
+                record(uuid4(), "0" * 64)
+            with transaction.atomic():
+                rolled_back = record(uuid4(), case.review_digest)
+                self.assertEqual(read(rolled_back.receipt_id), rolled_back)
+                transaction.set_rollback(True)
+            with self.assertRaises(Http404):
+                read(rolled_back.receipt_id)
+            action = uuid4()
+            first = record(action, case.review_digest)
+            self.assertEqual(read_submitted_tax_review_panel(**panel_scope), (case, first))
+            self.assertEqual(record(action, case.review_digest), first)
+            self.assertEqual(read(first.receipt_id), first)
+            self.assertFalse(first.comparison.authorizes_assessment)
+            with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_review_conflict$"):
+                record(uuid4(), case.review_digest)
+            for user in (self.fixture["parent"], self.fixture["director_b"]):
+                with self.assertRaises((PermissionDenied, Http404)):
+                    read(first.receipt_id, user=user)
+            with self.assertRaises(DatabaseError) as caught, transaction.atomic():
+                SyntheticTaxWageReview.objects.count()
+            self.assertIsInstance(caught.exception.__cause__, InsufficientPrivilege)
+        saved = SyntheticTaxWageReview.objects.get(pk=first.receipt_id)
+        self.assertEqual(SyntheticTaxWageReview.objects.count(), 1)
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+        SchoolStaffAccess.objects.filter(pk=saved.reviewer_grant_id).update(is_active=False)
+        with actual_customer(), self.assertRaises(PermissionDenied):
+            read(first.receipt_id)
+        SchoolStaffAccess.objects.filter(pk=saved.reviewer_grant_id).update(is_active=True)
+        with actual_customer():
+            with self.assertRaises(Http404):
+                read(first.receipt_id)
+            fresh = self.read_case()
+            self.assertNotEqual(fresh.review_digest, case.review_digest)
+            self.assertEqual(read_submitted_tax_review_panel(**panel_scope), (fresh, None))
+            second = record(uuid4(), fresh.review_digest)
+            self.assertEqual(read(second.receipt_id), second)
+            self.assertNotEqual(first.receipt_id, second.receipt_id)
+        self.assertEqual(SyntheticTaxWageReview.objects.count(), 2)
 
     def test_customer_login_tax_receipt_scope_immutability_and_readback(self):
         from psycopg.errors import CheckViolation, InsufficientPrivilege

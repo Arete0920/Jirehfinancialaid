@@ -4,9 +4,10 @@ The registered pack specifies fictional filing-unit membership and amounts.
 Exact generated PDFs are stored through the existing encrypted document
 lifecycle and admitted only for that case. No parsing of arbitrary PDFs,
 real tax records, provider access, or assessment
-authority. The restricted runtime remains closed to this workflow.
+authority. Restricted activation remains subject to exact profile admission.
 """
 from dataclasses import dataclass, replace
+from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
 from hmac import compare_digest
@@ -15,6 +16,7 @@ from uuid import UUID, uuid5
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Max
 from django.http import Http404
 from django.utils import timezone
 
@@ -82,6 +84,7 @@ class SubmittedTaxWageCase:
     forms: tuple[AdmittedTaxWageForm, ...]
     units: tuple[tuple[str, tuple[UUID, ...]], ...] = ()
     exceptions: tuple[FictionalTaxFilingException, ...] = ()
+    reviewer_grant_epoch: datetime | None = None
 
 
 def _deny(code):
@@ -98,10 +101,14 @@ def _uuid(value):
 
 def _configured_pack():
     pack = getattr(settings, "JIREH_SYNTHETIC_TAX_WAGE_PACK", None)
-    if (restricted_profile_requested()
-            or getattr(settings, "JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE", False) is not True
+    if (getattr(settings, "JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE", False) is not True
             or type(pack) not in (FictionalTaxWagePack, FictionalTaxIncomePack)):
         raise Http404()
+    if restricted_profile_requested():
+        from jireh.runtime.restricted_admission import restricted_profile_available
+
+        if not restricted_profile_available("customer"):
+            raise Http404()
     if (not all(_uuid(value) for value in (
             pack.school_id, pack.household_id, pack.academic_year_id, pack.application_id))
             or not financial_scope_allowed(pack.school_id, pack.household_id, pack.academic_year_id)):
@@ -137,7 +144,7 @@ def _case_pack(app):
     return pack
 
 
-def _require_members(app, answers, pack):
+def _require_members(app, answers, pack, *, user=None):
     from .submitted_aid import _residence_review_held
 
     members = answers.get("household", {}).get("members", [])
@@ -146,7 +153,7 @@ def _require_members(app, answers, pack):
     covered = pack.covered_member_ids if type(pack) is FictionalTaxIncomePack else pack.filing_member_ids
     declared = {str(value) for value in covered}
     if (not declared <= eligible or (type(pack) is FictionalTaxIncomePack and declared != eligible)
-            or _residence_review_held(app)):
+            or _residence_review_held(app, user=user)):
         _deny("tax_wage_member_review_required")
 
 
@@ -261,11 +268,11 @@ def configured_tax_wage_fixture_matches(data):
         return False
 
 
-def scoped_tax_wage_fixture_matches(app, answers, data):
+def scoped_tax_wage_fixture_matches(app, answers, data, *, user=None):
     """Require the current saved declaration and exact case-owned fixture."""
     try:
         pack = _case_pack(app)
-        _require_members(app, answers, pack)
+        _require_members(app, answers, pack, user=user)
         return type(data) is bytes and any(data == form.data for form in _forms(pack))
     except (Http404, TaxWageReconciliationError):
         return False
@@ -287,7 +294,7 @@ def store_fictional_tax_wage_document(*, user, school_id, household_id, academic
     if snapshot is None:
         _deny("tax_wage_member_review_required")
     answers, _ = _decode_snapshot(snapshot, app, key)
-    _require_members(app, answers, pack)
+    _require_members(app, answers, pack, user=user)
     if type(variant) is not str:
         raise Http404()
     form = next((row for row in _forms(pack) if row.variant == variant), None)
@@ -336,8 +343,7 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
         _actor, _case, _effective, _enabled, _key, _not_family, _policy, _policy_head,
     )
 
-    if restricted_profile_requested():
-        raise Http404()
+    _configured_pack()
     _enabled()
     _, reviewer, grant = _actor(user, school_id, PERMISSIONS["assess"])
     app, original = _case(school_id, academic_year_id, application_id)
@@ -350,7 +356,7 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
     # never reuse the old comparison for a successor source.
     if type(source_version) is not int or source_version != 1 or state["version"] != 1 or state["withdrawn"]:
         _deny("tax_wage_source_changed")
-    _require_members(app, state["answers"], pack)
+    _require_members(app, state["answers"], pack, user=reviewer)
     head = _policy_head(school_id, academic_year_id)
     if head is None or head.plan_id != original.plan_id:
         _deny("tax_wage_policy_required")
@@ -363,9 +369,18 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
     scope = TaxWageScope(school_id, app.household_id, academic_year_id, app.pk, original.pk,
                          source_version, source_sha, policy.policy_sha256, TAX_YEAR, pack.filing_member_ids)
     forms = _admit_documents(app, state, pack, scope)
+    # The immutable staff transition journal also covers status-only updates
+    # which leave the grant's updated_at unchanged. School/authority locks
+    # acquired above serialize this read with grant revocation.
+    from jireh.schools.models import GrantTransitionEvent
+
+    latest = GrantTransitionEvent.objects.filter(school_id=school_id,
+        grant_kind=GrantTransitionEvent.KIND_STAFF, grant_id=grant.pk).aggregate(
+            latest=Max("created_at"))["latest"]
+    grant_epoch = max(grant.updated_at, latest) if latest is not None else grant.updated_at
     digest = sha256(canonical(["fictional-tax-wage-case-v1", str(original.pk), source_version,
         source_sha, str(policy.pk), policy.revision, policy.policy_sha256,
-        reviewer.pk, str(grant.pk), grant.updated_at.isoformat(),
+        reviewer.pk, str(grant.pk), grant_epoch.isoformat(),
         [[str(form.source.logical_form_id), str(form.source.document_id), form.source.document_revision,
           form.source.document_sha256, form.source.field, [str(member) for member in form.source.member_ids],
           form.amount_cents, form.amount_format] for form in forms]])).hexdigest()
@@ -378,7 +393,7 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
         if exceptions:
             digest = sha256(canonical(["fictional-tax-filing-exception-v1", digest,
                 [[str(item.member_id), item.kind] for item in exceptions]])).hexdigest()
-    return SubmittedTaxWageCase(scope, digest, forms, units, exceptions), reviewer, grant, policy
+    return SubmittedTaxWageCase(scope, digest, forms, units, exceptions, grant_epoch), reviewer, grant, policy
 
 
 @transaction.atomic
