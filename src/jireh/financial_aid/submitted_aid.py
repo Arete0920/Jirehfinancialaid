@@ -640,11 +640,12 @@ def _detailed_award_enabled(app):
             and getattr(settings, "JIREH_SYNTHETIC_DETAILED_AWARD_ACCEPTANCE", False) is True)
 
 
-def _geographic_policy_admission(original, source, policy, key, at):
-    from .submitted_geographic_policy import select_geographic_allowance
+def _geographic_policy_admission(original, source, policy, key, at, *, user=None):
+    from .submitted_geographic_policy import reference_tax_treatment_selected, select_geographic_allowance
 
     app = original.application
-    if (not detailed_submission_enabled(app)
+    restricted_reference = source["version"] == 1 and reference_tax_treatment_selected(policy.policy_payload)
+    if (not detailed_submission_enabled(app, allow_restricted=restricted_reference)
             or getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE", False) is not True):
         fail("geographic_policy_assessment_held")
     context = source.get(GEOGRAPHIC_CONTEXT)
@@ -656,9 +657,9 @@ def _geographic_policy_admission(original, source, policy, key, at):
         fail("geographic_policy_source_mismatch")
     if context["residence"]["hud_reference"] is None:
         fail("geographic_hud_dataset_mismatch")
-    if _residence_review_held(app):
+    if _residence_review_held(app, user=user):
         fail("geographic_residence_review_required")
-    proof = _residence_review(original, source, key)
+    proof = _residence_review(original, source, key, user=user)
     if proof is None or proof.effective_on > at.date():
         fail("geographic_residence_review_required")
     return select_geographic_allowance(policy.policy_payload["geographic"], school_id=app.school_id,
@@ -764,10 +765,8 @@ def _preview_submitted_geographic_candidate(*, user, school_id, academic_year_id
                                             expected_fixture_digest, monetary_basis, assessment, key):
     from jireh.runtime.restricted_admission import restricted_profile_requested
     from .submitted_aid_policy import evaluate_geographic_assessment_candidate
-    from .submitted_geographic_policy import evaluate_geographic_monetary_candidate
+    from .submitted_geographic_policy import evaluate_geographic_monetary_candidate, reference_tax_treatment_selected
 
-    if restricted_profile_requested():
-        raise Http404()
     _enabled()
     _, current, _ = _actor(user, school_id, PERMISSIONS["assess"])
     app, original = _case(school_id, academic_year_id, application_id)
@@ -783,14 +782,20 @@ def _preview_submitted_geographic_candidate(*, user, school_id, academic_year_id
     if (state["withdrawn"] or state["version"] != expected_source_version
             or head is None or head.pk != policy.pk or policy.policy_payload["schema"] != GEOGRAPHIC_POLICY_SCHEMA):
         fail("source_changed")
+    if restricted_profile_requested() and (
+        state["version"] != 1 or not reference_tax_treatment_selected(policy.policy_payload)
+    ):
+        # Restricted preview requires an original source verifiable against
+        # both scoped journals and a published reference-tax treatment.
+        raise Http404()
     at = timezone.now()
     _require_current_geographic_tax_basis(user=current, original=original, source=state,
         policy=policy, key=key, basis=monetary_basis, at=at)
     fixture = _registry_fixture(fixture_id)
     _fixture_binding(fixture, SimpleNamespace(fixture_id=fixture_id, fixture_revision=expected_fixture_revision,
         source_version=expected_source_version, policy_id=policy.pk, plan_id=original.plan_id), original)
-    _geographic_policy_admission(original, state, policy, key, at)
-    residence = _residence_review(original, state, key)
+    _geographic_policy_admission(original, state, policy, key, at, user=current)
+    residence = _residence_review(original, state, key, user=current)
     if residence is None:
         fail("geographic_residence_review_required")
     inputs = dict(payload=policy.policy_payload, fixture=fixture, evidence=state,

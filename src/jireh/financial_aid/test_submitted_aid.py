@@ -1577,7 +1577,8 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         self.assertFalse(SyntheticSubmittedAssessment.objects.filter(submission=submitted).exists())
         self.assertFalse(SyntheticStudentAidDecision.objects.filter(submission=submitted).exists())
 
-    def _exercise_reference_tax_assessment(self, director_scope, family_scope, submitted, record, key, receipt):
+    def _exercise_reference_tax_assessment(self, director_scope, family_scope, submitted, record, key, receipt,
+                                           *, preview_check=None):
         from .submitted_aid import (_effective, _residence_review, prepare_submitted_geographic_tax_basis,
             preview_submitted_geographic_assessment, preview_submitted_geographic_need)
         from .submitted_geographic_policy import geographic_monetary_source_digest
@@ -1610,6 +1611,9 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         args = dict(director_scope, expected_source_version=1, policy_id=record.pk, fixture_id=fixture.fixture_id,
             expected_fixture_revision=fixture.fixture_revision, expected_fixture_digest=fixture_digest(fixture),
             monetary_basis=basis)
+        if preview_check is not None:
+            preview_check(args)
+            return
         need = preview_submitted_geographic_need(**args)
         self.assertEqual((need.taxes_cents, need.available_income_cents, need.unmet_tuition_cents),
                          (240000, 5336000, 1966400))
@@ -3087,9 +3091,102 @@ class SubmittedAidPostgresTests(SubmittedAidFixtureMixin, TransactionTestCase):
 @skipUnless(connection.vendor == "postgresql", "Requires the actual restricted PostgreSQL customer login")
 @override_settings(**_SETTINGS)
 class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAidFixtureMixin, TransactionTestCase):
+    _store_geographic_tax_fixture = SubmittedAidTests._store_geographic_tax_fixture
+
     def setUp(self):
         self.setUpTestData()
         super().setUp()
+
+    @override_settings(JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True,
+                       JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE=True)
+    def test_customer_login_previews_geographic_assessment_from_scoped_receipts(self):
+        from contextlib import ExitStack, contextmanager
+
+        from django.db import DatabaseError
+        from psycopg.errors import InsufficientPrivilege
+        from jireh.runtime.restricted_config import RestrictedRuntimeConfig
+        from .models import SyntheticResidenceReview, SyntheticTaxWageReview
+        from .submitted_aid import (preview_submitted_geographic_assessment, preview_submitted_geographic_need,
+                                    record_submitted_residence_review)
+        from .synthetic_document_views import _backend
+        from .synthetic_final_submission import snapshot_evidence
+        from .synthetic_tax_wage_documents import read_submitted_tax_wage_case
+        from .synthetic_tax_wage_receipts import record_submitted_tax_wage_review
+
+        @contextmanager
+        def actual_customer(key):
+            backend = _backend()
+            config = RestrictedRuntimeConfig(surface="customer", runtime=None,
+                origin="", rp_id="", other_origin="", migration_role=self.migration_role,
+                journal_role=self.journal_role, fixture_scopes=settings.JIREH_FINANCIAL_FIXTURE_SCOPES,
+                questionnaire_key=key)
+            connection.close()
+            with ExitStack() as stack:
+                stack.enter_context(patch.dict(connection.settings_dict, {
+                    "USER": self.customer_role, "PASSWORD": self.customer_password}))
+                stack.enter_context(self.settings(JIREH_RESTRICTED_CONFIG=config))
+                # Replace only the hosted startup and storage adapters. The
+                # existing SQL authority, receipt lookups and locks run unchanged.
+                for target in ("jireh.runtime.restricted_admission.restricted_profile_requested",
+                    "jireh.runtime.customer_contributor_sessions.restricted_profile_requested",
+                    "jireh.financial_aid.synthetic_tax_wage_documents.restricted_profile_requested",
+                    "jireh.runtime.restricted_admission.restricted_profile_configured",
+                    "jireh.runtime.restricted_admission.restricted_profile_available",
+                    "jireh.runtime.restricted_transition_client.restricted_profile_configured"):
+                    stack.enter_context(patch(target, return_value=True))
+                stack.enter_context(patch("jireh.runtime.restricted_storage.restricted_document_backend",
+                    return_value=backend))
+                try:
+                    with connection.cursor() as cursor:
+                        cursor.execute("SELECT current_user, session_user")
+                        self.assertEqual(cursor.fetchone(), (self.customer_role, self.customer_role))
+                    yield
+                finally:
+                    connection.close()
+
+        def check(director_scope, submitted, residence_document, key):
+            frozen = snapshot_evidence(submitted, key)
+            policy = SyntheticAidPolicyRevision.objects.get(pk=frozen["geographic_context"]["policy"]["id"])
+            family_scope = dict(user=submitted.actor_user, school_id=director_scope["school_id"],
+                household_id=submitted.application.household_id, academic_year_id=director_scope["academic_year_id"])
+            with actual_customer(key):
+                record_submitted_residence_review(**director_scope, action_id=uuid4(), source_version=1,
+                    source_digest=submitted.review_digest, document_id=residence_document.pk, confirmed=True)
+                case = read_submitted_tax_wage_case(**director_scope, source_version=1)
+                receipt = record_submitted_tax_wage_review(**director_scope, source_version=1, action_id=uuid4(),
+                    expected_review_digest=case.review_digest, confirmed=True)
+                for private in (SyntheticResidenceReview, SyntheticTaxWageReview):
+                    with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                        private.objects.count()
+                    self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
+            self.use_fixture(replace(self.aid_fixture, fixture_id=uuid4(), household_id=family_scope["household_id"],
+                application_id=director_scope["application_id"], submission_id=submitted.pk,
+                policy_id=policy.pk, plan_id=policy.plan_id))
+
+            def preview(args):
+                with actual_customer(key):
+                    need = preview_submitted_geographic_need(**args)
+                    self.assertEqual((need.taxes_cents, need.unmet_tuition_cents), (240000, 1966400))
+                    result = preview_submitted_geographic_assessment(**args)
+                    self.assertTrue(result.result["ready"])
+                    self.assertEqual(result.result["household_recommendation_cents"], 290000)
+                    self.assertEqual(preview_submitted_geographic_assessment(**args).result, result.result)
+                    for changed in ({"user": self.fixture["director_b"]}, {"user": family_scope["user"]},
+                                    {"application_id": uuid4()}, {"academic_year_id": uuid4()}):
+                        with self.subTest(changed=tuple(changed)), self.assertRaises((PermissionDenied, Http404)):
+                            preview_submitted_geographic_assessment(**(args | changed))
+                    for changed in ({"expected_source_version": 2}, {"expected_fixture_digest": "0" * 64}):
+                        with self.subTest(changed=tuple(changed)), self.assertRaises(SubmittedAidError):
+                            preview_submitted_geographic_assessment(**(args | changed))
+                    with self.assertRaises(Http404):
+                        record_submitted_assessment(**args, action_id=uuid4())
+                    self.assertFalse(SyntheticSubmittedAssessment.objects.filter(submission=submitted).exists())
+
+            SubmittedAidTests._exercise_reference_tax_assessment(self, director_scope, family_scope, submitted,
+                                                                   policy, key, receipt, preview_check=preview)
+
+        SubmittedAidTests._exercise_detailed_submission(self, geographic=True, successor=True, typed_tax=True,
+                                                        reference_tax=True, residence_login_check=check)
 
     def test_customer_login_publishes_detailed_and_geographic_revisions(self):
         from psycopg.errors import CheckViolation
