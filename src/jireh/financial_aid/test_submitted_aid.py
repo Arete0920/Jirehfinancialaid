@@ -1,4 +1,5 @@
 """Submitted-version assessment and student/bucket decision acceptance."""
+from contextlib import contextmanager
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
@@ -943,6 +944,93 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self._exercise_detailed_submission(geographic=True, successor=True, restricted=True)
         self.assertEqual([name for name, _ in gateway.calls if name != "lock_authority"],
                          ["policy_publish", "submit", "residence_review_append"])
+
+    def test_detailed_correction_manifest_requires_a_boolean_opt_in(self):
+        from jireh.runtime.config import RuntimeConfigurationError
+        from jireh.runtime.restricted_fixtures import MANIFEST_SCHEMA, _manifest
+
+        scope = tuple(self.scope[name] for name in ("school_id", "household_id", "academic_year_id"))
+        manifest = {"schema": MANIFEST_SCHEMA, "submitted_aid": [], "saved_need": None,
+                    "legacy_income_review": False}
+        def parse(value):
+            return _manifest(json.dumps(value).encode("utf-8"), (scope,))[0]
+        self.assertNotIn("detailed_corrections", parse(manifest))
+        for enabled in (False, True):
+            self.assertIs(parse(manifest | {"detailed_corrections": enabled})["detailed_corrections"], enabled)
+        for invalid in (1, "true", None, []):
+            with self.assertRaises(RuntimeConfigurationError):
+                parse(manifest | {"detailed_corrections": invalid})
+
+    @override_settings(JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True)
+    def test_restricted_detailed_correction_requires_explicit_admission(self):
+        from .test_restricted_service_adapters import RestrictedGateway
+
+        self.fixture["director_a"].user_permissions.add(Permission.objects.get(
+            content_type__app_label="financial_aid", content_type__model="syntheticamendmentdecision",
+            codename="review_synthetic_submission_amendment"))
+        with RestrictedGateway(self) as gateway:
+            self._exercise_detailed_submission(geographic=True, successor=True, restricted=True,
+                residence_login_check=self._exercise_restricted_detailed_correction)
+        self.assertEqual([name for name, _ in gateway.calls if name.startswith("amend_")],
+                         ["amend_collect", "amend_propose", "amend_correct", "amend_decide"])
+
+    def _exercise_restricted_detailed_correction(self, director_scope, submitted, document, key):
+        from types import SimpleNamespace
+        from .submission_contract import SubmissionContractError
+        from .synthetic_amendments import read_effective_family_submission, read_correction_proposal
+        from .synthetic_final_submission import snapshot_evidence
+        from .synthetic_questionnaire_storage import _decode_snapshot, _resolve_policy_reference
+
+        app = submitted.application
+        scope = {"user": submitted.actor_user, "school_id": app.school_id,
+                 "household_id": app.household_id, "academic_year_id": app.academic_year_id}
+        reviewer_scope = {"reviewer": director_scope["user"], "school_id": app.school_id,
+                          "academic_year_id": app.academic_year_id, "application_id": app.pk}
+        frozen = snapshot_evidence(submitted, key)
+        original, binding = _decode_snapshot(SimpleNamespace(revision=submitted.questionnaire_revision,
+            ciphertext=submitted.questionnaire_ciphertext), app, key)
+        policy = _resolve_policy_reference(binding.revision_id, binding.revision_sha256, app, binding.member_ids)
+        collection = record_amendment_collection_consent(**scope, action_id=uuid4(),
+            use_affirmed=True, use_version=USE_CONSENT_VERSION)
+        changed = deepcopy(original)
+        changed["financial_profile"]["income"]["wages"] += 100
+        proposal_args = dict(scope, action_id=uuid4(), expected_base_version=1,
+            collection_id=collection.pk, answers=changed, catalog=self.catalog, policy=policy, key=key)
+        flag = "JIREH_SYNTHETIC_DETAILED_CORRECTION_ACCEPTANCE"
+        with self.settings(**{flag: False}), self.assertRaises(SubmissionContractError):
+            save_correction_proposal(**proposal_args)
+        with self.settings(**{flag: True}):
+            proposal = save_correction_proposal(**proposal_args)
+            self.assertEqual(save_correction_proposal(**proposal_args).pk, proposal.pk)
+            evidence = read_correction_proposal(**scope, proposal_id=proposal.pk, key=key)
+            self.assertEqual(evidence["answers"], changed)
+            self.assertEqual(evidence["documents"], frozen["documents"])
+            self.assertEqual(evidence["children"], frozen["children"])
+            self.assertEqual(evidence["geographic_context"]["source_version"], 2)
+            self.assertEqual(evidence["geographic_context"]["residence"]["evidence_status"], "applicant_reported")
+        request_args = dict(scope, action_id=uuid4(), proposal_id=proposal.pk,
+            expected_digest=proposal.review_digest, reviewed=True, use_affirmed=True, use_version=USE_CONSENT_VERSION,
+            accuracy_affirmed=True, accuracy_version=ACCURACY_VERSION, reason="Fictional wage correction")
+        with self.settings(**{flag: False}), self.assertRaises(SubmissionContractError):
+            request_correction(**request_args)
+        with self.settings(**{flag: True}):
+            request = request_correction(**request_args)
+            self.assertEqual(request_correction(**request_args).pk, request.pk)
+        decision_args = dict(reviewer_scope, action_id=uuid4(), request_id=request.pk,
+            expected_base_version=1, outcome="APPROVED", reason="Reviewed fictional correction")
+        with self.settings(**{flag: False}), self.assertRaises(SubmissionContractError):
+            review_amendment_request(**decision_args)
+        with self.settings(**{flag: True}):
+            with self.assertRaises((PermissionDenied, Http404)):
+                review_amendment_request(**(decision_args | {"reviewer": self.fixture["director_b"]}))
+            decision = review_amendment_request(**decision_args)
+            self.assertEqual(review_amendment_request(**decision_args).pk, decision.pk)
+        with self.settings(**{flag: False}):
+            effective = read_effective_family_submission(**scope, key=key)
+            self.assertEqual(effective["version"], 2)
+            self.assertEqual(effective["answers"], changed)
+            self.assertEqual(read_effective_family_submission(**scope, version=1, key=key)["answers"], original)
+            self.assertEqual(snapshot_evidence(submitted, key), frozen)
 
     def test_bennett_household_freezes_geographic_original_and_keeps_assessment_held(self):
         self._exercise_detailed_submission(geographic=True)
@@ -3119,60 +3207,60 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
         self.setUpTestData()
         super().setUp()
 
+    @contextmanager
+    def actual_customer(self, key):
+        from contextlib import ExitStack
+        from jireh.runtime.restricted_config import RestrictedRuntimeConfig
+        from .synthetic_document_views import _backend
+
+        backend = _backend()
+        config = RestrictedRuntimeConfig(surface="customer", runtime=None,
+            origin="", rp_id="", other_origin="", migration_role=self.migration_role,
+            journal_role=self.journal_role, fixture_scopes=settings.JIREH_FINANCIAL_FIXTURE_SCOPES,
+            questionnaire_key=key)
+        connection.close()
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(connection.settings_dict, {
+                "USER": self.customer_role, "PASSWORD": self.customer_password}))
+            stack.enter_context(self.settings(JIREH_RESTRICTED_CONFIG=config))
+            # Replace only the hosted startup and storage adapters. The
+            # existing SQL authority, receipt lookups and locks run unchanged.
+            for target in ("jireh.runtime.restricted_admission.restricted_profile_requested",
+                "jireh.runtime.customer_contributor_sessions.restricted_profile_requested",
+                "jireh.financial_aid.synthetic_tax_wage_documents.restricted_profile_requested",
+                "jireh.runtime.restricted_admission.restricted_profile_configured",
+                "jireh.runtime.restricted_admission.restricted_profile_available",
+                "jireh.runtime.restricted_transition_client.restricted_profile_configured"):
+                stack.enter_context(patch(target, return_value=True))
+            stack.enter_context(patch("jireh.runtime.restricted_storage.restricted_document_backend",
+                return_value=backend))
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT current_user, session_user")
+                    self.assertEqual(cursor.fetchone(), (self.customer_role, self.customer_role))
+                yield
+            finally:
+                connection.close()
+
     @override_settings(JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE=True)
     def test_customer_login_previews_and_records_geographic_assessment_from_scoped_receipts(self):
-        from contextlib import ExitStack, contextmanager
-
         from django.db import DatabaseError
         from psycopg.errors import InsufficientPrivilege
-        from jireh.runtime.restricted_config import RestrictedRuntimeConfig
         from jireh.runtime.customer_contributor_sessions import ContributorFixtureGrant
         from .models import SyntheticResidenceReview, SyntheticTaxWageReview
         from .submitted_aid import (preview_submitted_geographic_assessment, preview_submitted_geographic_need,
                                     record_submitted_residence_review)
-        from .synthetic_document_views import _backend
         from .synthetic_final_submission import snapshot_evidence
         from .synthetic_tax_wage_documents import read_submitted_tax_wage_case
         from .synthetic_tax_wage_receipts import record_submitted_tax_wage_review
-
-        @contextmanager
-        def actual_customer(key):
-            backend = _backend()
-            config = RestrictedRuntimeConfig(surface="customer", runtime=None,
-                origin="", rp_id="", other_origin="", migration_role=self.migration_role,
-                journal_role=self.journal_role, fixture_scopes=settings.JIREH_FINANCIAL_FIXTURE_SCOPES,
-                questionnaire_key=key)
-            connection.close()
-            with ExitStack() as stack:
-                stack.enter_context(patch.dict(connection.settings_dict, {
-                    "USER": self.customer_role, "PASSWORD": self.customer_password}))
-                stack.enter_context(self.settings(JIREH_RESTRICTED_CONFIG=config))
-                # Replace only the hosted startup and storage adapters. The
-                # existing SQL authority, receipt lookups and locks run unchanged.
-                for target in ("jireh.runtime.restricted_admission.restricted_profile_requested",
-                    "jireh.runtime.customer_contributor_sessions.restricted_profile_requested",
-                    "jireh.financial_aid.synthetic_tax_wage_documents.restricted_profile_requested",
-                    "jireh.runtime.restricted_admission.restricted_profile_configured",
-                    "jireh.runtime.restricted_admission.restricted_profile_available",
-                    "jireh.runtime.restricted_transition_client.restricted_profile_configured"):
-                    stack.enter_context(patch(target, return_value=True))
-                stack.enter_context(patch("jireh.runtime.restricted_storage.restricted_document_backend",
-                    return_value=backend))
-                try:
-                    with connection.cursor() as cursor:
-                        cursor.execute("SELECT current_user, session_user")
-                        self.assertEqual(cursor.fetchone(), (self.customer_role, self.customer_role))
-                    yield
-                finally:
-                    connection.close()
 
         def check(director_scope, submitted, residence_document, key):
             frozen = snapshot_evidence(submitted, key)
             policy = SyntheticAidPolicyRevision.objects.get(pk=frozen["geographic_context"]["policy"]["id"])
             family_scope = dict(user=submitted.actor_user, school_id=director_scope["school_id"],
                 household_id=submitted.application.household_id, academic_year_id=director_scope["academic_year_id"])
-            with actual_customer(key):
+            with self.actual_customer(key):
                 record_submitted_residence_review(**director_scope, action_id=uuid4(), source_version=1,
                     source_digest=submitted.review_digest, document_id=residence_document.pk, confirmed=True)
                 case = read_submitted_tax_wage_case(**director_scope, source_version=1)
@@ -3188,7 +3276,7 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
 
             def preview_and_record(args):
                 action = uuid4()
-                with actual_customer(key):
+                with self.actual_customer(key):
                     need = preview_submitted_geographic_need(**args)
                     self.assertEqual((need.taxes_cents, need.unmet_tuition_cents), (240000, 1966400))
                     result = preview_submitted_geographic_assessment(**args)
@@ -3267,10 +3355,10 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
                                 "expected_revision": 1, "amount_cents": 100000000}))
                 grant = SchoolStaffAccess.objects.get(pk=saved.actor_grant_id)
                 SchoolStaffAccess.objects.filter(pk=grant.pk).update(is_active=False)
-                with actual_customer(key), self.assertRaises(PermissionDenied):
+                with self.actual_customer(key), self.assertRaises(PermissionDenied):
                     read_submitted_assessment(**director_scope, assessment_id=saved.pk)
                 SchoolStaffAccess.objects.filter(pk=grant.pk).update(is_active=True)
-                with actual_customer(key):
+                with self.actual_customer(key):
                     self.assertFalse(read_submitted_assessment(**director_scope, assessment_id=saved.pk)["current"])
                     with self.assertRaises(Http404):
                         preview_submitted_geographic_assessment(**args)
@@ -3283,6 +3371,30 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
 
         SubmittedAidTests._exercise_detailed_submission(self, geographic=True, successor=True, typed_tax=True,
                                                         reference_tax=True, residence_login_check=check)
+
+    @override_settings(JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True)
+    def test_customer_login_commits_reviewed_detailed_correction(self):
+        from django.db import DatabaseError
+        from psycopg.errors import InsufficientPrivilege
+        from .models import SyntheticAmendmentProposal, SyntheticAmendmentDecision
+
+        self.fixture["director_a"].user_permissions.add(Permission.objects.get(
+            content_type__app_label="financial_aid", content_type__model="syntheticamendmentdecision",
+            codename="review_synthetic_submission_amendment"))
+
+        def check(director_scope, submitted, document, key):
+            with self.actual_customer(key):
+                for model in (SyntheticAmendmentProposal, SyntheticAmendmentDecision):
+                    with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                        with connection.cursor() as cursor:
+                            cursor.execute("INSERT INTO " + connection.ops.quote_name(model._meta.db_table) + " DEFAULT VALUES")
+                    self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
+                SubmittedAidTests._exercise_restricted_detailed_correction(self, director_scope, submitted, document, key)
+            self.assertEqual(SyntheticAmendmentProposal.objects.filter(submission=submitted).count(), 1)
+            self.assertEqual(SyntheticAmendmentDecision.objects.filter(submission=submitted).count(), 1)
+
+        SubmittedAidTests._exercise_detailed_submission(self, geographic=True, successor=True,
+                                                        residence_login_check=check)
 
     def test_customer_login_publishes_detailed_and_geographic_revisions(self):
         from psycopg.errors import CheckViolation

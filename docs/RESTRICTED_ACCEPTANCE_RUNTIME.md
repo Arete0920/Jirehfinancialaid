@@ -169,7 +169,15 @@ stored row to its grant and policy. The journal does not independently
 authenticate the filesystem manifest. Both HTTP roles retain raw private-table
 denials. No private amount is aggregated, and a reviewed receipt keeps the
 independent reconciliation hold in place until policy reconciliation is
-implemented. Detailed corrections remain held.
+implemented. The optional boolean `detailed_corrections` defaults to false.
+When enabled, the scoped fictional customer profile may propose a detailed
+correction, record renewed consent and request review, and apply an explicit
+independent approval via the existing amendment journal. A correction is an
+immutable successor of the original source, not a replacement for the original
+submission, consent, or settlement. Historical reads, rejection and withdrawal
+remain available when the flag is disabled. Corrected geographic sources do not
+inherit the original residence, tax, assessment or award admission; the existing
+holds remain until current-source evidence is established.
 The optional boolean `geographic_awards` defaults to false and requires a
 configured fictional tax pack and submitted-aid fixtures when true. Original
 reference-tax assessments alone are admitted to the scoped geographic award

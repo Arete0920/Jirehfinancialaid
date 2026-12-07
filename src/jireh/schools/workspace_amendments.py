@@ -238,7 +238,7 @@ def workspace_amendment_editor(request, school_id, household_id, academic_year_i
     application = original.application
     saved = effective["answers"]
     try:
-        from jireh.financial_aid.synthetic_questionnaire_storage import _policy_for_snapshot, detailed_submission_enabled
+        from jireh.financial_aid.synthetic_questionnaire_storage import _policy_for_snapshot
 
         fixture_policy, contributors = fictional_questionnaire_policy(application)
         frozen = SimpleNamespace(revision=original.questionnaire_revision,
@@ -254,7 +254,7 @@ def workspace_amendment_editor(request, school_id, household_id, academic_year_i
     except (QuestionnaireValidationError, OSError, UnicodeError, json.JSONDecodeError) as exc:
         return _failure(exc, reading=True)
     detailed_only = policy.detailed_treatment_sha256 is not None
-    if detailed_only and not detailed_submission_enabled(application):
+    if detailed_only and not service.detailed_correction_enabled(application):
         return HttpResponse("Detailed corrections are unavailable. Submitted history remains available.", status=409)
     posted = request.POST if request.method == "POST" else None
     # Amend the effective financial evidence, not the original ciphertext.
