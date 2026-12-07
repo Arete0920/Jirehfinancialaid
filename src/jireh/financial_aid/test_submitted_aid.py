@@ -3099,12 +3099,13 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
 
     @override_settings(JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE=True)
-    def test_customer_login_previews_geographic_assessment_from_scoped_receipts(self):
+    def test_customer_login_previews_and_records_geographic_assessment_from_scoped_receipts(self):
         from contextlib import ExitStack, contextmanager
 
         from django.db import DatabaseError
         from psycopg.errors import InsufficientPrivilege
         from jireh.runtime.restricted_config import RestrictedRuntimeConfig
+        from jireh.runtime.customer_contributor_sessions import ContributorFixtureGrant
         from .models import SyntheticResidenceReview, SyntheticTaxWageReview
         from .submitted_aid import (preview_submitted_geographic_assessment, preview_submitted_geographic_need,
                                     record_submitted_residence_review)
@@ -3163,7 +3164,8 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
                 application_id=director_scope["application_id"], submission_id=submitted.pk,
                 policy_id=policy.pk, plan_id=policy.plan_id))
 
-            def preview(args):
+            def preview_and_record(args):
+                action = uuid4()
                 with actual_customer(key):
                     need = preview_submitted_geographic_need(**args)
                     self.assertEqual((need.taxes_cents, need.unmet_tuition_cents), (240000, 1966400))
@@ -3178,12 +3180,52 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
                     for changed in ({"expected_source_version": 2}, {"expected_fixture_digest": "0" * 64}):
                         with self.subTest(changed=tuple(changed)), self.assertRaises(SubmittedAidError):
                             preview_submitted_geographic_assessment(**(args | changed))
-                    with self.assertRaises(Http404):
-                        record_submitted_assessment(**args, action_id=uuid4())
                     self.assertFalse(SyntheticSubmittedAssessment.objects.filter(submission=submitted).exists())
+                    with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                        with connection.cursor() as cursor:
+                            cursor.execute("INSERT INTO financial_aid_syntheticsubmittedassessment DEFAULT VALUES")
+                    self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
+                    with transaction.atomic():
+                        rolled_back = record_submitted_assessment(**args, action_id=uuid4())
+                        self.assertTrue(read_submitted_assessment(**director_scope, assessment_id=rolled_back.pk)["ready"])
+                        transaction.set_rollback(True)
+                    self.assertFalse(SyntheticSubmittedAssessment.objects.filter(submission=submitted).exists())
+                    saved = record_submitted_assessment(**args, action_id=action)
+                    self.assertEqual(record_submitted_assessment(**args, action_id=action).pk, saved.pk)
+                    with self.assertRaisesRegex(SubmittedAidError, "action_conflict"):
+                        record_submitted_assessment(**(args | {"expected_fixture_digest": "0" * 64}), action_id=action)
+                    view = read_submitted_assessment(**director_scope, assessment_id=saved.pk)
+                    self.assertTrue(view["current"])
+                    self.assertEqual(view["totals"]["recommendation_cents"], 290000)
+                    projection = read_director_aid_decisions(**director_scope)
+                    self.assertTrue(projection["can_assess"])
+                    self.assertFalse(any(bucket["can_decide"] for student in projection["students"]
+                                         for bucket in student["buckets"]))
+                    with self.assertRaises(Http404):
+                        record_student_bucket_decision(**director_scope, action_id=uuid4(), assessment_id=saved.pk,
+                            selection_id=UUID(submitted.selection_ids[0]), bucket="need", expected_revision=0,
+                            amount_cents=100, reason="Fictional decision remains held")
+                    contributor = ContributorFixtureGrant(uuid4(), self.fixture["parent"].pk,
+                        director_scope["school_id"], family_scope["household_id"], director_scope["academic_year_id"],
+                        director_scope["application_id"], case.scope.filing_member_ids[1],
+                        submitted.questionnaire_revision, timezone.now() + timedelta(hours=1))
+                    with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=(contributor,)):
+                        with self.assertRaisesRegex(SubmittedAidError, "geographic_reference_tax_evidence_unavailable"):
+                            preview_submitted_geographic_assessment(**args)
+                grant = SchoolStaffAccess.objects.get(pk=saved.actor_grant_id)
+                SchoolStaffAccess.objects.filter(pk=grant.pk).update(is_active=False)
+                with actual_customer(key), self.assertRaises(PermissionDenied):
+                    read_submitted_assessment(**director_scope, assessment_id=saved.pk)
+                SchoolStaffAccess.objects.filter(pk=grant.pk).update(is_active=True)
+                with actual_customer(key):
+                    self.assertFalse(read_submitted_assessment(**director_scope, assessment_id=saved.pk)["current"])
+                    with self.assertRaises(Http404):
+                        preview_submitted_geographic_assessment(**args)
+                self.assertEqual(SyntheticSubmittedAssessment.objects.filter(submission=submitted).count(), 1)
+                self.assertFalse(SyntheticStudentAidDecision.objects.filter(submission=submitted).exists())
 
             SubmittedAidTests._exercise_reference_tax_assessment(self, director_scope, family_scope, submitted,
-                                                                   policy, key, receipt, preview_check=preview)
+                policy, key, receipt, preview_check=preview_and_record)
 
         SubmittedAidTests._exercise_detailed_submission(self, geographic=True, successor=True, typed_tax=True,
                                                         reference_tax=True, residence_login_check=check)
