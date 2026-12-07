@@ -71,6 +71,17 @@ def _enabled():
         raise Http404()
 
 
+def detailed_correction_enabled(app):
+    """Admit only explicitly configured fictional restricted corrections."""
+    from jireh.runtime.restricted_admission import restricted_profile_requested
+
+    restricted = restricted_profile_requested()
+    return (detailed_submission_enabled(app, allow_restricted=restricted)
+            and (not restricted or (
+                getattr(settings, "JIREH_SYNTHETIC_DETAILED_CORRECTION_ACCEPTANCE", False) is True
+                and _restricted_client() is not None)))
+
+
 def _family(scope):
     app, grant = _locked_case(**scope)
     return app, grant, _read_snapshot(app)
@@ -452,7 +463,7 @@ def save_correction_proposal(*, action_id, expected_base_version, collection_id,
     normalized = json.loads(payload)
     detailed_policy = None
     if "financial_profile" in normalized:
-        if not detailed_submission_enabled(app):
+        if not detailed_correction_enabled(app):
             _error("review_required")
         try:
             detailed_policy = detailed_submission_basis(app, normalized, binding,
@@ -548,7 +559,10 @@ def request_correction(*, action_id, proposal_id, expected_digest, reviewed, use
     collection = _collection(original, grant, proposal.collection_id)
     if collection is None:
         _error("collection_required")
-    _proposal_evidence(proposal, key)
+    evidence = _proposal_evidence(proposal, key)
+    if (_restricted_client() is not None and "financial_profile" in evidence["answers"]
+            and not detailed_correction_enabled(original.application)):
+        _error("review_required")
     prior = SyntheticAmendmentReceipt.objects.filter(action_id=action_id).first()
     if prior is not None:
         return _receipt_retry(prior, original, grant, purpose=SyntheticAmendmentReceipt.CORRECTION_REQUEST,
@@ -658,7 +672,12 @@ def review_amendment_request(*, reviewer, school_id, academic_year_id, applicati
         _error("decision_invalid")
     if expected_base_version != row.base_version:
         _error("base_changed")
-    _request_evidence(row, key)
+    evidence = _request_evidence(row, key)
+    if (_restricted_client() is not None and outcome == SyntheticAmendmentDecision.APPROVED
+            and row.purpose == SyntheticAmendmentReceipt.CORRECTION_REQUEST
+            and "financial_profile" in evidence["answers"]
+            and not detailed_correction_enabled(original.application)):
+        _error("review_required")
     _read_reason(row, key)
     prior = SyntheticAmendmentDecision.objects.filter(action_id=action_id).select_related("submission__application").first()
     if prior is not None:
