@@ -260,6 +260,7 @@ OPERATION_SIGNATURES = (
     "public.jireh_restricted_contributor_decide_v1(uuid,integer,uuid,uuid,text)",
     "public.jireh_restricted_policy_publish_v1(uuid,uuid,integer,uuid,uuid,uuid,integer,text,jsonb)",
     "public.jireh_restricted_assessment_append_v1(uuid,uuid,integer,uuid,integer,uuid,uuid,integer,timestamp with time zone,timestamp with time zone,bytea,jsonb)",
+    "public.jireh_restricted_geographic_assessment_append_v1(uuid,uuid,integer,uuid,integer,uuid,uuid,integer,timestamp with time zone,timestamp with time zone,bytea,jsonb,uuid,uuid,text)",
     "public.jireh_restricted_student_decide_v1(uuid,uuid,integer,uuid,uuid,uuid,text,integer,bigint,bytea)",
 )
 
@@ -291,7 +292,7 @@ def _guard_signatures():
 
     contract = manifest()
     operations = contract["operation_signatures"]
-    if set(operations) != set(OPERATION_SIGNATURES) or len(operations) != 20:
+    if set(operations) != set(OPERATION_SIGNATURES) or len(operations) != len(OPERATION_SIGNATURES):
         raise ValueError("Reviewed operation contract changed; explicit review is required")
     guards = tuple(signature for signature in contract["routines"]
                    if signature not in OPERATION_SIGNATURES)

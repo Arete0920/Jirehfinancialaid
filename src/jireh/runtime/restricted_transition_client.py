@@ -54,7 +54,7 @@ def _execute(name, values):
         elif kind == "timestamp with time zone":
             _require(type(value) is datetime and value.utcoffset() is not None)
         elif kind == "bytea":
-            maximum = 262172 if name == "assessment_append" else (
+            maximum = 262172 if name in ("assessment_append", "geographic_assessment_append") else (
                 65564 if (name, index) in (("submit", 10), ("amend_propose", 9)) else (
                     32796 if (name, index) in (("amend_propose", 8), ("tax_review_append", 7)) else 16412))
             _require(type(value) is bytes and 29 <= len(value) <= maximum)
@@ -207,6 +207,15 @@ def assessment_append(*, assessment_id, action_id, actor_id, submission_id, expe
                       evidence_ciphertext, result_payload):
     return _execute("assessment_append", (assessment_id, action_id, actor_id, submission_id, expected_source_version,
         policy_id, fixture_id, fixture_revision, assessed_at, valid_until, evidence_ciphertext, result_payload))
+
+
+def geographic_assessment_append(*, assessment_id, action_id, actor_id, submission_id, expected_source_version,
+                                 policy_id, fixture_id, fixture_revision, assessed_at, valid_until,
+                                 evidence_ciphertext, result_payload, residence_receipt_id, tax_receipt_id,
+                                 tax_confirmation_digest):
+    return _execute("geographic_assessment_append", (assessment_id, action_id, actor_id, submission_id,
+        expected_source_version, policy_id, fixture_id, fixture_revision, assessed_at, valid_until,
+        evidence_ciphertext, result_payload, residence_receipt_id, tax_receipt_id, tax_confirmation_digest))
 
 
 def student_decide(*, decision_id, action_id, actor_id, submission_id, assessment_id,

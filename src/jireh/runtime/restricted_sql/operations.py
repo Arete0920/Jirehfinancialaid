@@ -821,11 +821,16 @@ BEGIN
 END;
 """))
 
-OPERATIONS.append(operation("assessment_append", (
+_ASSESSMENT_ARGUMENTS = (
     ("p_assessment_id", "uuid"), ("p_action_id", "uuid"), ("p_actor_id", "integer"), ("p_submission_id", "uuid"),
     ("p_expected_source_version", "integer"), ("p_policy_id", "uuid"), ("p_fixture_id", "uuid"),
     ("p_fixture_revision", "integer"), ("p_assessed_at", T), ("p_valid_until", T),
-    ("p_evidence_ciphertext", "bytea"), ("p_result_payload", "jsonb")), r"""
+    ("p_evidence_ciphertext", "bytea"), ("p_result_payload", "jsonb"))
+_ASSESSMENT_LEGACY_POLICY = (
+    "v_policy.policy_payload->>'schema' IN ('synthetic-submitted-aid-policy-v3','synthetic-submitted-aid-policy-v4')"
+)
+_ASSESSMENT_EVIDENCE_SHA = "    v_sha:=pg_catalog.encode(pg_catalog.sha256(p_evidence_ciphertext),'hex');"
+_ASSESSMENT_BODY = r"""
 DECLARE v_final public.financial_aid_syntheticfinalsubmission; v_app public.financial_aid_aidapplication;
     v_policy public.financial_aid_syntheticaidpolicyrevision; v_prior public.financial_aid_syntheticsubmittedassessment;
     v_grant uuid; v_source_version integer; v_source_decision uuid; v_now timestamptz; v_sha text;
@@ -885,7 +890,37 @@ BEGIN
        p_actor_id,v_grant,p_fixture_id,p_fixture_revision,p_assessed_at,p_valid_until,p_evidence_ciphertext,v_sha,p_result_payload);
     RETURN p_assessment_id;
 END;
-"""))
+"""
+OPERATIONS.append(operation("assessment_append", _ASSESSMENT_ARGUMENTS, _ASSESSMENT_BODY))
+
+_GEOGRAPHIC_ASSESSMENT_SCOPE = r"""
+    IF p_residence_receipt_id IS NULL OR p_tax_receipt_id IS NULL OR p_tax_confirmation_digest IS NULL
+       OR p_assessed_at IS NULL OR p_valid_until IS NULL
+       OR (p_assessed_at AT TIME ZONE 'UTC')::date < (v_policy.policy_payload->'geographic'->'terms'->>'effective_from')::date
+       OR p_valid_until > ((v_policy.policy_payload->'geographic'->'terms'->>'effective_until')::date::timestamp
+                            AT TIME ZONE 'UTC')
+       OR NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticresidencereview r
+           WHERE r.id=p_residence_receipt_id AND r.created_at<=p_assessed_at
+             AND r.effective_on<=(p_assessed_at AT TIME ZONE 'UTC')::date)
+       OR NOT EXISTS (SELECT 1 FROM public.financial_aid_synthetictaxwagereview r
+           WHERE r.id=p_tax_receipt_id AND r.reviewed_at<=p_assessed_at)
+       OR public.jireh_restricted_residence_review_read_v1(p_actor_id,v_final.id,1)
+          ->'receipt'->>'id' IS DISTINCT FROM p_residence_receipt_id::text
+       OR public.jireh_restricted_tax_review_read_v1(p_actor_id,v_final.id,v_policy.id,p_tax_confirmation_digest)
+          ->'receipt'->>'id' IS DISTINCT FROM p_tax_receipt_id::text THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted geographic assessment evidence unavailable';
+    END IF;
+"""
+if _ASSESSMENT_BODY.count(_ASSESSMENT_LEGACY_POLICY) != 1 or _ASSESSMENT_BODY.count(_ASSESSMENT_EVIDENCE_SHA) != 1:
+    raise ValueError("Restricted assessment source anchors unavailable")
+OPERATIONS.append(operation("geographic_assessment_append", (*_ASSESSMENT_ARGUMENTS,
+    ("p_residence_receipt_id", "uuid"), ("p_tax_receipt_id", "uuid"), ("p_tax_confirmation_digest", "text")),
+    _ASSESSMENT_BODY.replace(_ASSESSMENT_LEGACY_POLICY,
+        "v_policy.policy_payload->>'schema' IS DISTINCT FROM 'synthetic-submitted-aid-policy-v4'\n"
+        "       OR v_policy.policy_payload->'geographic'->'terms'->>'version' "
+        "IS DISTINCT FROM 'fictional-geographic-reference-tax-2025-line22-v1'\n"
+        "       OR v_source_version IS DISTINCT FROM 1").replace(_ASSESSMENT_EVIDENCE_SHA,
+        _GEOGRAPHIC_ASSESSMENT_SCOPE + _ASSESSMENT_EVIDENCE_SHA)))
 
 OPERATIONS.append(operation("student_decide", (
     ("p_decision_id", "uuid"), ("p_action_id", "uuid"), ("p_actor_id", "integer"), ("p_submission_id", "uuid"),

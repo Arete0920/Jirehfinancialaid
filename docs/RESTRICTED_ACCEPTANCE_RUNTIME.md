@@ -148,8 +148,14 @@ operator role has no receipt access, and private contributor and tax tables
 remain inaccessible.
 The journal owner alone can append; the migration's immutable receipt guard
 continues to enforce exact original document, actor, source and review digest.
-Detailed corrections, private contributor and tax review, geographic assessment
-and awards remain held. Actual-login and target acceptance are separate release gates.
+The scoped tax journal accepts the configured fictional pack for the exact
+original submission. A published geographic policy that explicitly selects the
+reviewed reference-year tax treatment can use the live tax and residence
+receipts for a preview or persisted assessment. The assessment journal checks
+both receipts and holds cases with unresolved contributor evidence. Reinstall
+the reviewed SQL boundary to admit the new assessment routine and result pin.
+Detailed corrections, private contributor reconciliation and geographic
+awards remain held. Actual-login and target acceptance are separate gates.
 
 The customer storage factory reuses `LocalEncryptedClamdBackend` and
 `ClamdInstreamScanner` with the existing 4096-byte fictional-document bound.

@@ -9,6 +9,7 @@ source file and hash identify subsequent reviewed migration replacements.
 Role creation, temporary ownership-transfer prerequisites and exact EXECUTE/
 table grants belong to the root-owned installation, not this source generator.
 """
+from dataclasses import replace
 from hashlib import sha256
 import json
 from importlib.resources import files
@@ -22,13 +23,37 @@ _ROLE = re.compile(r"[a-z][a-z0-9_]{0,62}\Z")
 _SNAPSHOT_PATH = files(__package__).joinpath("guard_sources.json")
 
 
+_V4_GUARD_CHANGES = {
+    "jireh_sub_assessment_result_valid": (
+        ("    IF policy->>'schema' = 'synthetic-submitted-aid-policy-v4' THEN RETURN false; END IF;\n", ""),
+        ("'synthetic-submitted-aid-policy-v2','synthetic-submitted-aid-policy-v3');",
+         "'synthetic-submitted-aid-policy-v2','synthetic-submitted-aid-policy-v3','synthetic-submitted-aid-policy-v4');"),
+        ("           WHEN policy->>'schema'='synthetic-submitted-aid-policy-v3' THEN 'synthetic-submitted-assessment-v3'",
+         "           WHEN policy->>'schema'='synthetic-submitted-aid-policy-v4' THEN 'synthetic-submitted-assessment-v4'\n"
+         "           WHEN policy->>'schema'='synthetic-submitted-aid-policy-v3' THEN 'synthetic-submitted-assessment-v3'"),
+    ),
+    "jireh_sub_decision_guard": (
+        ("    SELECT * INTO head FROM public.financial_aid_syntheticaidpolicyrevision",
+         "    IF policy.policy_payload->>'schema' = 'synthetic-submitted-aid-policy-v4' THEN\n"
+         "        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Geographic award integration remains held';\n"
+         "    END IF;\n    SELECT * INTO head FROM public.financial_aid_syntheticaidpolicyrevision"),
+    ),
+}
+
+
 def routines():
     captured = json.loads(_SNAPSHOT_PATH.read_text(encoding="utf-8"))
     guards = []
     for value in captured["guards"]:
         data = {key: value[key] for key in Routine.__dataclass_fields__}
         data["arguments"] = tuple(tuple(argument) for argument in data["arguments"])
-        guards.append(Routine(**data))
+        routine = Routine(**data)
+        body = routine.body
+        for previous, updated in _V4_GUARD_CHANGES.get(routine.name, ()):
+            if body.count(previous) != 1:
+                raise ValueError("Reviewed geographic assessment guard anchor unavailable")
+            body = body.replace(previous, updated)
+        guards.append(replace(routine, body=body))
     result = (*guards, *OPERATIONS)
     if len({routine.signature for routine in result}) != len(result):
         raise ValueError("Duplicate reviewed routine signature")
@@ -79,7 +104,9 @@ def manifest():
         guard_source_provenance={"public." + value["name"] + "(" +
             ",".join(kind for _, kind in value["arguments"]) + ")": dict(
                 source_file=value["provenance"], original_source_sha256=value["original_source_sha256"],
-                transformations=value.get("transformations", [])) for value in captured["guards"]},
+                transformations=[*value.get("transformations", []), *(
+                    ["Apply the reviewed V4 result-shape or award guard from migration 0031."]
+                    if value["name"] in _V4_GUARD_CHANGES else [])]) for value in captured["guards"]},
         operation_signatures=[routine.signature for routine in OPERATIONS],
         prepared_only=True, database_executed=False)
 

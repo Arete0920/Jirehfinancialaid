@@ -372,7 +372,7 @@ def _read_current_geographic_tax_evidence(*, receipt_id, expected_policy_id, pen
     state = _effective(original, key)
     if state["withdrawn"] or state["version"] != bound.source_version:
         _deny("tax_wage_source_changed")
-    _geographic_policy_admission(original, state, policy, key, timezone.now())
+    _geographic_policy_admission(original, state, policy, key, timezone.now(), user=scope["user"])
     terms, _, _ = published_geographic_basis(policy.policy_payload["geographic"],
         school_id=bound.school_id, academic_year_id=bound.academic_year_id)
     references = tuple(
