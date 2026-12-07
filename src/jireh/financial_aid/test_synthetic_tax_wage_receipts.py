@@ -156,14 +156,21 @@ class RestrictedTaxReviewPostgresTests(RestrictedPostgresLoginMixin, TaxWageDocu
                                                       receipt_id=row.pk), first)
         self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
         self.assertFalse(SyntheticStudentAidDecision.objects.exists())
-        from jireh.schools.models import SchoolStaffAccess
+        from jireh.schools.models import GrantTransitionEvent, SchoolStaffAccess
 
         grant_id = row.reviewer_grant_id
+        grant_epoch = SchoolStaffAccess.objects.get(pk=grant_id).updated_at
         SchoolStaffAccess.objects.filter(pk=grant_id).update(is_active=False)
         with self.assertRaises(CheckViolation), self.customer_connection() as customer:
             customer.execute(read, scope)
         SchoolStaffAccess.objects.filter(pk=grant_id).update(is_active=True)
-        self.assertGreater(SchoolStaffAccess.objects.get(pk=grant_id).updated_at, row.reviewed_at)
+        # QuerySet.update intentionally leaves updated_at unchanged: immutable
+        # transition events, not a caller-maintained timestamp, must invalidate reliance.
+        self.assertEqual(SchoolStaffAccess.objects.get(pk=grant_id).updated_at, grant_epoch)
+        events = GrantTransitionEvent.objects.filter(grant_kind=GrantTransitionEvent.KIND_STAFF,
+            grant_id=grant_id, created_at__gt=row.reviewed_at).order_by("created_at")
+        self.assertEqual(list(events.values_list("action", flat=True)), [
+            GrantTransitionEvent.ACTION_REVOKED, GrantTransitionEvent.ACTION_REACTIVATED])
         with self.customer_connection() as customer:
             self.assertEqual(customer.execute(read, scope).fetchone(), ({"receipt": None},))
         with self.assertRaises(CheckViolation), self.customer_connection() as customer:

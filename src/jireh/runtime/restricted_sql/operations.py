@@ -1090,6 +1090,9 @@ _TAX_REVIEW_SCOPE = r"""
     END IF;
     SELECT id,updated_at INTO v_grant,v_grant_epoch FROM public.schools_schoolstaffaccess WHERE school_id=v_app.school_id
       AND user_id=p_actor_id AND is_active AND role='AID_DIRECTOR';
+    SELECT GREATEST(v_grant_epoch, max(created_at)) INTO v_grant_epoch
+      FROM public.schools_granttransitionevent WHERE grant_kind='STAFF' AND grant_id=v_grant
+        AND school_id=v_app.school_id;
     PERFORM 1 FROM public.schools_academicyear WHERE id=v_app.academic_year_id
       AND school_id=v_app.school_id FOR UPDATE;
     IF NOT FOUND OR v_grant IS NULL OR public.jireh_amendment_scope(v_final.id,true) IS DISTINCT FROM 1

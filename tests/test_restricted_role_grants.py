@@ -41,8 +41,7 @@ class RoleGrantsTests(unittest.TestCase):
         self.assertIn(f'GRANT SELECT ("application_id") ON TABLE "public"."{table}" TO "fixture_journal";',
                       statements)
 
-    def test_private_tax_receipt_is_journal_only(self):
-        table = "financial_aid_synthetictaxwagereview"
+    def _assert_private_receipt_is_journal_only(self, table):
         self.assertNotIn(table, CUSTOMER)
         self.assertNotIn(table, OPERATOR)
         grant = JOURNAL_OWNER[table]
@@ -54,18 +53,12 @@ class RoleGrantsTests(unittest.TestCase):
         self.assertTrue(grants)
         self.assertTrue(all(sql.endswith('TO "fixture_journal";') for sql in grants))
 
+
+    def test_private_tax_receipt_is_journal_only(self):
+        self._assert_private_receipt_is_journal_only("financial_aid_synthetictaxwagereview")
+
     def test_private_residence_receipt_is_journal_only(self):
-        table = "financial_aid_syntheticresidencereview"
-        self.assertNotIn(table, CUSTOMER)
-        self.assertNotIn(table, OPERATOR)
-        grant = JOURNAL_OWNER[table]
-        self.assertTrue(grant.select)
-        self.assertTrue(grant.insert)
-        self.assertEqual((grant.update, grant.delete), ((), False))
-        statements = acl_statements(**ROLES)
-        grants = [sql for sql in statements if sql.startswith("GRANT") and f'ON TABLE "public"."{table}"' in sql]
-        self.assertTrue(grants)
-        self.assertTrue(all(sql.endswith('TO "fixture_journal";') for sql in grants))
+        self._assert_private_receipt_is_journal_only("financial_aid_syntheticresidencereview")
 
     def test_customer_protected_tables_are_select_only(self):
         for table in PROTECTED_TABLES:
