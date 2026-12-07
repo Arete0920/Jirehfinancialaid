@@ -201,12 +201,15 @@ class RestrictedRedemptionPostgresTests(RestrictedPostgresLoginMixin, Transactio
         with self.assertRaises(CheckViolation), self.customer_connection() as customer:
             customer.execute(sql, (outsider.pk, app.pk))
         self.assert_acl_denied("SELECT application_id FROM public.financial_aid_syntheticcontributorevidence", ())
+        self.assert_acl_denied("SELECT ciphertext FROM public.financial_aid_syntheticcontributorevidence", ())
         with connection.cursor() as cursor:
             cursor.execute("SELECT has_column_privilege(%s,%s,%s,'SELECT'), "
+                           "has_column_privilege(%s,%s,%s,'SELECT'), "
                            "has_column_privilege(%s,%s,%s,'SELECT')", (
                 self.journal_role, "public.financial_aid_syntheticcontributorevidence", "application_id",
-                self.journal_role, "public.financial_aid_syntheticcontributorevidence", "ciphertext"))
-            self.assertEqual(cursor.fetchone(), (True, False))
+                self.journal_role, "public.financial_aid_syntheticcontributorevidence", "ciphertext",
+                self.journal_role, "public.financial_aid_syntheticcontributorevidence", "action_id"))
+            self.assertEqual(cursor.fetchone(), (True, True, False))
 
     def test_restricted_customer_login_has_no_private_evidence_access(self):
         self.assertEqual(set(HTTP_PRIVATE_TABLES), {

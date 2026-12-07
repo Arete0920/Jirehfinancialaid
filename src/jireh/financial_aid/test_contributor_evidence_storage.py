@@ -2,6 +2,8 @@
 from dataclasses import replace
 from datetime import timedelta
 import json
+from unittest import skipUnless
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.conf import settings
@@ -9,12 +11,13 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.http import Http404
-from django.test import Client, TestCase, override_settings
+from django.test import Client, TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
 from jireh.runtime.customer_contributor_sessions import ContributorFixtureGrant, independent_contributor_review_required
 from jireh.schools.models import Household, HouseholdAccess
+from jireh.schools.test_restricted_redemption import RestrictedPostgresLoginMixin
 from . import test_submitted_aid as fixtures
 from . import test_customer_director_sessions as sessions
 from .contributor_evidence_storage import read_private_contributor_evidence, save_private_contributor_evidence
@@ -28,11 +31,13 @@ from .synthetic_consent import record_collection_consent
 from .synthetic_questionnaire_storage import _policy_for_draft, save_fictional_questionnaire
 
 
-@override_settings(**(fixtures._SETTINGS | {
+_PRIVATE_CONTRIBUTOR_SETTINGS = fixtures._SETTINGS | {
     "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE": True,
     "JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE": True,
-}))
-class PrivateContributorStorageTests(fixtures.SubmittedAidFixtureMixin, TestCase):
+}
+
+
+class PrivateContributorStorageFixture(fixtures.SubmittedAidFixtureMixin):
     staged_detailed_payload = fixtures.SubmittedAidTests.staged_detailed_payload
     route = sessions.DirectorSessionTests.route
     get = sessions.DirectorSessionTests.get
@@ -76,6 +81,9 @@ class PrivateContributorStorageTests(fixtures.SubmittedAidFixtureMixin, TestCase
                          use_affirmed=True, use_version=USE_CONSENT_VERSION,
                          accuracy_affirmed=True, accuracy_version=ACCURACY_VERSION, exclusively_attributable=True)
 
+
+@override_settings(**_PRIVATE_CONTRIBUTOR_SETTINGS)
+class PrivateContributorStorageTests(PrivateContributorStorageFixture, TestCase):
     def test_encrypted_revision_retry_and_revocation_hold(self):
         self.assertEqual(read_private_contributor_evidence(**self.access), {"revision": 0, "profile": None})
         first = save_private_contributor_evidence(**self.args)
@@ -376,3 +384,104 @@ class PrivateContributorStorageTests(fixtures.SubmittedAidFixtureMixin, TestCase
         self.assertEqual(self.get(client, url).status_code, 404)
         self.assertEqual(self.get(client, page).status_code, 404)
         self.assertNotContains(self.get(client, case_url), "Open private evidence")
+
+
+@skipUnless(connection.vendor == "postgresql", "Actual restricted PostgreSQL login required")
+@override_settings(**_PRIVATE_CONTRIBUTOR_SETTINGS)
+class RestrictedPrivateContributorReviewTests(RestrictedPostgresLoginMixin, PrivateContributorStorageFixture,
+                                               TransactionTestCase):
+    def setUp(self):
+        self.setUpTestData()
+        super().setUp()
+
+    def test_customer_login_discovers_reads_and_records_only_scoped_evidence(self):
+        from contextlib import ExitStack, contextmanager
+
+        from django.contrib.auth.models import Permission
+        from django.db import DatabaseError
+        from psycopg.errors import InsufficientPrivilege
+
+        from jireh.runtime.restricted_config import RestrictedRuntimeConfig
+        from jireh.schools.models import SchoolStaffAccess
+        from .contributor_evidence_review import (list_private_contributor_reviews, read_private_contributor_review,
+                                                  record_private_contributor_review)
+        from .models import SyntheticContributorEvidenceReview
+
+        save_private_contributor_evidence(**self.args)
+        evidence = SyntheticContributorEvidence.objects.get(application=self.private_draft)
+        reviewer = self.fixture["director_a"]
+        reviewer.user_permissions.add(Permission.objects.get(content_type__app_label="financial_aid",
+            codename="review_private_contributor_evidence"))
+        index_scope = self.director_scope | {"application_id": self.private_draft.pk}
+        scope = index_scope | {"evidence_id": evidence.pk}
+        config = RestrictedRuntimeConfig(surface="customer", runtime=None, origin="", rp_id="", other_origin="",
+            migration_role=self.migration_role, journal_role=self.journal_role,
+            fixture_scopes=settings.JIREH_FINANCIAL_FIXTURE_SCOPES,
+            questionnaire_key=settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+
+        @contextmanager
+        def actual_customer():
+            connection.close()
+            with ExitStack() as stack:
+                stack.enter_context(patch.dict(connection.settings_dict, {
+                    "USER": self.customer_role, "PASSWORD": self.customer_password}))
+                stack.enter_context(self.settings(JIREH_RESTRICTED_CONFIG=config))
+                for target in ("jireh.runtime.restricted_admission.restricted_profile_requested",
+                    "jireh.runtime.customer_contributor_sessions.restricted_profile_requested",
+                    "jireh.runtime.restricted_admission.restricted_profile_available",
+                    "jireh.runtime.restricted_admission.restricted_profile_configured",
+                    "jireh.runtime.restricted_transition_client.restricted_profile_configured"):
+                    stack.enter_context(patch(target, return_value=True))
+                try:
+                    with connection.cursor() as cursor:
+                        cursor.execute("SELECT current_user, session_user")
+                        self.assertEqual(cursor.fetchone(), (self.customer_role, self.customer_role))
+                    yield
+                finally:
+                    connection.close()
+
+        with actual_customer():
+            initial = read_private_contributor_review(**scope)
+            self.assertEqual(initial["profile"], self.profile)
+            self.assertEqual(list_private_contributor_reviews(**index_scope), {"entries": [
+                {"evidence_id": str(evidence.pk), "revision": 1, "outcome": None}], "unavailable": False})
+            self.assertIsNone(initial["review"])
+            for actor in (self.private_scope["user"], self.contributor, self.fixture["director_b"], self.fixture["operator"]):
+                with self.assertRaises(Http404):
+                    read_private_contributor_review(**(scope | {"user": actor}))
+            with self.assertRaises(Http404):
+                read_private_contributor_review(**(scope | {"evidence_id": uuid4()}))
+            action = {"action_id": uuid4(), "expected_digest": initial["evidence_sha256"],
+                      "outcome": "VERIFIED", "confirmed": True}
+            with self.assertRaisesRegex(ContributorEvidenceError, "contributor_review_changed"):
+                record_private_contributor_review(**scope, **(action | {"expected_digest": "0" * 64}))
+            with transaction.atomic():
+                record_private_contributor_review(**scope, **action)
+                transaction.set_rollback(True)
+            self.assertIsNone(read_private_contributor_review(**scope)["review"])
+            saved = record_private_contributor_review(**scope, **action)
+            self.assertEqual(record_private_contributor_review(**scope, **action), saved)
+            self.assertEqual(saved["review"]["outcome"], "VERIFIED")
+            self.assertTrue(saved["reconciliation_required"])
+            self.assertTrue(independent_contributor_review_required(self.private_draft, user=reviewer))
+            with self.assertRaisesRegex(ContributorEvidenceError, "contributor_review_conflict"):
+                record_private_contributor_review(**scope, **(action | {"outcome": "NEEDS_CORRECTION"}))
+            with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=()):
+                with self.assertRaises(Http404):
+                    read_private_contributor_review(**scope)
+            for model in (SyntheticContributorEvidence, SyntheticContributorEvidenceReview):
+                with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                    model.objects.count()
+                self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
+        receipt = SyntheticContributorEvidenceReview.objects.get(evidence=evidence)
+        SchoolStaffAccess.objects.filter(pk=receipt.reviewer_grant_id).update(is_active=False)
+        with actual_customer(), self.assertRaises(Http404):
+            read_private_contributor_review(**scope)
+        SchoolStaffAccess.objects.filter(pk=receipt.reviewer_grant_id).update(is_active=True)
+        with actual_customer():
+            self.assertIsNone(read_private_contributor_review(**scope)["review"])
+            with self.assertRaisesRegex(ContributorEvidenceError, "contributor_review_conflict"):
+                record_private_contributor_review(**scope, **action)
+        save_fictional_questionnaire(**self.save_household, expected_revision=1)
+        with actual_customer(), self.assertRaises(Http404):
+            read_private_contributor_review(**scope)

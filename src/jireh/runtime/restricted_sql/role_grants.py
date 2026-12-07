@@ -159,8 +159,14 @@ JOURNAL_OWNER = {
     "financial_aid_syntheticresidencereview": _write(
         insert="id created_at updated_at action_id submission_id amendment_id document_id reviewer_id reviewer_grant_id source_version source_digest document_sha256 evidence_authenticator evidence_method effective_on",
         purpose="Append authenticated original fictional residence review metadata; immutable history."),
-    "financial_aid_syntheticcontributorevidence": TableGrant(select=("application_id",),
-        purpose="Reason-free hold only; no contributor identity, ciphertext, or review access."),
+    "financial_aid_syntheticcontributorevidence": TableGrant(
+        select=_columns("id application_id actor_user_id grant_id member_id questionnaire_revision revision "
+                        "grant_sha256 policy_sha256 reporting_year balance_date ciphertext"),
+        purpose="Read immutable encrypted evidence only through scoped reviewer operations."),
+    "financial_aid_syntheticcontributorevidencereview": TableGrant(
+        select=_columns("id created_at evidence_id reviewer_id reviewer_grant_id action_id evidence_sha256 outcome"),
+        insert=_columns("id created_at updated_at evidence_id reviewer_id reviewer_grant_id action_id evidence_sha256 outcome"),
+        purpose="Append and verify a scoped private contributor review."),
     **_reads("""
     auth_group_permissions auth_permission auth_user auth_user_groups auth_user_user_permissions
     django_content_type financial_aid_aidapplication financial_aid_aidapplicationstudent
@@ -261,6 +267,9 @@ OPERATION_SIGNATURES = (
     "public.jireh_restricted_policy_publish_v1(uuid,uuid,integer,uuid,uuid,uuid,integer,text,jsonb)",
     "public.jireh_restricted_assessment_append_v1(uuid,uuid,integer,uuid,integer,uuid,uuid,integer,timestamp with time zone,timestamp with time zone,bytea,jsonb)",
     "public.jireh_restricted_geographic_assessment_append_v1(uuid,uuid,integer,uuid,integer,uuid,uuid,integer,timestamp with time zone,timestamp with time zone,bytea,jsonb,uuid,uuid,text)",
+    "public.jireh_restricted_private_contributor_review_list_v1(integer,uuid)",
+    "public.jireh_restricted_private_contributor_review_read_v1(integer,uuid,uuid)",
+    "public.jireh_restricted_private_contributor_review_append_v1(integer,uuid,uuid,uuid,uuid,text,text)",
     "public.jireh_restricted_student_decide_v1(uuid,uuid,integer,uuid,uuid,uuid,text,integer,bigint,bytea)",
 )
 

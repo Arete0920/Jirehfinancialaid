@@ -65,13 +65,16 @@ def _execute(name, values):
                 _require(type(value) is str and value in ("APPROVED", "REJECTED"))
             elif name == "lock_authority":
                 _require(type(value) is str and value in ("NEED_DECISION", "AMENDMENT_REVIEW",
-                    "CONFIGURE_POLICY", "ASSESS_SUBMITTED", "DECIDE_STUDENT", "CONTRIBUTOR_REVIEW"))
+                    "CONFIGURE_POLICY", "ASSESS_SUBMITTED", "DECIDE_STUDENT", "CONTRIBUTOR_REVIEW",
+                    "PRIVATE_CONTRIBUTOR_REVIEW"))
             elif name == "contributor_decide":
                 _require(type(value) is str and value in ("alternate_evidence_accepted", "contributor_exception_approved"))
             elif name == "policy_publish":
                 _require(type(value) is str and _VERSION.fullmatch(value) is not None)
             elif name == "student_decide":
                 _require(type(value) is str and value in ("need", "mission", "marketing", "merit", "hardship"))
+            elif name == "private_contributor_review_append" and index == 6:
+                _require(type(value) is str and value in ("VERIFIED", "NEEDS_CORRECTION"))
             else:
                 _require(type(value) is str and _DIGEST.fullmatch(value) is not None)
         elif kind == "jsonb":
@@ -113,6 +116,20 @@ def redeem_household(*, actor_id, school_id, household_id, invitation_token, mai
 
 def private_contributor_hold(*, actor_id, application_id):
     return _execute("private_contributor_hold", (actor_id, application_id))
+
+
+def private_contributor_review_list(*, actor_id, application_id):
+    return _execute("private_contributor_review_list", (actor_id, application_id))
+
+
+def private_contributor_review_read(*, actor_id, application_id, evidence_id):
+    return _execute("private_contributor_review_read", (actor_id, application_id, evidence_id))
+
+
+def private_contributor_review_append(*, actor_id, application_id, evidence_id, review_id, action_id,
+                                      evidence_digest, outcome):
+    return _execute("private_contributor_review_append", (actor_id, application_id, evidence_id,
+        review_id, action_id, evidence_digest, outcome))
 
 
 def tax_review_read(*, actor_id, submission_id, policy_id, confirmation_digest):

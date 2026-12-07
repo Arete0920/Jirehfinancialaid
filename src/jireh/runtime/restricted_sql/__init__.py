@@ -9,7 +9,7 @@ source file and hash identify subsequent reviewed migration replacements.
 Role creation, temporary ownership-transfer prerequisites and exact EXECUTE/
 table grants belong to the root-owned installation, not this source generator.
 """
-from dataclasses import replace
+from dataclasses import asdict, replace
 from hashlib import sha256
 import json
 from importlib.resources import files
@@ -87,6 +87,8 @@ def installation_statements(*, journal_role):
 
 def manifest():
     """Expected hashes derive from installer source, never pg_proc or a live DB."""
+    from ..restricted_transition_contract import BASELINE_TRIGGER_SOURCES
+
     captured = json.loads(_SNAPSHOT_PATH.read_text(encoding="utf-8"))
     result = {}
     for routine in routines():
@@ -100,7 +102,10 @@ def manifest():
             provenance=routine.provenance)
     return dict(contract_version=CONTRACT_VERSION, source_head=captured["source_head"],
         source_files=captured["source_files"], routines=result, triggers=captured["triggers"],
-        baseline_trigger_bindings=captured["baseline_trigger_bindings"],
+        baseline_trigger_bindings=[dict(asdict(trigger), update_columns=list(trigger.update_columns),
+            source_file=path, source_file_sha256=sha256(files("jireh").joinpath(
+                *path.removeprefix("src/jireh/").split("/")).read_bytes()).hexdigest())
+            for trigger, path in BASELINE_TRIGGER_SOURCES],
         guard_source_provenance={"public." + value["name"] + "(" +
             ",".join(kind for _, kind in value["arguments"]) + ")": dict(
                 source_file=value["provenance"], original_source_sha256=value["original_source_sha256"],
