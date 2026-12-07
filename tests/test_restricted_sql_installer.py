@@ -104,6 +104,23 @@ class PackagedSqlSourceTests(unittest.TestCase):
         self.assertIn("Restricted geographic award policy unavailable", next(
             row.body for row in restricted_sql.routines() if row.name == "jireh_sub_decision_guard"))
 
+    def test_private_reconciliation_requires_current_bound_evidence(self):
+        append = self.operation_body("private_contributor_reconciliation_append")
+        current = self.operation_body("private_contributor_reconciliation_current")
+        for body in (append, current):
+            self.assertIn("v_count=v_valid", body)
+            self.assertIn("v_basis_digest", body)
+            self.assertIn("d.outcome='APPROVED'", body)
+        self.assertIn("p_basis IS DISTINCT FROM v_basis", append)
+        self.assertIn("p_registry_sha256 IS DISTINCT FROM v_registry", append)
+        self.assertIn("r.outcome='INCLUDED'", current)
+        self.assertIn("r.expires_at>pg_catalog.clock_timestamp()", current)
+        self.assertIn("r.registry_sha256=v_registry", current)
+        for operation in ("submit", "need_decide", "residence_review_read", "tax_review_read"):
+            self.assertIn("private_contributor_reconciliation_current_v1", self.operation_body(operation))
+        guard = next(row.body for row in restricted_sql.routines() if row.name == "jireh_sub_decision_guard")
+        self.assertIn("private_contributor_reconciliation_current_v1", guard)
+
     def test_detailed_sql_catalog_matches_every_python_treatment_path(self):
         from jireh.financial_aid.detailed_financial_treatment import detailed_treatment_paths
 

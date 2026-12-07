@@ -68,6 +68,9 @@ class RoleGrantsTests(unittest.TestCase):
     def test_private_contributor_receipt_is_journal_only(self):
         self._assert_private_receipt_is_journal_only("financial_aid_syntheticcontributorevidencereview")
 
+    def test_private_reconciliation_receipt_is_journal_only(self):
+        self._assert_private_receipt_is_journal_only("financial_aid_syntheticcontributorreconciliation")
+
     def test_customer_protected_tables_are_select_only(self):
         for table in PROTECTED_TABLES:
             with self.subTest(table=table):
@@ -138,7 +141,7 @@ class RoleGrantsTests(unittest.TestCase):
                          (PROTECTED_TABLES - {"financial_aid_syntheticpaymentevent", "financial_aid_syntheticintakewindow"})
                          | {"schools_householdaccess", "schools_schoolinvitationevent", "financial_aid_syntheticresidencereview",
                             "financial_aid_synthetictaxwagereview", "financial_aid_syntheticcontributorevidencereview",
-                            "financial_aid_syntheticcontributorevidence"})
+                            "financial_aid_syntheticcontributorevidence", "financial_aid_syntheticcontributorreconciliation"})
         self.assertEqual({table for table, grant in JOURNAL_OWNER.items() if grant.delete}, set())
 
     def test_session_columns_and_roles_are_isolated(self):
@@ -162,8 +165,8 @@ class RoleGrantsTests(unittest.TestCase):
     def test_operations_are_exact_and_only_customer_gets_execute(self):
         statements = acl_statements(**ROLES)
         execute = [sql for sql in statements if sql.startswith("GRANT EXECUTE")]
-        self.assertEqual(len(execute), 27)
-        self.assertEqual(len(set(OPERATION_SIGNATURES)), 27)
+        self.assertEqual(len(execute), 30)
+        self.assertEqual(len(set(OPERATION_SIGNATURES)), 30)
         self.assertEqual(set(execute), {
             f'GRANT EXECUTE ON FUNCTION {signature} TO "fixture_customer";'
             for signature in OPERATION_SIGNATURES
