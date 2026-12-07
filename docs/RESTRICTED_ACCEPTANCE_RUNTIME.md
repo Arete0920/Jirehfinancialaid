@@ -167,9 +167,20 @@ serialize the relational case, require a current nonprivileged account,
 unexpired grant context and current questionnaire revision, and bind every
 stored row to its grant and policy. The journal does not independently
 authenticate the filesystem manifest. Both HTTP roles retain raw private-table
-denials. No private amount is aggregated, and a reviewed receipt keeps the
-independent reconciliation hold in place until policy reconciliation is
-implemented. The optional boolean `detailed_corrections` defaults to false.
+denials. No private amount is added to the household record. The existing private
+review permission admits the school-only case reconciliation decision after
+every current configured disclosure has been verified. A positive decision
+explicitly confirms already-included amounts; missing reports, unmatched
+signed losses and private totals exceeding the household record remain held.
+A correction decision never releases the hold. Reconciliation binds the
+current questionnaire ciphertext and revision, policy digest, all current
+private evidence and review receipt identities/digests, and the grant registry
+and expiry. The journal independently verifies the relational basis; the
+trusted application authenticates the manifest and encrypted amounts. The
+family review digest includes only an opaque proof, requiring current review
+and consent; neither HTTP role can read raw reconciliation records. Changes
+in evidence, grant registry, review authority or an approved amendment keep
+new assessment and award actions held; historical records remain immutable. The optional boolean `detailed_corrections` defaults to false.
 When enabled, the scoped fictional customer profile may propose a detailed
 correction, record renewed consent and request review, and apply an explicit
 independent approval via the existing amendment journal. A correction is an

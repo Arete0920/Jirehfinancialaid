@@ -27,6 +27,7 @@ _GUARD_TYPES = _TYPES | {"text[]", "numeric", "void", "trigger"}
 HTTP_PRIVATE_TABLES = (
     "financial_aid_syntheticcontributorevidence",
     "financial_aid_syntheticcontributorevidencereview",
+    "financial_aid_syntheticcontributorreconciliation",
     "financial_aid_synthetictaxwagereview",
     "financial_aid_syntheticresidencereview",
 )

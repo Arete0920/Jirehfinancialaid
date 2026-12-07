@@ -15,7 +15,7 @@ import json
 from importlib.resources import files
 import re
 
-from .operations import OPERATIONS, Routine
+from .operations import OPERATIONS, Routine, contributor_unresolved
 
 
 CONTRACT_VERSION = "jireh-restricted-transitions-v1"
@@ -83,6 +83,9 @@ def routines():
             if body.count(previous) != 1:
                 raise ValueError("Reviewed geographic assessment guard anchor unavailable")
             body = body.replace(previous, updated)
+        if routine.name == "jireh_sub_decision_guard":
+            body = body.replace("public.jireh_restricted_private_contributor_hold_v1(NEW.actor_user_id,a.id)",
+                                contributor_unresolved("NEW.actor_user_id", "a.id"))
         guards.append(replace(routine, body=body))
     result = (*guards, *OPERATIONS)
     if len({routine.signature for routine in result}) != len(result):

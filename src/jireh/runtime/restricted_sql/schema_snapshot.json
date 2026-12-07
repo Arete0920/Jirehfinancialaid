@@ -1279,6 +1279,71 @@
     ],
     "model": "financial_aid.SyntheticContributorEvidenceReview"
   },
+  "financial_aid_syntheticcontributorreconciliation": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "reviewer_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "reviewer_grant_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "basis",
+        "primary_key": false,
+        "type": "JSONField"
+      },
+      {
+        "name": "basis_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "registry_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "expires_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "outcome",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "financial_aid.SyntheticContributorReconciliation"
+  },
   "financial_aid_syntheticfinalsubmission": {
     "columns": [
       {

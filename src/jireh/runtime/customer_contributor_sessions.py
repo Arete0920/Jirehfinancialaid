@@ -98,34 +98,34 @@ def _session_binding(grant):
     return {"grant_id": str(grant.grant_id), "binding": digest}
 
 
-def independent_contributor_review_required(draft, *, user=None):
-    """Unresolved configured contributors must never be silently omitted.
-
-    Private evidence is never automatically reconciled or disclosed. Retain
-    the hold even when a fixture grant expires or is removed from the registry.
-    """
-    if restricted_profile_requested():
-        if (not getattr(user, "is_authenticated", False)
-                or not financial_scope_allowed(draft.school_id, draft.household_id, draft.academic_year_id)):
-            return True
-        try:
-            grants = _configured_grants()
-        except Http404:
-            return True
-        if any(grant.application_id == draft.pk for grant in grants):
-            return True
-        from .restricted_transition_client import private_contributor_hold
-
-        return private_contributor_hold(actor_id=user.pk, application_id=draft.pk)
-    if SyntheticContributorEvidence.objects.filter(application=draft).exists():
-        return True
-    if not financial_scope_allowed(draft.school_id, draft.household_id, draft.academic_year_id):
-        return False
+@transaction.atomic
+def contributor_reconciliation_status(draft, *, user=None):
+    """Return a reason-free hold and opaque review binding, never private data."""
+    restricted = restricted_profile_requested()
+    if restricted and (not getattr(user, "is_authenticated", False)
+            or not financial_scope_allowed(draft.school_id, draft.household_id, draft.academic_year_id)):
+        return True, None
     try:
         grants = _configured_grants()
     except Http404:
-        return True
-    return any(grant.application_id == draft.pk for grant in grants)
+        return True, None
+    configured = any(grant.application_id == draft.pk for grant in grants)
+    if restricted:
+        from .restricted_transition_client import private_contributor_hold
+        observed = private_contributor_hold(actor_id=user.pk, application_id=draft.pk)
+    else:
+        observed = SyntheticContributorEvidence.objects.filter(application=draft).exists()
+    if not configured and not observed:
+        return False, None
+    if not configured or not financial_scope_allowed(draft.school_id, draft.household_id, draft.academic_year_id):
+        return True, None
+    from jireh.financial_aid.contributor_evidence_review import _current_reconciliation_digest
+    proof = _current_reconciliation_digest(draft, user=user)
+    return proof is None, proof
+
+
+def independent_contributor_review_required(draft, *, user=None):
+    return contributor_reconciliation_status(draft, user=user)[0]
 
 
 @transaction.atomic

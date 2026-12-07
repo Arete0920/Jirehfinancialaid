@@ -1568,3 +1568,36 @@ class SyntheticContributorEvidenceReview(UUIDStampedModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Private contributor review is immutable.")
+
+
+class SyntheticContributorReconciliation(UUIDStampedModel):
+    """Immutable school decision on an exact, non-aggregated private evidence basis."""
+
+    application = models.ForeignKey(AidApplication, on_delete=models.PROTECT)
+    reviewer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    reviewer_grant = models.ForeignKey("schools.SchoolStaffAccess", on_delete=models.PROTECT)
+    action_id = models.UUIDField(unique=True)
+    basis = models.JSONField()
+    basis_sha256 = models.CharField(max_length=64)
+    registry_sha256 = models.CharField(max_length=64)
+    expires_at = models.DateTimeField()
+    outcome = models.CharField(max_length=20, choices=[("INCLUDED", "Already included in household record"),
+                                                       ("NEEDS_CORRECTION", "Needs correction")])
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(outcome__in=["INCLUDED", "NEEDS_CORRECTION"]),
+                                   name="jireh_private_reconciliation_outcome"),
+            models.UniqueConstraint(fields=["application", "basis_sha256"], name="jireh_private_reconciliation_basis"),
+        ]
+
+    def save(self, *args, **kwargs):
+        raise ValidationError("Use the authorized private reconciliation service.")
+
+    def _append(self):
+        if not self._state.adding:
+            raise ValidationError("Private reconciliation is immutable.")
+        return super().save(force_insert=True)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Private reconciliation is immutable.")
