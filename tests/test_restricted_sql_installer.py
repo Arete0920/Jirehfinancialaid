@@ -90,7 +90,7 @@ class PackagedSqlSourceTests(unittest.TestCase):
                 expected = editor_v4.execute.call_args_list[0].args[0].split("$body$")[1]
             self.assertEqual(routine.body.replace("public.", ""), expected)
 
-    def test_geographic_assessment_uses_both_scoped_journals_and_keeps_awards_held(self):
+    def test_geographic_assessment_and_awards_use_scoped_journals(self):
         geographic = self.operation_body("geographic_assessment_append")
         self.assertIn("v_source_version IS DISTINCT FROM 1", geographic)
         self.assertIn("fictional-geographic-reference-tax-2025-line22-v1", geographic)
@@ -98,7 +98,10 @@ class PackagedSqlSourceTests(unittest.TestCase):
         self.assertIn("public.jireh_restricted_tax_review_read_v1(p_actor_id,v_final.id,v_policy.id,", geographic)
         self.assertIn("IS DISTINCT FROM p_residence_receipt_id::text", geographic)
         self.assertIn("IS DISTINCT FROM p_tax_receipt_id::text", geographic)
-        self.assertIn("Geographic award integration remains held", next(
+        award = self.operation_body("geographic_student_decide")
+        self.assertIn("p_residence_authenticator", award)
+        self.assertIn("p_tax_confirmation_digest", award)
+        self.assertIn("Restricted geographic award policy unavailable", next(
             row.body for row in restricted_sql.routines() if row.name == "jireh_sub_decision_guard"))
 
     def test_detailed_sql_catalog_matches_every_python_treatment_path(self):

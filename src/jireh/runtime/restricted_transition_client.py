@@ -41,7 +41,7 @@ def _execute(name, values):
     _require(len(values) == len(operation.argument_types))
     nullable = {("submit", 9), ("amend_propose", 6), ("private_contributor_collect_read", 10)}
     zero_revisions = {("need_decide", 3), ("policy_publish", 6), ("student_decide", 7),
-                      ("private_contributor_collect_append", 12)}
+                      ("private_contributor_collect_append", 12), ("geographic_student_decide", 7)}
     encoded = list(values)
     for index, (value, kind) in enumerate(zip(values, operation.argument_types)):
         if value is None:
@@ -73,7 +73,7 @@ def _execute(name, values):
                 _require(type(value) is str and value in ("alternate_evidence_accepted", "contributor_exception_approved"))
             elif name == "policy_publish":
                 _require(type(value) is str and _VERSION.fullmatch(value) is not None)
-            elif name == "student_decide":
+            elif name in ("student_decide", "geographic_student_decide") and index == 6:
                 _require(type(value) is str and value in ("need", "mission", "marketing", "merit", "hardship"))
             elif name in ("private_contributor_collect_read", "private_contributor_collect_append") and index == 8:
                 _require(type(value) is str and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value) is not None)
@@ -251,6 +251,14 @@ def geographic_assessment_append(*, assessment_id, action_id, actor_id, submissi
     return _execute("geographic_assessment_append", (assessment_id, action_id, actor_id, submission_id,
         expected_source_version, policy_id, fixture_id, fixture_revision, assessed_at, valid_until,
         evidence_ciphertext, result_payload, residence_receipt_id, tax_receipt_id, tax_confirmation_digest))
+
+
+def geographic_student_decide(*, decision_id, action_id, actor_id, submission_id, assessment_id,
+                              selection_id, bucket, expected_revision, amount_cents, reason_ciphertext,
+                              residence_authenticator, tax_receipt_id, tax_confirmation_digest):
+    return _execute("geographic_student_decide", (decision_id, action_id, actor_id, submission_id,
+        assessment_id, selection_id, bucket, expected_revision, amount_cents, reason_ciphertext,
+        residence_authenticator, tax_receipt_id, tax_confirmation_digest))
 
 
 def student_decide(*, decision_id, action_id, actor_id, submission_id, assessment_id,

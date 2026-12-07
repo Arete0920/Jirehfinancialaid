@@ -34,9 +34,39 @@ _V4_GUARD_CHANGES = {
     ),
     "jireh_sub_decision_guard": (
         ("    SELECT * INTO head FROM public.financial_aid_syntheticaidpolicyrevision",
-         "    IF policy.policy_payload->>'schema' = 'synthetic-submitted-aid-policy-v4' THEN\n"
-         "        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Geographic award integration remains held';\n"
+         "    IF policy.policy_payload->>'schema' = 'synthetic-submitted-aid-policy-v4' AND (\n"
+         "        assessment.source_version IS DISTINCT FROM 1\n"
+         "        OR assessment.result_payload->>'schema' IS DISTINCT FROM 'synthetic-submitted-assessment-v4'\n"
+         "        OR policy.policy_payload->'geographic'->'terms'->>'version' "
+         "IS DISTINCT FROM 'fictional-geographic-reference-tax-2025-line22-v1'\n"
+         "    ) THEN\n"
+         "        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted geographic award policy unavailable';\n"
          "    END IF;\n    SELECT * INTO head FROM public.financial_aid_syntheticaidpolicyrevision"),
+        ("    IF NOT release AND (\n        assessment.source_version<>current_version",
+         """    IF policy.policy_payload->>'schema' = 'synthetic-submitted-aid-policy-v4' AND NOT release THEN
+        IF NOT public.jireh_sub_aid_authority(assessment.actor_user_id,assessment.actor_grant_id,a.school_id,
+                                              'assess_synthetic_submitted_aid')
+           OR public.jireh_restricted_private_contributor_hold_v1(NEW.actor_user_id,a.id)
+           OR EXISTS (SELECT 1 FROM public.schools_fictionalcontributorexception m WHERE m.application_id=a.id
+              AND NOT EXISTS (SELECT 1 FROM public.schools_fictionalcontributordecision d WHERE d.marker_id=m.id))
+           OR NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticresidencereview r
+              WHERE r.submission_id=f.id AND r.source_version=1 AND r.created_at<=assessment.assessed_at
+                AND r.effective_on<=(assessment.assessed_at AT TIME ZONE 'UTC')::date
+                AND r.reviewer_id<>f.actor_user_id
+                AND NOT EXISTS (SELECT 1 FROM public.schools_householdaccess h
+                  WHERE h.household_id=a.household_id AND h.user_id=r.reviewer_id AND h.is_active)
+                AND public.jireh_sub_aid_authority(r.reviewer_id,r.reviewer_grant_id,a.school_id,
+                                                   'assess_synthetic_submitted_aid'))
+           OR NOT EXISTS (SELECT 1 FROM public.financial_aid_synthetictaxwagereview r
+              WHERE r.submission_id=f.id AND r.policy_id=policy.id AND r.source_version=1
+                AND r.reviewer_id=assessment.actor_user_id AND r.reviewer_grant_id=assessment.actor_grant_id
+                AND r.reviewed_at<=assessment.assessed_at AND r.tax_year=2025)
+        THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Current restricted geographic award evidence required';
+        END IF;
+    END IF;
+    IF NOT release AND (
+        assessment.source_version<>current_version"""),
     ),
 }
 
@@ -110,7 +140,7 @@ def manifest():
             ",".join(kind for _, kind in value["arguments"]) + ")": dict(
                 source_file=value["provenance"], original_source_sha256=value["original_source_sha256"],
                 transformations=[*value.get("transformations", []), *(
-                    ["Apply the reviewed V4 result-shape or award guard from migration 0031."]
+                    ["Apply the reviewed V4 result shape and restricted original-source reference-tax award guard."]
                     if value["name"] in _V4_GUARD_CHANGES else [])]) for value in captured["guards"]},
         operation_signatures=[routine.signature for routine in OPERATIONS],
         prepared_only=True, database_executed=False)

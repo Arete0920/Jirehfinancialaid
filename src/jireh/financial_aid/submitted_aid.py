@@ -1003,17 +1003,31 @@ def validate_assessment_record(row):
 def _geographic_award_runtime_allowed():
     from jireh.runtime.restricted_admission import restricted_profile_requested
 
-    return not restricted_profile_requested() and _restricted_client() is None
+    if restricted_profile_requested():
+        return (getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE", False) is True
+                and _restricted_client() is not None)
+    return _restricted_client() is None
 
 
-def _require_geographic_award_runtime():
+def _require_geographic_award_runtime(assessment=None):
+    from jireh.runtime.restricted_admission import restricted_profile_requested
+    from .submitted_geographic_policy import reference_tax_treatment_selected
+
     if not _geographic_award_runtime_allowed():
         raise Http404()
+    if restricted_profile_requested():
+        try:
+            admitted = (assessment is not None and assessment.source_version == 1
+                        and reference_tax_treatment_selected(assessment.policy.policy_payload))
+        except (KeyError, TypeError, AttributeError):
+            admitted = False
+        if not admitted:
+            raise Http404()
 
 
 def _require_current_geographic_award(assessment, source, key, at, *, pending_audit_decision=None):
     """New commitments require current authority, not only historical replay."""
-    _require_geographic_award_runtime()
+    _require_geographic_award_runtime(assessment)
     if getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE", False) is not True:
         fail("geographic_award_integration_held")
     _require_geographic_persistence(assessment.submission, assessment.policy)
@@ -1022,8 +1036,20 @@ def _require_current_geographic_award(assessment, source, key, at, *, pending_au
     original = assessment.submission
     if not reference_tax_treatment_selected(assessment.policy.policy_payload):
         _require_legacy_geographic_tax_basis(original, source, key)
-    _geographic_policy_admission(original, source, assessment.policy, key, at)
-    proof = _residence_review(original, source, key)
+    # The decision actor has already been independently authorized. Revalidate
+    # the immutable assessment's own assessor and review binding; never accept
+    # a replacement tax receipt from a decision form.
+    assessor = None
+    if _restricted_client() is not None:
+        _, assessor, assessment_grant = _actor(assessment.actor_user,
+            original.application.school_id, PERMISSIONS["assess"])
+        _not_family(assessor, original)
+        if assessment_grant.pk != assessment.actor_grant_id:
+            fail("verifier_invalid")
+    _geographic_policy_admission(original, source, assessment.policy, key, at, user=assessor)
+    proof = _residence_review(original, source, key, user=assessor)
+    if proof is None:
+        fail("geographic_residence_review_required")
     try:
         _, reviewer, grant = _actor(get_user_model().objects.get(pk=proof.reviewer_id),
             original.application.school_id, PERMISSIONS["assess"])
@@ -1042,7 +1068,7 @@ def _decision_checks(row, key):
     assessment = _assessment(row.assessment_id, original)
     geographic = assessment.policy.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA
     if geographic:
-        _require_geographic_award_runtime()
+        _require_geographic_award_runtime(assessment)
     result = _assessment_evidence(assessment, key)
     state = _effective(original, key)
     head = _policy_head(app.school_id, app.academic_year_id)
@@ -1282,7 +1308,7 @@ def record_student_bucket_decision(*, user, school_id, academic_year_id, applica
     assessment = _assessment(assessment_id, original)
     geographic = assessment.policy.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA
     if geographic:
-        _require_geographic_award_runtime()
+        _require_geographic_award_runtime(assessment)
     prior_action = SyntheticStudentAidDecision.objects.filter(action_id=action_id).select_related("submission__application", "assessment__policy").first()
     if prior_action is not None:
         if (prior_action.submission_id != original.pk or prior_action.assessment_id != assessment_id
@@ -1309,10 +1335,20 @@ def record_student_bucket_decision(*, user, school_id, academic_year_id, applica
     transitions = _restricted_client()
     if transitions is not None:
         row.full_clean()
-        identity = transitions.student_decide(decision_id=row.pk, action_id=row.action_id, actor_id=row.actor_user_id,
+        args = dict(decision_id=row.pk, action_id=row.action_id, actor_id=row.actor_user_id,
             submission_id=row.submission_id, assessment_id=row.assessment_id, selection_id=row.selection_id,
             bucket=row.bucket, expected_revision=expected_revision, amount_cents=row.amount_cents,
             reason_ciphertext=bytes(row.reason_ciphertext))
+        if geographic:
+            # _decision_checks has authenticated the complete historical or
+            # current assessment. Pass only its exact sealed receipt identities.
+            review = _assessment_plaintext(assessment, key)["derived"]["geographic_review"]
+            tax = review["basis"]["reference_tax_review"]
+            identity = transitions.geographic_student_decide(**args,
+                residence_authenticator=review["residence_review_sha256"],
+                tax_receipt_id=uuid_string(tax["receipt_id"]), tax_confirmation_digest=tax["review_digest"])
+        else:
+            identity = transitions.student_decide(**args)
         saved = _reload_restricted(row, identity)
         audit = SyntheticStudentAidDecisionAudit.objects.filter(decision=saved).first()
         if (audit is None or audit.actor_user_id != saved.actor_user_id or audit.action_id != saved.action_id
@@ -1470,9 +1506,12 @@ def _case_projection(original, user, key, *, director):
     # Preserve historical decisions and their supporting assessments even
     # after a feature is disabled. Uncommitted previews remain internal.
     geographic_runtime_allowed = _geographic_award_runtime_allowed()
-    if geographic_history.exists() and not geographic_runtime_allowed:
+    # A disabled acceptance flag cannot erase an already committed award.
+    # Both restricted HTTP surfaces still require their normal case authority.
+    if geographic_history.exists() and not geographic_runtime_allowed and _restricted_client() is None:
         raise Http404()
     expose_geographic = (director and geographic_runtime_allowed
+        and (_restricted_client() is None or restricted_assessment_reader)
         and getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE", False) is True
         and original.actor_user_id != user.pk and not HouseholdAccess.objects.filter(
             household_id=app.household_id, user_id=user.pk, is_active=True).exists())
@@ -1489,7 +1528,7 @@ def _case_projection(original, user, key, *, director):
     reference_tax_assessment = None
     if head is not None and head.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA and not state["withdrawn"]:
         unavailable_reason = "submitted_aid_geographic_review_pending"
-        if director and geographic_runtime_allowed:
+        if director and geographic_runtime_allowed and _restricted_client() is None:
             try:
                 geographic_admission = _geographic_policy_admission(original, state, head, key, timezone.now())
             except SubmittedAidError as error:

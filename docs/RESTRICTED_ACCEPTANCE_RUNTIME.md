@@ -169,8 +169,17 @@ stored row to its grant and policy. The journal does not independently
 authenticate the filesystem manifest. Both HTTP roles retain raw private-table
 denials. No private amount is aggregated, and a reviewed receipt keeps the
 independent reconciliation hold in place until policy reconciliation is
-implemented. Detailed corrections and geographic awards remain held.
-Actual-login and target acceptance are separate gates.
+implemented. Detailed corrections remain held.
+The optional boolean `geographic_awards` defaults to false and requires a
+configured fictional tax pack and submitted-aid fixtures when true. Original
+reference-tax assessments alone are admitted to the scoped geographic award
+journal; the legacy journal continues denying V4. The trusted application
+revalidates the sealed assessment and its exact receipt bindings; the database
+independently verifies scope, current authority, receipt identities, unresolved
+contributor holds, revision, award caps and shared school budget. No new
+financial treatment or real award is authorized. Reinstall the source-pinned
+SQL boundary before testing this feature on a target. Actual-login and target
+acceptance are separate gates.
 
 The customer storage factory reuses `LocalEncryptedClamdBackend` and
 `ClamdInstreamScanner` with the existing 4096-byte fictional-document bound.

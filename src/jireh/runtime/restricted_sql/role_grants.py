@@ -275,6 +275,7 @@ OPERATION_SIGNATURES = (
     "public.jireh_restricted_private_contributor_review_read_v1(integer,uuid,uuid)",
     "public.jireh_restricted_private_contributor_review_append_v1(integer,uuid,uuid,uuid,uuid,text,text)",
     "public.jireh_restricted_student_decide_v1(uuid,uuid,integer,uuid,uuid,uuid,text,integer,bigint,bytea)",
+    "public.jireh_restricted_geographic_student_decide_v1(uuid,uuid,integer,uuid,uuid,uuid,text,integer,bigint,bytea,text,uuid,text)",
 )
 
 
