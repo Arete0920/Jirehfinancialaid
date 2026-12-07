@@ -165,6 +165,10 @@ JOURNAL_OWNER = {
         insert=_columns("id created_at updated_at application_id actor_user_id grant_id member_id action_id "
                         "questionnaire_revision revision grant_sha256 policy_sha256 reporting_year balance_date ciphertext"),
         purpose="Read and append immutable encrypted evidence through scoped collection and reviewer operations."),
+    "financial_aid_syntheticcontributorreconciliation": TableGrant(
+        select=_columns("id created_at updated_at application_id reviewer_id reviewer_grant_id action_id basis basis_sha256 registry_sha256 expires_at outcome"),
+        insert=_columns("id created_at updated_at application_id reviewer_id reviewer_grant_id action_id basis basis_sha256 registry_sha256 expires_at outcome"),
+        purpose="Append exact private reconciliation receipts and return only scoped opaque proof."),
     "financial_aid_syntheticcontributorevidencereview": TableGrant(
         select=_columns("id created_at evidence_id reviewer_id reviewer_grant_id action_id evidence_sha256 outcome"),
         insert=_columns("id created_at updated_at evidence_id reviewer_id reviewer_grant_id action_id evidence_sha256 outcome"),
@@ -271,6 +275,9 @@ OPERATION_SIGNATURES = (
     "public.jireh_restricted_geographic_assessment_append_v1(uuid,uuid,integer,uuid,integer,uuid,uuid,integer,timestamp with time zone,timestamp with time zone,bytea,jsonb,uuid,uuid,text)",
     "public.jireh_restricted_private_contributor_collect_read_v1(integer,uuid,uuid,uuid,integer,text,text,integer,text,timestamp with time zone,uuid)",
     "public.jireh_restricted_private_contributor_collect_append_v1(integer,uuid,uuid,uuid,integer,text,text,integer,text,timestamp with time zone,uuid,uuid,integer,bytea)",
+    "public.jireh_restricted_private_contributor_reconciliation_read_v1(integer,uuid,text)",
+    "public.jireh_restricted_private_contributor_reconciliation_append_v1(integer,uuid,uuid,uuid,jsonb,text,text,timestamp with time zone,text)",
+    "public.jireh_restricted_private_contributor_reconciliation_current_v1(integer,uuid,text)",
     "public.jireh_restricted_private_contributor_review_list_v1(integer,uuid)",
     "public.jireh_restricted_private_contributor_review_read_v1(integer,uuid,uuid)",
     "public.jireh_restricted_private_contributor_review_append_v1(integer,uuid,uuid,uuid,uuid,text,text)",

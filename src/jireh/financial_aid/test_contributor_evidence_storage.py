@@ -265,6 +265,119 @@ class PrivateContributorStorageTests(PrivateContributorStorageFixture, TestCase)
         self.assertEqual(client.get(url, secure=True).status_code, 403)
         self.assertEqual(SyntheticContributorEvidence.objects.filter(application=self.private_draft).count(), 1)
 
+    def test_case_reconciliation_requires_every_current_private_review(self):
+        from uuid import UUID
+        from django.contrib.auth.models import Permission
+        from . import contributor_evidence_review as service
+
+        compare = getattr(service, "read_private_contributor_reconciliation", None)
+        self.assertIsNotNone(compare, "Case-level private reconciliation comparison is missing")
+        reviewer = self.fixture["director_a"]
+        reviewer.user_permissions.add(Permission.objects.get(content_type__app_label="financial_aid",
+            codename="review_private_contributor_evidence"))
+        scope = self.director_scope | {"application_id": self.private_draft.pk}
+        second_user = get_user_model().objects.create_user(username="second-private-review-contributor")
+        member = self.save_household["answers"]["household"]["members"][0]["member_id"]
+        second_grant = replace(self.grant, grant_id=uuid4(), user_id=second_user.pk, member_id=UUID(member))
+        second_profile = {"version": PROFILE_VERSION, "reporting_year": 2026,
+                          "income": {"wages": 0, "gifts": 0}}
+        with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=(self.grant, second_grant)):
+            save_private_contributor_evidence(**self.args)
+            first = SyntheticContributorEvidence.objects.get(application=self.private_draft)
+            first_scope = scope | {"evidence_id": first.pk}
+            initial = service.read_private_contributor_review(**first_scope)
+            service.record_private_contributor_review(**first_scope, action_id=uuid4(),
+                expected_digest=initial["evidence_sha256"], outcome="VERIFIED", confirmed=True)
+            self.assertEqual(compare(**scope)["status"], "EVIDENCE_UNAVAILABLE")
+            self.assertEqual(compare(**scope)["lines"], [])
+            save_private_contributor_evidence(**(self.args | {"user": second_user,
+                "grant_id": second_grant.grant_id, "action_id": uuid4(), "profile": second_profile}))
+            self.assertEqual(compare(**scope)["status"], "REVIEW_REQUIRED")
+            self.assertEqual(compare(**scope)["lines"], [])
+            second = SyntheticContributorEvidence.objects.get(grant_id=second_grant.grant_id)
+            second_scope = scope | {"evidence_id": second.pk}
+            observed = service.read_private_contributor_review(**second_scope)
+            service.record_private_contributor_review(**second_scope, action_id=uuid4(),
+                expected_digest=observed["evidence_sha256"], outcome="VERIFIED", confirmed=True)
+            result = compare(**scope)
+            self.assertEqual(result["status"], "COMPARISON_ONLY")
+            self.assertTrue(result["reconciliation_required"])
+            self.assertEqual(result["contributor_count"], 2)
+            self.assertEqual(result["questionnaire_revision"], 1)
+            self.assertEqual(compare(**scope), result)
+            self.assertEqual(result["lines"], [
+                {"group": "income", "field": "gifts", "household_cents": None,
+                 "private_reported_cents": 0, "reported_count": 1, "comparison": "PRIVATE_REPORTING_INCOMPLETE"},
+                {"group": "income", "field": "wages", "household_cents": 1234567,
+                 "private_reported_cents": 7654321, "reported_count": 2,
+                 "comparison": "PRIVATE_REPORTED_EXCEEDS_HOUSEHOLD"},
+            ])
+            decision = dict(action_id=uuid4(), expected_digest=result["basis_sha256"], confirmed=True)
+            with self.assertRaisesRegex(ContributorEvidenceError, "contributor_reconciliation_unresolved"):
+                service.record_private_contributor_reconciliation(**scope, **decision, outcome="INCLUDED")
+            held = service.record_private_contributor_reconciliation(**scope, **decision, outcome="NEEDS_CORRECTION")
+            self.assertEqual(held["decision"]["outcome"], "NEEDS_CORRECTION")
+            self.assertTrue(held["reconciliation_required"])
+            with self.assertRaises(Http404):
+                compare(**(scope | {"user": self.private_scope["user"]}))
+            with self.assertRaises(Http404):
+                compare(**(scope | {"user": self.fixture["director_b"]}))
+            with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=(self.grant,)):
+                self.assertEqual(compare(**scope)["status"], "EVIDENCE_UNAVAILABLE")
+            save_private_contributor_evidence(**(self.args | {"action_id": uuid4(), "expected_revision": 1}))
+            self.assertEqual(compare(**scope)["status"], "REVIEW_REQUIRED")
+            self.assertEqual(compare(**scope)["lines"], [])
+        self.assertTrue(independent_contributor_review_required(self.private_draft))
+        review = read_fictional_application_review(**self.private_scope, key=settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+        self.assertNotIn("7654321", str(review["detailed_profile"]))
+
+    def test_explicit_reconciliation_binds_current_evidence_and_never_aggregates(self):
+        from django.contrib.auth.models import Permission
+        from . import contributor_evidence_review as service
+
+        decide = getattr(service, "record_private_contributor_reconciliation", None)
+        self.assertIsNotNone(decide, "Case-level reconciliation decision is missing")
+        reviewer = self.fixture["director_a"]
+        reviewer.user_permissions.add(Permission.objects.get(content_type__app_label="financial_aid",
+            codename="review_private_contributor_evidence"))
+        scope = self.director_scope | {"application_id": self.private_draft.pk}
+        profile = self.profile | {"income": {"wages": 100000}}
+        save_private_contributor_evidence(**(self.args | {"profile": profile}))
+        row = SyntheticContributorEvidence.objects.get(application=self.private_draft)
+        evidence_scope = scope | {"evidence_id": row.pk}
+        review = service.read_private_contributor_review(**evidence_scope)
+        service.record_private_contributor_review(**evidence_scope, action_id=uuid4(),
+            expected_digest=review["evidence_sha256"], outcome="VERIFIED", confirmed=True)
+        observed = service.read_private_contributor_reconciliation(**scope)
+        self.assertTrue(independent_contributor_review_required(self.private_draft))
+        args = dict(action_id=uuid4(), expected_digest=observed["basis_sha256"],
+                    outcome="INCLUDED", confirmed=True)
+        with self.assertRaises(ContributorEvidenceError):
+            decide(**scope, **(args | {"confirmed": False}))
+        with self.assertRaises(ContributorEvidenceError):
+            decide(**scope, **(args | {"expected_digest": "0" * 64}))
+        with self.assertRaises(Http404):
+            decide(**(scope | {"user": self.private_scope["user"]}), **args)
+        with transaction.atomic():
+            decide(**scope, **args)
+            transaction.set_rollback(True)
+        self.assertTrue(independent_contributor_review_required(self.private_draft))
+        saved = decide(**scope, **args)
+        self.assertEqual(saved["decision"]["outcome"], "INCLUDED")
+        self.assertEqual(decide(**scope, **args), saved)
+        self.assertFalse(independent_contributor_review_required(self.private_draft))
+        from .models import SyntheticContributorReconciliation
+        receipt = SyntheticContributorReconciliation.objects.get(application=self.private_draft)
+        self.assertNotIn("100000", str(receipt.basis))
+        with self.assertRaises(ValidationError):
+            receipt.save()
+        with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=()):
+            self.assertTrue(independent_contributor_review_required(self.private_draft))
+        self.assertFalse(independent_contributor_review_required(self.private_draft))
+        save_private_contributor_evidence(**(self.args | {"action_id": uuid4(), "expected_revision": 1}))
+        self.assertTrue(independent_contributor_review_required(self.private_draft))
+        self.assertEqual(service.read_private_contributor_reconciliation(**scope)["status"], "REVIEW_REQUIRED")
+
     def test_school_private_review_is_scoped_version_bound_and_does_not_clear_hold(self):
         from django.contrib.auth.models import Permission
 
@@ -416,7 +529,38 @@ class PrivateContributorStorageTests(PrivateContributorStorageFixture, TestCase)
         self.assertTrue(saved.json()["reconciliation_required"])
         self.assertContains(self.get(client, page), "Needs correction")
         self.assertNotContains(self.get(client, page), "Record private evidence review")
+        reconciliation_url = reverse("jireh_customer_contributor_reconciliation_page",
+            args=(self.school.pk, self.private_draft.academic_year_id, self.private_draft.pk))
+        self.assertContains(self.get(client, reconciliation_url), "Every current private disclosure")
+        # New independently reviewed evidence, not a reversal of the old receipt.
+        save_private_contributor_evidence(**(self.args | {"action_id": uuid4(), "expected_revision": 1,
+                                                          "profile": self.profile | {"income": {"wages": 100000}}}))
+        latest = SyntheticContributorEvidence.objects.get(application=self.private_draft, revision=2)
+        latest_url = reverse("jireh_customer_contributor_review", args=(self.school.pk,
+            self.private_draft.academic_year_id, self.private_draft.pk, latest.pk))
+        observed = self.get(client, latest_url).json()
+        verify_body = urlencode({"action_id": str(uuid4()), "expected_digest": observed["evidence_sha256"],
+                                 "outcome": "VERIFIED", "confirmed": "yes"})
+        self.assertEqual(client.post(latest_url, verify_body, content_type="application/x-www-form-urlencoded",
+            **origin, HTTP_X_CSRFTOKEN=observed["csrf_token"]).status_code, 200)
+        from re import search
+        comparison_page = self.get(client, reconciliation_url)
+        self.assertContains(comparison_page, "Record reconciliation decision")
+        self.assertIn("no-store", comparison_page.headers["Cache-Control"])
+        html = comparison_page.content.decode("utf-8")
+        form = {field: search(r'name="' + field + r'" value="([^"]+)"', html)[1]
+                for field in ("action_id", "expected_digest")}
+        decision_body = urlencode(form | {"outcome": "INCLUDED", "confirmed": "yes"})
+        self.assertEqual(client.post(reconciliation_url, decision_body,
+            content_type="application/x-www-form-urlencoded", **origin).status_code, 403)
+        self.assertRedirects(client.post(reconciliation_url, decision_body, content_type="application/x-www-form-urlencoded",
+            **origin, HTTP_X_CSRFTOKEN=observed["csrf_token"]), reconciliation_url, fetch_redirect_response=False)
+        self.assertContains(self.get(client, reconciliation_url), "Current evidence is reconciled")
+        self.assertFalse(independent_contributor_review_required(self.private_draft))
+        self.assertNotContains(self.get(client, case_url), "$1,000.00")
         self.actor.user_permissions.remove(permission)
+        self.assertEqual(self.get(client, reconciliation_url).status_code, 404)
+        self.assertTrue(independent_contributor_review_required(self.private_draft))
         self.assertEqual(self.get(client, url).status_code, 404)
         self.assertEqual(self.get(client, page).status_code, 404)
         self.assertNotContains(self.get(client, case_url), "Open private evidence")
@@ -514,6 +658,53 @@ class RestrictedPrivateContributorReviewTests(RestrictedPostgresLoginMixin, Priv
         save_fictional_questionnaire(**self.save_household, expected_revision=1)
         with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_COLLECTION_ACCEPTANCE=True), self.assertRaises(Http404):
             read_private_contributor_evidence(**self.access)
+
+    def test_customer_login_records_exact_reconciliation_and_rejects_raw_mutation(self):
+        from django.contrib.auth.models import Permission
+        from django.db import DatabaseError
+        from psycopg.errors import CheckViolation, InsufficientPrivilege
+        from . import contributor_evidence_review as service
+        from .models import SyntheticContributorReconciliation
+        from jireh.runtime import restricted_transition_client as transitions
+
+        save_private_contributor_evidence(**(self.args | {"profile": self.profile | {"income": {"wages": 100000}}}))
+        evidence = SyntheticContributorEvidence.objects.get(application=self.private_draft)
+        actor = self.fixture["director_a"]
+        actor.user_permissions.add(Permission.objects.get(content_type__app_label="financial_aid",
+            codename="review_private_contributor_evidence"))
+        case = self.director_scope | {"application_id": self.private_draft.pk}
+        scope = case | {"evidence_id": evidence.pk}
+        parent = self.private_scope["user"]
+        with self.actual_customer():
+            observed = service.read_private_contributor_review(**scope)
+            service.record_private_contributor_review(**scope, action_id=uuid4(),
+                expected_digest=observed["evidence_sha256"], outcome="VERIFIED", confirmed=True)
+            comparison = service.read_private_contributor_reconciliation(**case)
+            self.assertTrue(comparison["can_include"])
+            self.assertTrue(independent_contributor_review_required(self.private_draft, user=parent))
+            args = dict(action_id=uuid4(), expected_digest=comparison["basis_sha256"], outcome="INCLUDED", confirmed=True)
+            with transaction.atomic():
+                service.record_private_contributor_reconciliation(**case, **args)
+                self.assertFalse(independent_contributor_review_required(self.private_draft, user=parent))
+                transaction.set_rollback(True)
+            self.assertTrue(independent_contributor_review_required(self.private_draft, user=parent))
+            result = service.record_private_contributor_reconciliation(**case, **args)
+            self.assertEqual(result["decision"]["outcome"], "INCLUDED")
+            self.assertEqual(service.record_private_contributor_reconciliation(**case, **args), result)
+            self.assertFalse(independent_contributor_review_required(self.private_draft, user=parent))
+            with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=()):
+                self.assertTrue(independent_contributor_review_required(self.private_draft, user=parent))
+            with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                SyntheticContributorReconciliation.objects.count()
+            self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
+            with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                transitions.private_contributor_reconciliation_current(actor_id=self.fixture["director_b"].pk,
+                    application_id=self.private_draft.pk, registry_sha256="0" * 64)
+            self.assertIsInstance(denied.exception.__cause__, CheckViolation)
+        self.assertEqual(SyntheticContributorReconciliation.objects.filter(application=self.private_draft).count(), 1)
+        with self.actual_customer(), self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_COLLECTION_ACCEPTANCE=True):
+            save_private_contributor_evidence(**(self.args | {"action_id": uuid4(), "expected_revision": 1}))
+            self.assertTrue(independent_contributor_review_required(self.private_draft, user=parent))
 
     def test_customer_login_discovers_reads_and_records_only_scoped_evidence(self):
         from django.contrib.auth.models import Permission

@@ -77,6 +77,8 @@ def _execute(name, values):
                 _require(type(value) is str and value in ("need", "mission", "marketing", "merit", "hardship"))
             elif name in ("private_contributor_collect_read", "private_contributor_collect_append") and index == 8:
                 _require(type(value) is str and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value) is not None)
+            elif name == "private_contributor_reconciliation_append" and index == 8:
+                _require(type(value) is str and value in ("INCLUDED", "NEEDS_CORRECTION"))
             elif name == "private_contributor_review_append" and index == 6:
                 _require(type(value) is str and value in ("VERIFIED", "NEEDS_CORRECTION"))
             else:
@@ -134,6 +136,20 @@ def private_contributor_collect_append(*, actor_id, application_id, grant_id, me
     return _execute("private_contributor_collect_append", (actor_id, application_id, grant_id, member_id,
         questionnaire_revision, grant_sha256, policy_sha256, reporting_year, balance_date, expires_at,
         action_id, evidence_id, expected_revision, ciphertext))
+
+
+def private_contributor_reconciliation_read(*, actor_id, application_id, basis_sha256):
+    return _execute("private_contributor_reconciliation_read", (actor_id, application_id, basis_sha256))
+
+
+def private_contributor_reconciliation_append(*, actor_id, application_id, decision_id, action_id, basis,
+                                              basis_sha256, registry_sha256, expires_at, outcome):
+    return _execute("private_contributor_reconciliation_append", (actor_id, application_id, decision_id, action_id,
+        basis, basis_sha256, registry_sha256, expires_at, outcome))
+
+
+def private_contributor_reconciliation_current(*, actor_id, application_id, registry_sha256):
+    return _execute("private_contributor_reconciliation_current", (actor_id, application_id, registry_sha256))
 
 
 def private_contributor_review_list(*, actor_id, application_id):

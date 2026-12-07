@@ -144,6 +144,19 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </form>
 {% endif %}
 </section>
+{% elif mode == "private-contributor-reconciliation" %}
+<h1>Private contributor reconciliation</h1>
+<p><a href="{% url 'jireh_workspace_case' school_id academic_year_id application_id %}">Return to the case</a></p>
+<section class="panel">
+<p class="notice">School-only fictional review. No amounts are added to the household record. A missing amount is not zero. Confirm inclusion only if the independently reviewed disclosures are already represented without double counting.</p>
+{% if reconciliation.decision %}<p>Recorded decision: <strong>{% if reconciliation.decision.outcome == "INCLUDED" %}Already included{% else %}Needs correction{% endif %}</strong></p>{% endif %}
+{% if reconciliation.reconciliation_required %}<p>Independent reconciliation is required before submission.</p>{% else %}<p>Current evidence is reconciled. The family must complete the current review and consent.</p>{% endif %}
+{% if reconciliation_lines %}<div class="table-wrap"><table><thead><tr><th>Financial field</th><th>Household</th><th>Private reported total</th><th>Reporting completeness</th></tr></thead><tbody>{% for line in reconciliation_lines %}<tr><td>{{ line.label }}</td><td>{{ line.household_display }}</td><td>{{ line.private_display }}</td><td>{{ line.reported_count }} of {{ reconciliation.contributor_count }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+{% if reconciliation.basis_sha256 and not reconciliation.decision %}<form method="post">{% csrf_token %}
+<input type="hidden" name="action_id" value="{{ action_id }}"><input type="hidden" name="expected_digest" value="{{ reconciliation.basis_sha256 }}">
+<label for="reconciliation-outcome">Decision</label><select id="reconciliation-outcome" name="outcome" required><option value="">Choose an outcome</option>{% if reconciliation.can_include %}<option value="INCLUDED">All reviewed private amounts already included</option>{% endif %}<option value="NEEDS_CORRECTION">Correction required</option></select>
+<label><input type="checkbox" name="confirmed" value="yes" required> I independently reviewed the exact evidence and confirm this decision without double counting.</label><button type="submit">Record reconciliation decision</button></form>{% elif not reconciliation.decision %}<p>Every current private disclosure must be available and verified before a decision.</p>{% endif %}
+</section>
 {% elif mode == "tax-review" %}
 <p><a href="{% url 'jireh_workspace_case' school_id academic_year_id application_id %}">Return to submitted application</a></p>
 <section class="panel">
@@ -762,6 +775,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <section class="panel" aria-labelledby="private-evidence-heading">
 <h2 id="private-evidence-heading">Independent contributor evidence</h2>
 <p class="muted">Private evidence review does not resolve the separate financial reconciliation hold.</p>
+<p><a href="{% url 'jireh_customer_contributor_reconciliation_page' school.pk year.pk case.application_id %}">Reconcile private evidence</a></p>
 {% for item in private_contributor_reviews.entries %}<div class="row"><div>Evidence revision {{ item.revision }} · {% if item.outcome == "VERIFIED" %}Reviewed evidence{% elif item.outcome == "NEEDS_CORRECTION" %}Needs correction{% else %}Review required{% endif %}</div><a href="{% url 'jireh_customer_contributor_review_page' school.pk year.pk case.application_id item.evidence_id %}">Open private evidence</a></div>{% endfor %}
 {% if private_contributor_reviews.unavailable %}<p class="notice">Some private evidence is unavailable. Reconciliation remains held.</p>{% endif %}
 </section>

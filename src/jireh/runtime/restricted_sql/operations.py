@@ -5,7 +5,7 @@ Authorized Python services remain responsible for full_clean(), authenticating
 AES-GCM payloads and calculating need/assessment results before invocation.
 No function accepts an arbitrary row, table name, column map or audit metadata.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from textwrap import dedent
 
 
@@ -1506,5 +1506,186 @@ BEGIN
     RETURN p_evidence_id;
 END;
 """))
+
+# The application authenticates the encrypted household profile and registry.
+# The journal independently binds the decision to every current evidence row,
+# its immutable verification receipt, the encrypted questionnaire and policy.
+_RECONCILIATION_DECLARATIONS = r"""
+    v_q public.financial_aid_syntheticquestionnairedraft;
+    v_count integer; v_valid integer; v_policies integer; v_policy text;
+    v_evidence jsonb; v_basis jsonb; v_registry text; v_basis_digest text; v_evidence_key text;
+"""
+_RECONCILIATION_BASIS = r"""
+    SELECT * INTO v_q FROM public.financial_aid_syntheticquestionnairedraft WHERE application_id=v_app.id;
+    IF FOUND THEN
+        WITH latest AS (
+            SELECT e.id,e.grant_id,e.actor_user_id,e.questionnaire_revision,e.revision,e.policy_sha256,
+                   e.grant_sha256,e.ciphertext FROM public.financial_aid_syntheticcontributorevidence e
+            WHERE e.application_id=v_app.id AND NOT EXISTS (
+                SELECT 1 FROM public.financial_aid_syntheticcontributorevidence n
+                WHERE n.grant_id=e.grant_id AND n.revision>e.revision)
+        ), verified AS (
+            SELECT e.id,r.id AS review_id,r.evidence_sha256
+            FROM latest e
+            JOIN public.financial_aid_syntheticcontributorevidencereview r ON r.evidence_id=e.id
+                AND r.outcome='VERIFIED' AND r.reviewer_id<>e.actor_user_id
+                AND r.evidence_sha256=pg_catalog.encode(pg_catalog.sha256(e.ciphertext),'hex')
+            JOIN public.schools_schoolstaffaccess g ON g.id=r.reviewer_grant_id AND g.user_id=r.reviewer_id
+                AND g.school_id=v_app.school_id AND g.is_active AND g.role='AID_DIRECTOR' AND r.created_at>=g.updated_at
+            JOIN public.auth_user u ON u.id=r.reviewer_id AND u.is_active AND NOT u.is_superuser
+            JOIN public.auth_user contributor ON contributor.id=e.actor_user_id AND contributor.is_active
+                AND NOT contributor.is_staff AND NOT contributor.is_superuser
+            WHERE e.questionnaire_revision=v_q.revision
+              AND public.jireh_restricted_lock_authority_v1(r.reviewer_id,v_app.school_id,'PRIVATE_CONTRIBUTOR_REVIEW')
+              AND EXISTS (SELECT 1 FROM public.financial_aid_syntheticaidpolicyrevision p
+                  WHERE p.school_id=v_app.school_id AND p.academic_year_id=v_app.academic_year_id
+                    AND p.policy_sha256=e.policy_sha256)
+              AND EXISTS (SELECT 1 FROM public.auth_user_user_permissions up JOIN public.auth_permission p ON p.id=up.permission_id
+                  JOIN public.django_content_type ct ON ct.id=p.content_type_id WHERE up.user_id=u.id
+                    AND ct.app_label='financial_aid' AND ct.model='syntheticcontributorevidencereview'
+                    AND p.codename='review_private_contributor_evidence')
+              AND NOT EXISTS (SELECT 1 FROM public.schools_granttransitionevent event
+                  WHERE event.grant_kind='STAFF' AND event.grant_id=g.id AND event.created_at>r.created_at)
+              AND NOT EXISTS (SELECT 1 FROM public.schools_householdaccess h WHERE h.household_id=v_app.household_id
+                    AND h.is_active AND h.user_id IN (u.id,contributor.id))
+              AND NOT EXISTS (SELECT 1 FROM public.auth_user_groups x WHERE x.user_id=contributor.id)
+              AND NOT EXISTS (SELECT 1 FROM public.auth_user_user_permissions x WHERE x.user_id=contributor.id)
+              AND NOT EXISTS (SELECT 1 FROM public.schools_schoolstaffaccess x WHERE x.user_id=contributor.id AND x.is_active)
+        )
+        SELECT count(*),count(r.review_id),count(DISTINCT e.policy_sha256),min(e.policy_sha256),
+            pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(e.id,r.review_id,e.grant_sha256,r.evidence_sha256) ORDER BY e.id),
+            pg_catalog.string_agg(e.id::text||'|'||r.review_id::text||'|'||e.grant_sha256||'|'||r.evidence_sha256,'|' ORDER BY e.id),
+            pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+                pg_catalog.string_agg(e.grant_sha256,'|' ORDER BY e.grant_sha256),'UTF8')),'hex')
+        INTO v_count,v_valid,v_policies,v_policy,v_evidence,v_evidence_key,v_registry
+        FROM latest e LEFT JOIN verified r ON r.id=e.id;
+        IF v_count BETWEEN 1 AND 100 AND v_count=v_valid AND v_policies=1
+           AND NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticfinalsubmission f
+                WHERE f.application_id=v_app.id AND (f.questionnaire_id IS DISTINCT FROM v_q.id
+                    OR f.questionnaire_revision IS DISTINCT FROM v_q.revision
+                    OR f.questionnaire_ciphertext IS DISTINCT FROM v_q.ciphertext
+                    OR EXISTS (SELECT 1 FROM public.financial_aid_syntheticamendmentdecision d
+                        WHERE d.submission_id=f.id AND d.outcome='APPROVED'))) THEN
+            v_basis:=pg_catalog.jsonb_build_object('questionnaire_id',v_q.id,'questionnaire_revision',v_q.revision,
+                'questionnaire_sha256',pg_catalog.encode(pg_catalog.sha256(v_q.ciphertext),'hex'),
+                'policy_sha256',v_policy,'evidence',v_evidence);
+            v_basis_digest:=pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+                'private-contributor-reconciliation-v1|'||v_registry||'|'||v_q.id::text||'|'||v_q.revision::text||'|'
+                ||(v_basis->>'questionnaire_sha256')||'|'||v_policy||'|'||v_evidence_key,'UTF8')),'hex');
+        END IF;
+    END IF;
+"""
+
+_RECONCILIATION_WIRE = """pg_catalog.jsonb_build_object('id',r.id,'action_id',r.action_id,'reviewer_id',r.reviewer_id,
+        'reviewer_grant_id',r.reviewer_grant_id,'basis_sha256',r.basis_sha256,'outcome',r.outcome)"""
+
+OPERATIONS.append(operation("private_contributor_reconciliation_read", (*_PRIVATE_REVIEW_ARGUMENTS,
+    ("p_basis_sha256", "text")), _PRIVATE_REVIEW_DECLARATIONS + "\nBEGIN\n" + _PRIVATE_REVIEW_SCOPE + r"""
+    RETURN pg_catalog.jsonb_build_object('receipt', (SELECT """ + _RECONCILIATION_WIRE + r"""
+      FROM public.financial_aid_syntheticcontributorreconciliation r
+      WHERE r.application_id=v_app.id AND r.basis_sha256=p_basis_sha256));
+END;
+""", "jsonb"))
+
+OPERATIONS.append(operation("private_contributor_reconciliation_append", (*_PRIVATE_REVIEW_ARGUMENTS,
+    ("p_decision_id", "uuid"), ("p_action_id", "uuid"), ("p_basis", "jsonb"), ("p_basis_sha256", "text"),
+    ("p_registry_sha256", "text"), ("p_expires_at", T), ("p_outcome", "text")),
+    _PRIVATE_REVIEW_DECLARATIONS + _RECONCILIATION_DECLARATIONS + r"""
+    v_prior public.financial_aid_syntheticcontributorreconciliation; v_grant uuid; v_now timestamptz;
+BEGIN
+""" + _PRIVATE_REVIEW_SCOPE + _RECONCILIATION_BASIS + r"""
+    v_now:=pg_catalog.clock_timestamp();
+    IF v_basis IS NULL OR p_basis IS DISTINCT FROM v_basis OR p_registry_sha256 IS DISTINCT FROM v_registry
+       OR p_basis_sha256 IS DISTINCT FROM v_basis_digest
+       OR p_expires_at IS NULL OR NOT pg_catalog.isfinite(p_expires_at) OR p_expires_at<=v_now
+       OR p_decision_id IS NULL OR p_decision_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_action_id IS NULL OR p_action_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_outcome IS NULL OR p_outcome NOT IN ('INCLUDED','NEEDS_CORRECTION') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted private reconciliation basis unavailable';
+    END IF;
+    SELECT g.id INTO v_grant FROM public.schools_schoolstaffaccess g WHERE g.school_id=v_app.school_id
+        AND g.user_id=p_actor_id AND g.is_active AND g.role='AID_DIRECTOR';
+    IF NOT FOUND THEN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted private reconciliation authority unavailable'; END IF;
+    SELECT * INTO v_prior FROM public.financial_aid_syntheticcontributorreconciliation
+        WHERE application_id=v_app.id AND basis_sha256=p_basis_sha256;
+    IF FOUND THEN
+        IF ROW(v_prior.id,v_prior.action_id,v_prior.reviewer_id,v_prior.reviewer_grant_id,v_prior.basis,
+               v_prior.registry_sha256,v_prior.expires_at,v_prior.outcome)
+           IS DISTINCT FROM ROW(p_decision_id,p_action_id,p_actor_id,v_grant,v_basis,
+               p_registry_sha256::varchar,p_expires_at,p_outcome::varchar) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted private reconciliation conflict';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    INSERT INTO public.financial_aid_syntheticcontributorreconciliation
+      (id,created_at,updated_at,application_id,reviewer_id,reviewer_grant_id,action_id,
+       basis,basis_sha256,registry_sha256,expires_at,outcome)
+      VALUES(p_decision_id,v_now,v_now,v_app.id,p_actor_id,v_grant,p_action_id,
+        v_basis,p_basis_sha256,v_registry,p_expires_at,p_outcome);
+    RETURN p_decision_id;
+END;
+"""))
+
+# The existing reason-free hold lookup remains a raw evidence-existence check.
+# A family or director receives only the opaque proof digest, never the receipt
+# contents. The application must separately compare the live manifest digest.
+OPERATIONS.append(operation("private_contributor_reconciliation_current", (*_PRIVATE_REVIEW_ARGUMENTS,
+    ("p_registry_sha256", "text")), r"""
+DECLARE v_app public.financial_aid_aidapplication; v_digest text;
+""" + _RECONCILIATION_DECLARATIONS + r"""
+BEGIN
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=p_application_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted private reconciliation scope unavailable';
+    END IF;
+    PERFORM 1 FROM public.schools_school WHERE id=v_app.school_id AND is_active FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted private reconciliation scope unavailable';
+    END IF;
+    SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=p_application_id FOR UPDATE;
+    IF NOT public.jireh_restricted_private_contributor_hold_v1(p_actor_id,v_app.id) THEN
+        RETURN pg_catalog.jsonb_build_object('receipt',NULL);
+    END IF;
+""" + _RECONCILIATION_BASIS + r"""
+    IF v_basis IS NOT NULL AND (p_registry_sha256 IS NULL OR p_registry_sha256=v_registry) THEN
+        SELECT r.basis_sha256 INTO v_digest FROM public.financial_aid_syntheticcontributorreconciliation r
+        JOIN public.schools_schoolstaffaccess g ON g.id=r.reviewer_grant_id AND g.user_id=r.reviewer_id
+            AND g.school_id=v_app.school_id AND g.is_active AND g.role='AID_DIRECTOR' AND r.created_at>=g.updated_at
+        JOIN public.auth_user u ON u.id=r.reviewer_id AND u.is_active AND NOT u.is_superuser
+        WHERE r.application_id=v_app.id AND r.outcome='INCLUDED' AND r.basis=v_basis
+            AND r.basis_sha256=v_basis_digest
+            AND public.jireh_restricted_lock_authority_v1(r.reviewer_id,v_app.school_id,'PRIVATE_CONTRIBUTOR_REVIEW')
+            AND r.registry_sha256=v_registry AND r.expires_at>pg_catalog.clock_timestamp()
+            AND EXISTS (SELECT 1 FROM public.auth_user_user_permissions up JOIN public.auth_permission p ON p.id=up.permission_id
+                JOIN public.django_content_type ct ON ct.id=p.content_type_id WHERE up.user_id=u.id
+                  AND ct.app_label='financial_aid' AND ct.model='syntheticcontributorevidencereview'
+                  AND p.codename='review_private_contributor_evidence')
+            AND NOT EXISTS (SELECT 1 FROM public.schools_householdaccess h WHERE h.household_id=v_app.household_id
+                  AND h.user_id=u.id AND h.is_active)
+            AND NOT EXISTS (SELECT 1 FROM public.schools_granttransitionevent event WHERE event.grant_kind='STAFF'
+                  AND event.grant_id=g.id AND event.created_at>r.created_at)
+        ORDER BY r.created_at DESC,r.id LIMIT 1;
+    END IF;
+    RETURN pg_catalog.jsonb_build_object('receipt',CASE WHEN v_digest IS NULL THEN NULL
+        ELSE pg_catalog.jsonb_build_object('basis_sha256',v_digest) END);
+END;
+""", "jsonb"))
+
+
+def contributor_unresolved(actor, application):
+    return (f"(public.jireh_restricted_private_contributor_hold_v1({actor},{application}) AND "
+            f"(public.jireh_restricted_private_contributor_reconciliation_current_v1({actor},{application},NULL)"
+            "->'receipt'->>'basis_sha256') IS NULL)")
+
+
+# Existing submission and assessment paths keep their other controls. Only
+# replace the unconditional evidence hold with the exact current-proof check.
+for index, routine in enumerate(OPERATIONS):
+    if routine.name in {"jireh_restricted_private_contributor_hold_v1",
+                        "jireh_restricted_private_contributor_reconciliation_current_v1"}:
+        continue
+    anchor = "public.jireh_restricted_private_contributor_hold_v1(p_actor_id,v_app.id)"
+    if anchor in routine.body:
+        OPERATIONS[index] = replace(routine, body=routine.body.replace(anchor, contributor_unresolved("p_actor_id", "v_app.id")))
 
 OPERATIONS = tuple(OPERATIONS)

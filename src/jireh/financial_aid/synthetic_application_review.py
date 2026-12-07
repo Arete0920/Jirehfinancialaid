@@ -92,9 +92,10 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         if not valid:
             raise FictionalReviewError("review_document_unverified")
     reasons = []
-    from jireh.runtime.customer_contributor_sessions import independent_contributor_review_required
+    from jireh.runtime.customer_contributor_sessions import contributor_reconciliation_status
 
-    if independent_contributor_review_required(draft, user=user):
+    contributor_hold, reconciliation = contributor_reconciliation_status(draft, user=user)
+    if contributor_hold:
         reasons.append("Independent contributor financial review is required before submission.")
     detailed_policy = None
     if "financial_profile" in answers:
@@ -138,6 +139,8 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
                                   questionnaire_revision=snapshot.revision, source_version=1)
         if GEOGRAPHIC_CONTEXT in geographic:
             identity.append(geographic[GEOGRAPHIC_CONTEXT])
+    if reconciliation is not None:
+        identity.append(["private-contributor-reconciliation-v1", reconciliation])
     digest = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode("utf-8")).hexdigest()
     confirmation = None
     if snapshot and not reasons:
