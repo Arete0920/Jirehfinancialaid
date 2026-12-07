@@ -1,7 +1,7 @@
 """Disposable, exact-fixture file selection and encrypted document readback.
 
-Only generated fictional PDFs can be stored. Never route this adapter
-in the standalone runtime, or substitute its fixture scanner for antivirus.
+Only generated fictional PDFs can be stored. The restricted customer
+profile uses its configured scanner and encrypted store.
 """
 from uuid import UUID, uuid4
 
@@ -9,6 +9,7 @@ from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.http import Http404, HttpResponse, JsonResponse
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST, require_http_methods, require_safe
 
@@ -17,10 +18,15 @@ from jireh.financial_aid.document_lifecycle import (
     delete_synthetic_document, read_synthetic_document,
 )
 from jireh.financial_aid.models import FinancialDocument
+from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
 from jireh.financial_aid.synthetic_document_views import (
     _ALLOWED_FIXTURES, _POLICY, _RESIDENCE_FIXTURE, _backend, _error, PrivateDocumentStorageError,
     create_synthetic_residence_document, synthetic_residence_document_allowed,
 )
+from jireh.financial_aid.synthetic_tax_wage_documents import (
+    restricted_tax_document_samples, upload_restricted_tax_document,
+)
+from jireh.financial_aid.tax_wage_reconciliation import TaxWageReconciliationError
 from .customer_workspace import _page
 from jireh.runtime.customer_financial_policy import financial_scope_allowed
 
@@ -59,7 +65,7 @@ def _key(request):
     return value
 
 
-def _selected_bytes(request, *, residence_allowed=False):
+def _selected_bytes(request):
     # Raw PDF bytes avoid multipart parsing, temporary upload files and
     # retention of client-supplied names. Never trust declared MIME alone.
     length = request.META.get("CONTENT_LENGTH", "")
@@ -71,7 +77,7 @@ def _selected_bytes(request, *, residence_allowed=False):
     if not 0 < count <= _POLICY.maximum_bytes:
         raise ValueError("invalid_body")
     data = request.read(count + 1)
-    if len(data) != count or (data not in _ALLOWED_FIXTURES and not (residence_allowed and data == _RESIDENCE_FIXTURE)):
+    if len(data) != count:
         raise ValueError("invalid_body")
     return data
 
@@ -93,6 +99,12 @@ def workspace_documents(request, school_id, household_id, academic_year_id):
                         for document in reversed(evidence["documents"])]
     except (PermissionDenied, Http404, ValueError) as exc:
         return _error(exc)
+    tax_samples = ()
+    if evidence is None:
+        try:
+            tax_samples = tuple(restricted_tax_document_samples(**scope))
+        except (PermissionDenied, Http404, QuestionnaireValidationError, TaxWageReconciliationError):
+            pass
     return _page(
         request, "documents", household=draft.household, year=draft.academic_year,
         documents=rows[:50], documents_truncated=len(rows) > 50,
@@ -100,10 +112,12 @@ def workspace_documents(request, school_id, household_id, academic_year_id):
         effective_version=evidence["version"] if evidence is not None else None,
         submission_withdrawn=evidence["withdrawn"] if evidence is not None else False,
         residence_sample=synthetic_residence_document_allowed(school_id, household_id, academic_year_id),
+        tax_samples=tax_samples,
         document_request_key=str(uuid4()), document_max_bytes=_POLICY.maximum_bytes,
     )
 
 
+@never_cache
 @require_GET
 def workspace_document_sample(request, school_id, household_id, academic_year_id, variant):
     try:
@@ -111,11 +125,14 @@ def workspace_document_sample(request, school_id, household_id, academic_year_id
         _authorized_draft(**scope, lock=False)
         if variant == "residence" and synthetic_residence_document_allowed(school_id, household_id, academic_year_id):
             return _pdf(_RESIDENCE_FIXTURE)
-        if variant not in ("original", "corrected"):
-            raise Http404("Fictional document not found.")
+        if variant in ("original", "corrected"):
+            return _pdf(_ALLOWED_FIXTURES[variant == "corrected"])
+        data = restricted_tax_document_samples(**scope).get(variant)
+        if data is None:
+            raise Http404()
+        return _pdf(data)
     except (PermissionDenied, Http404, ValueError) as exc:
         return _error(exc)
-    return _pdf(_ALLOWED_FIXTURES[variant == "corrected"])
 
 
 @csrf_protect
@@ -128,20 +145,30 @@ def workspace_document_upload(request, school_id, household_id, academic_year_id
         return _error(exc)
     try:
         key = _key(request)
-        data = _selected_bytes(request, residence_allowed=synthetic_residence_document_allowed(
-            school_id, household_id, academic_year_id))
+        data = _selected_bytes(request)
     except (ValueError, OSError):
         return JsonResponse({"detail": "Only the exact fictional sample PDFs are accepted."}, status=400)
     try:
-        if data == _RESIDENCE_FIXTURE:
+        if data == _RESIDENCE_FIXTURE and synthetic_residence_document_allowed(
+            school_id, household_id, academic_year_id,
+        ):
             row = create_synthetic_residence_document(**scope, request_key=key)
-        else:
+        elif data in _ALLOWED_FIXTURES:
             row = create_synthetic_document(
                 **scope, request_key=key, category="FICTIONAL_TAX",
                 data=data, policy=_POLICY, backend=_backend(),
             )
+        else:
+            try:
+                row = upload_restricted_tax_document(**scope, request_key=key, data=data)
+            except Http404:
+                return JsonResponse({"detail": "Only the exact fictional sample PDFs are accepted."}, status=400)
+            except TaxWageReconciliationError as exc:
+                if str(exc) == "tax_wage_document_unrecognized":
+                    return JsonResponse({"detail": "Only the exact fictional sample PDFs are accepted."}, status=400)
+                return _error(exc)
     except (PermissionDenied, Http404, ValidationError, IntegrityError, DocumentLifecycleError,
-            PrivateDocumentStorageError, OSError) as exc:
+            PrivateDocumentStorageError, QuestionnaireValidationError, OSError) as exc:
         if isinstance(exc, DocumentLifecycleError) and str(exc) == "consent_collection_required":
             return JsonResponse({"detail": "Record fictional collection consent on the annual application before saving documents."}, status=409)
         return _error(exc)

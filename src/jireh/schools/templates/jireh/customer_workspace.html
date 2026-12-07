@@ -437,6 +437,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p>Download a sample, select the downloaded file, and save it. Only the exact generated samples are accepted. Do not select actual tax or financial records.</p>
 <p><a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk 'original' %}">Original fictional PDF</a> · <a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk 'corrected' %}">Corrected fictional PDF</a></p>
 {% if residence_sample %}<p><a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk 'residence' %}">Fictional Monroeville residence PDF</a></p>{% endif %}
+{% if tax_samples %}<ul>{% for sample in tax_samples %}<li><a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk sample %}">Fictional tax PDF ({{ sample }})</a></li>{% endfor %}</ul>{% endif %}
 <form data-command="document-upload" method="post" action="{% url 'jireh_workspace_document_upload' household.school_id household.pk year.pk %}">
 {% csrf_token %}<input type="hidden" name="request_key" value="{{ document_request_key }}">
 <label for="document-file">Choose fictional PDF</label><input id="document-file" name="document_file" type="file" accept="application/pdf,.pdf" required>

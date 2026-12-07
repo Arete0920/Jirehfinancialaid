@@ -23,6 +23,8 @@ from .models import (
 from .synthetic_document_views import RESIDENCE_FIXTURE_CATEGORY, _ALLOWED_FIXTURES, _RESIDENCE_FIXTURE, _backend
 from .questionnaire_validation import QuestionnaireValidationError
 from .synthetic_questionnaire_storage import _guard, _locked_draft, _decode_snapshot, detailed_submission_basis
+from .synthetic_tax_wage_documents import CATEGORY as TAX_WAGE_CATEGORY
+from .synthetic_tax_wage_documents import restricted_tax_document_digests, scoped_tax_wage_fixture_matches
 
 _SECTIONS = ("income", "assets", "liabilities", "expenses")
 
@@ -83,9 +85,7 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
     fixtures = {"FICTIONAL_TAX": _ALLOWED_FIXTURES, RESIDENCE_FIXTURE_CATEGORY: (_RESIDENCE_FIXTURE,)}
     for row in active:
         data = read_synthetic_document(**scope, document_id=row.pk, backend=_backend())
-        if row.category == "FICTIONAL_TAX_WAGE":
-            from .synthetic_tax_wage_documents import scoped_tax_wage_fixture_matches
-
+        if row.category == TAX_WAGE_CATEGORY:
             valid = scoped_tax_wage_fixture_matches(draft, answers, data, user=user)
         else:
             valid = data in fixtures.get(row.category, ())
@@ -108,7 +108,11 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         reasons.append("Select at least one child for this rehearsal.")
     if "financial_profile" not in answers and any(not section["rows"] for section in sections):
         reasons.append("Save at least one fictional row in each of the four financial sections.")
-    if not any(row.category == "FICTIONAL_TAX" for row in active):
+    expected_tax = restricted_tax_document_digests(draft)
+    if expected_tax is not None:
+        if sorted(row.sha256 for row in active if row.category == TAX_WAGE_CATEGORY) != expected_tax:
+            reasons.append("Save every fictional tax PDF listed for this application.")
+    elif not any(row.category == "FICTIONAL_TAX" for row in active):
         reasons.append("Save a fictional tax sample PDF." if active else "Save at least one fictional supporting PDF.")
     if pending:
         reasons.append("Resolve pending document removal before confirming.")

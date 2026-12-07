@@ -124,6 +124,19 @@ class SyntheticTaxWageDocumentTests(TaxWageDocumentFixture, TestCase):
             with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_inventory_unresolved$"):
                 self.read_case()
 
+    def test_document_revision_must_match_the_frozen_identity(self):
+        from .submitted_aid import _effective
+
+        def wrong_revision(*args, **kwargs):
+            state = _effective(*args, **kwargs)
+            state["documents"] = [row | {"version": row["version"] + 1} if row["category"] == CATEGORY
+                                  else row for row in state["documents"]]
+            return state
+
+        with patch("jireh.financial_aid.submitted_aid._effective", side_effect=wrong_revision):
+            with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_document_integrity_failed$"):
+                self.read_case()
+
 
 @override_settings(**(_SETTINGS | {"JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE": True}))
 class SyntheticTaxWageDiscrepancyTests(TaxWageDocumentFixture, TestCase):
