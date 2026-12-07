@@ -1,6 +1,7 @@
 """Durable fictional tax wage review receipts, integrity and replay."""
 from datetime import timedelta
 from unittest import skipUnless
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -78,6 +79,45 @@ class SyntheticTaxWageReceiptTests(TaxWageDocumentFixture, TestCase):
                 self.read_receipt(first, user=user)
         with self.settings(JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE=False), self.assertRaises(Http404):
             self.read_receipt(first)
+
+    def test_restricted_service_uses_validated_scoped_journal_and_exact_retry(self):
+        from .test_restricted_service_adapters import RestrictedGateway
+
+        with RestrictedGateway(self) as gateway, patch.object(SyntheticTaxWageReview.objects, "filter",
+                side_effect=AssertionError("Private ORM query attempted")):
+            first = self.record_review()
+            self.assertEqual(self.record_review(action_id=first.action_id), first)
+            self.assertEqual(self.read_receipt(first), first)
+            with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_review_conflict$"):
+                self.record_review()
+            with self.assertRaises(Http404):
+                self.read_receipt(first, receipt_id=uuid4())
+            with self.assertRaises(PermissionDenied):
+                self.read_receipt(first, user=self.fixture["parent"])
+            self.assertFalse(first.comparison.authorizes_assessment)
+            self.assertEqual(sum(name == "tax_review_append" for name, _ in gateway.calls), 1)
+        self.assertEqual(SyntheticTaxWageReview.objects.count(), 1)
+
+    def test_restricted_append_wrong_identity_and_bad_wire_roll_back(self):
+        from .test_restricted_service_adapters import RestrictedGateway
+        from jireh.runtime import restricted_transition_client as transitions
+        from jireh.runtime.restricted_transition_client import RestrictedTransitionUnavailable
+
+        with RestrictedGateway(self, wrong_id=True), self.assertRaisesRegex(
+                TaxWageReconciliationError, "^tax_wage_receipt_integrity_failed$"):
+            self.record_review()
+        self.assertFalse(SyntheticTaxWageReview.objects.exists())
+        with RestrictedGateway(self) as gateway:
+            def malformed(**values):
+                row = gateway.tax_read(**values)
+                if row is not None:
+                    row["review_ciphertext_hex"] = "not hexadecimal"
+                return row
+
+            with patch.object(transitions, "tax_review_read", side_effect=malformed), self.assertRaises(
+                    RestrictedTransitionUnavailable):
+                self.record_review()
+        self.assertFalse(SyntheticTaxWageReview.objects.exists())
 
     def test_postgresql_guards_block_mutation_and_unscoped_insert(self):
         if connection.vendor != "postgresql":

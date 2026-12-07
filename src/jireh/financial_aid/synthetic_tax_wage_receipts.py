@@ -3,7 +3,7 @@
 A receipt is evidence of an explicitly confirmed comparison, not an IRS
 verification or assessment authorization. Current readback rechecks reviewer,
 scope, exact policy revision, frozen document bytes and receipt authentication.
-Historical records remain immutable. Restricted runtime and real-data intake stay closed.
+Historical records remain immutable. Restricted activation remains independently gated.
 """
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone as utc_timezone
@@ -17,9 +17,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from django.db import IntegrityError, transaction
 from django.http import Http404
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from .models import SyntheticTaxWageReview
-from .submitted_aid import _key
+from .submitted_aid import _key, _restricted_client
 from .submitted_aid_policy import canonical
 from .synthetic_tax_income import TaxIncomeComparison
 from .synthetic_tax_wage_documents import _compare_case, _deny, _require_confirmation, _review_case
@@ -133,7 +134,8 @@ def _receipt(row, case, reviewer, grant, policy):
             case.scope.source_version, case.scope.tax_year, case.review_digest)):
         _deny("tax_wage_review_conflict")
     if (type(row.reviewed_at) is not datetime or timezone.is_naive(row.reviewed_at)
-            or row.reviewed_at > timezone.now()):
+            or row.reviewed_at > timezone.now()
+            or (case.reviewer_grant_epoch is not None and row.reviewed_at < case.reviewer_grant_epoch)):
         _deny("tax_wage_receipt_integrity_failed")
     data = bytes(row.review_ciphertext)
     if not 28 < len(data) <= _MAX_PLAINTEXT + 28:
@@ -148,17 +150,71 @@ def _receipt(row, case, reviewer, grant, policy):
     return TaxWageReviewReceipt(row.pk, row.action_id, policy.pk, row.reviewed_at, comparison)
 
 
+def _restricted_row(transitions, case, reviewer, policy):
+    """Read the fixed, scoped receipt wire format; never query its private table."""
+    from jireh.runtime.restricted_transition_client import RestrictedTransitionUnavailable
+
+    wire = transitions.tax_review_read(actor_id=reviewer.pk, submission_id=case.scope.submission_id,
+                                       policy_id=policy.pk, confirmation_digest=case.review_digest)
+    if wire is None:
+        return None
+    identifiers = ("id", "action_id", "submission_id", "policy_id", "reviewer_grant_id")
+    integers = ("reviewer_id", "source_version", "tax_year")
+    timestamps = ("reviewed_at", "created_at", "updated_at")
+    expected = set((*identifiers, *integers, *timestamps, "confirmation_digest", "review_ciphertext_hex"))
+    try:
+        if type(wire) is not dict or set(wire) != expected:
+            raise ValueError()
+        decoded = {}
+        for field in identifiers:
+            if type(wire[field]) is not str:
+                raise ValueError()
+            value = UUID(wire[field])
+            if not value.int or str(value) != wire[field]:
+                raise ValueError()
+            decoded[field] = value
+        for field in integers:
+            if type(wire[field]) is not int or not 0 < wire[field] < 2**31:
+                raise ValueError()
+            decoded[field] = wire[field]
+        for field in timestamps:
+            if type(wire[field]) is not str:
+                raise ValueError()
+            value = parse_datetime(wire[field])
+            if value is None or timezone.is_naive(value):
+                raise ValueError()
+            decoded[field] = value
+        digest, ciphertext = wire["confirmation_digest"], wire["review_ciphertext_hex"]
+        if (type(digest) is not str or fullmatch(r"[0-9a-f]{64}", digest) is None
+                or type(ciphertext) is not str or not 58 <= len(ciphertext) <= 65592
+                or len(ciphertext) % 2 or fullmatch(r"[0-9a-f]+", ciphertext) is None
+                or not decoded["reviewed_at"] <= decoded["created_at"] <= decoded["updated_at"]):
+            raise ValueError()
+        return SyntheticTaxWageReview(**decoded, confirmation_digest=digest,
+                                      review_ciphertext=bytes.fromhex(ciphertext))
+    except (ValueError, TypeError, OverflowError):
+        raise RestrictedTransitionUnavailable("Restricted tax receipt readback mismatch") from None
+
+
 @transaction.atomic
 def record_submitted_tax_wage_review(*, action_id, expected_review_digest, confirmed, **scope):
     """Append one receipt for a current exact confirmation; reject conflicting retries."""
     _identifier(action_id)
     case, reviewer, grant, policy = _review_case(**scope)
     _require_confirmation(case, expected_review_digest, confirmed)
-    prior = SyntheticTaxWageReview.objects.filter(action_id=action_id).first()
-    if prior is not None:
-        return _receipt(prior, case, reviewer, grant, policy)
-    if SyntheticTaxWageReview.objects.filter(confirmation_digest=case.review_digest).exists():
-        _deny("tax_wage_review_conflict")
+    transitions = _restricted_client()
+    if transitions is not None:
+        prior = _restricted_row(transitions, case, reviewer, policy)
+        if prior is not None:
+            if prior.action_id != action_id:
+                _deny("tax_wage_review_conflict")
+            return _receipt(prior, case, reviewer, grant, policy)
+    else:
+        prior = SyntheticTaxWageReview.objects.filter(action_id=action_id).first()
+        if prior is not None:
+            return _receipt(prior, case, reviewer, grant, policy)
+        if SyntheticTaxWageReview.objects.filter(confirmation_digest=case.review_digest).exists():
+            _deny("tax_wage_review_conflict")
     row = SyntheticTaxWageReview(action_id=action_id, submission_id=case.scope.submission_id,
         policy=policy, reviewer=reviewer, reviewer_grant=grant, source_version=case.scope.source_version,
         tax_year=case.scope.tax_year, confirmation_digest=case.review_digest, reviewed_at=timezone.now())
@@ -166,8 +222,24 @@ def record_submitted_tax_wage_review(*, action_id, expected_review_digest, confi
     row.review_ciphertext = _seal(row, case, comparison)
     try:
         with transaction.atomic():
-            row._append()
+            if transitions is None:
+                row._append()
+            else:
+                row.full_clean(validate_unique=False, validate_constraints=False)
+                identity = transitions.tax_review_append(review_id=row.pk, action_id=row.action_id,
+                    actor_id=reviewer.pk, submission_id=row.submission_id, policy_id=policy.pk,
+                    confirmation_digest=row.confirmation_digest, reviewed_at=row.reviewed_at,
+                    review_ciphertext=bytes(row.review_ciphertext))
+                saved = _restricted_row(transitions, case, reviewer, policy)
+                if (identity != row.pk or saved is None or any(
+                        getattr(saved, field.attname) != getattr(row, field.attname)
+                        for field in row._meta.concrete_fields if field.name not in {"created_at", "updated_at"})):
+                    _deny("tax_wage_receipt_integrity_failed")
+                # Verify authenticated readback before committing the journal write.
+                return _receipt(saved, case, reviewer, grant, policy)
     except IntegrityError:
+        if transitions is not None:
+            _deny("tax_wage_review_conflict")
         prior = SyntheticTaxWageReview.objects.filter(action_id=action_id).first()
         if prior is not None:
             return _receipt(prior, case, reviewer, grant, policy)
@@ -180,10 +252,14 @@ def record_submitted_tax_wage_review(*, action_id, expected_review_digest, confi
 def _current_case_receipt(receipt_id, **scope):
     _identifier(receipt_id)
     case, reviewer, grant, policy = _review_case(**scope)
-    row = SyntheticTaxWageReview.objects.filter(pk=receipt_id, submission_id=case.scope.submission_id,
-        reviewer=reviewer, reviewer_grant=grant, policy=policy,
-        source_version=case.scope.source_version, confirmation_digest=case.review_digest).first()
-    if row is None:
+    transitions = _restricted_client()
+    if transitions is not None:
+        row = _restricted_row(transitions, case, reviewer, policy)
+    else:
+        row = SyntheticTaxWageReview.objects.filter(pk=receipt_id, submission_id=case.scope.submission_id,
+            reviewer=reviewer, reviewer_grant=grant, policy=policy,
+            source_version=case.scope.source_version, confirmation_digest=case.review_digest).first()
+    if row is None or row.pk != receipt_id:
         raise Http404()
     return case, _receipt(row, case, reviewer, grant, policy)
 

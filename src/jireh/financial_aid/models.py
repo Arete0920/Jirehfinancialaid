@@ -1386,9 +1386,9 @@ class SyntheticTaxWageReview(_SyntheticSubmittedAidRecord):
 
     def clean(self):
         super().clean()
-        from jireh.runtime.restricted_admission import restricted_profile_requested
+        from jireh.runtime.restricted_admission import restricted_profile_available, restricted_profile_requested
 
-        if (restricted_profile_requested()
+        if ((restricted_profile_requested() and not restricted_profile_available("customer"))
                 or getattr(settings, "JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE", False) is not True
                 or not self.review_ciphertext or not 28 < len(self.review_ciphertext) <= 32796):
             raise ValidationError("Fictional tax wage review unavailable.")
@@ -1397,6 +1397,10 @@ class SyntheticTaxWageReview(_SyntheticSubmittedAidRecord):
         raise ValidationError("Use the authorized tax wage review service.")
 
     def _append(self):
+        from jireh.runtime.restricted_admission import restricted_profile_requested
+
+        if restricted_profile_requested():
+            raise ValidationError("Restricted tax reviews require the private journal.")
         return super().save(force_insert=True)
 
 
