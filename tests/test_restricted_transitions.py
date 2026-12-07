@@ -127,23 +127,48 @@ class TransitionClientTests(unittest.TestCase):
         with self.assertRaises(client.RestrictedTransitionUnavailable):
             client.private_contributor_hold(actor_id=7, application_id=self.row_id)
 
-    def test_residence_receipt_read_has_fixed_scope_and_json_envelope(self):
-        arguments = dict(actor_id=7, submission_id=self.row_id, source_version=1)
+    def _assert_receipt_read_contract(self, read, operation, arguments, invalid_changes):
         for result in ({"receipt": None}, '{"receipt": null}', {"receipt": {"id": str(self.row_id)}}):
             self.cursor.fetchone.return_value = (result,)
             expected = json.loads(result) if isinstance(result, str) else result
-            self.assertEqual(client.residence_review_read(**arguments), expected["receipt"])
+            self.assertEqual(read(**arguments), expected["receipt"])
             statement, parameters = self.cursor.execute.call_args.args
-            self.assertIn('"public"."jireh_restricted_residence_review_read_v1"(', statement.as_string())
-            self.assertEqual(parameters, (7, self.row_id, 1))
+            self.assertIn(f'"public"."jireh_restricted_{operation}_v1"(', statement.as_string())
+            self.assertEqual(parameters, tuple(arguments.values()))
         for result in (None, True, "{", [], {}, {"receipt": 7}, {"receipt": None, "extra": True}):
             self.cursor.fetchone.return_value = (result,)
             with self.subTest(result=result), self.assertRaises(client.RestrictedTransitionUnavailable):
-                client.residence_review_read(**arguments)
+                read(**arguments)
         self.cursor.execute.reset_mock()
-        with self.assertRaises(client.RestrictedTransitionUnavailable):
-            client.residence_review_read(**(arguments | {"actor_id": True}))
+        for changes in invalid_changes:
+            with self.subTest(changes=changes), self.assertRaises(client.RestrictedTransitionUnavailable):
+                read(**(arguments | changes))
         self.cursor.execute.assert_not_called()
+
+    def test_tax_receipt_read_and_append_are_fixed_and_validated(self):
+        arguments = dict(actor_id=7, submission_id=self.row_id, policy_id=uuid4(),
+                         confirmation_digest="a" * 64)
+        self._assert_receipt_read_contract(client.tax_review_read, "tax_review_read", arguments,
+            ({"actor_id": True}, {"policy_id": UUID(int=0)}, {"confirmation_digest": "bad"}))
+        self.cursor.fetchone.return_value = (self.row_id,)
+        append = dict(review_id=self.row_id, action_id=uuid4(), **arguments,
+                      reviewed_at=datetime.now(timezone.utc), review_ciphertext=b"x" * 32796)
+        self.assertEqual(client.tax_review_append(**append), self.row_id)
+        statement, parameters = self.cursor.execute.call_args.args
+        self.assertIn('"public"."jireh_restricted_tax_review_append_v1"(', statement.as_string())
+        self.assertEqual(parameters, tuple(append.values()))
+        self.cursor.execute.reset_mock()
+        for changes in ({"review_ciphertext": b"x" * 32797}, {"review_ciphertext": b"x" * 28},
+                        {"reviewed_at": datetime(2026, 1, 1)}):
+            with self.subTest(changes=tuple(changes)), self.assertRaises(client.RestrictedTransitionUnavailable):
+                client.tax_review_append(**(append | changes))
+        self.cursor.execute.assert_not_called()
+
+
+    def test_residence_receipt_read_has_fixed_scope_and_json_envelope(self):
+        arguments = dict(actor_id=7, submission_id=self.row_id, source_version=1)
+        self._assert_receipt_read_contract(client.residence_review_read, "residence_review_read",
+            arguments, ({"actor_id": True},))
 
     def test_epoch_requires_aware_timestamp_and_withdrawal_has_no_caller_timestamp_to_write(self):
         arguments = dict(receipt_id=self.row_id, actor_id=7, expected_grant_epoch=datetime.now(timezone.utc))

@@ -153,6 +153,9 @@ OPERATOR = {
 }
 
 JOURNAL_OWNER = {
+    "financial_aid_synthetictaxwagereview": _write(
+        insert="id created_at updated_at action_id submission_id policy_id reviewer_id reviewer_grant_id source_version tax_year confirmation_digest reviewed_at review_ciphertext",
+        purpose="Append authenticated original fictional tax review; immutable private history."),
     "financial_aid_syntheticresidencereview": _write(
         insert="id created_at updated_at action_id submission_id amendment_id document_id reviewer_id reviewer_grant_id source_version source_digest document_sha256 evidence_authenticator evidence_method effective_on",
         purpose="Append authenticated original fictional residence review metadata; immutable history."),
@@ -238,6 +241,8 @@ JOURNAL_OWNER = {
 ROLE_GRANTS = {"customer": CUSTOMER, "operator": OPERATOR, "journal_owner": JOURNAL_OWNER}
 
 OPERATION_SIGNATURES = (
+    "public.jireh_restricted_tax_review_read_v1(integer,uuid,uuid,text)",
+    "public.jireh_restricted_tax_review_append_v1(uuid,uuid,integer,uuid,uuid,text,timestamp with time zone,bytea)",
     "public.jireh_restricted_residence_review_read_v1(integer,uuid,integer)",
     "public.jireh_restricted_residence_review_append_v1(uuid,uuid,integer,uuid,integer,uuid,text,text)",
     "public.jireh_restricted_private_contributor_hold_v1(integer,uuid)",
@@ -286,7 +291,7 @@ def _guard_signatures():
 
     contract = manifest()
     operations = contract["operation_signatures"]
-    if set(operations) != set(OPERATION_SIGNATURES) or len(operations) != 18:
+    if set(operations) != set(OPERATION_SIGNATURES) or len(operations) != 20:
         raise ValueError("Reviewed operation contract changed; explicit review is required")
     guards = tuple(signature for signature in contract["routines"]
                    if signature not in OPERATION_SIGNATURES)

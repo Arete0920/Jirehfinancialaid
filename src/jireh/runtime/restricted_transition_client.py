@@ -56,7 +56,7 @@ def _execute(name, values):
         elif kind == "bytea":
             maximum = 262172 if name == "assessment_append" else (
                 65564 if (name, index) in (("submit", 10), ("amend_propose", 9)) else (
-                    32796 if (name, index) == ("amend_propose", 8) else 16412))
+                    32796 if (name, index) in (("amend_propose", 8), ("tax_review_append", 7)) else 16412))
             _require(type(value) is bytes and 29 <= len(value) <= maximum)
         elif kind == "text":
             if name == "redeem_household":
@@ -113,6 +113,16 @@ def redeem_household(*, actor_id, school_id, household_id, invitation_token, mai
 
 def private_contributor_hold(*, actor_id, application_id):
     return _execute("private_contributor_hold", (actor_id, application_id))
+
+
+def tax_review_read(*, actor_id, submission_id, policy_id, confirmation_digest):
+    return _execute("tax_review_read", (actor_id, submission_id, policy_id, confirmation_digest))
+
+
+def tax_review_append(*, review_id, action_id, actor_id, submission_id, policy_id,
+                      confirmation_digest, reviewed_at, review_ciphertext):
+    return _execute("tax_review_append", (review_id, action_id, actor_id, submission_id, policy_id,
+        confirmation_digest, reviewed_at, review_ciphertext))
 
 
 def residence_review_read(*, actor_id, submission_id, source_version):

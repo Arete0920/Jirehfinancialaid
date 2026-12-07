@@ -1,10 +1,15 @@
 """Durable fictional tax wage review receipts, integrity and replay."""
+from datetime import timedelta
+from unittest import skipUnless
 from uuid import uuid4
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.http import Http404
-from django.test import TestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings
+from django.utils import timezone
+
+from jireh.schools.test_restricted_redemption import RestrictedPostgresLoginMixin
 
 from .models import SyntheticTaxWageReview, SyntheticSubmittedAssessment, SyntheticStudentAidDecision
 from .synthetic_tax_wage_documents import _review_case
@@ -88,4 +93,90 @@ class SyntheticTaxWageReceiptTests(TaxWageDocumentFixture, TestCase):
                 source_version=1, tax_year=2025, confirmation_digest="0" * 64,
                 reviewed_at=row.reviewed_at, review_ciphertext=row.review_ciphertext)])
         self.assertEqual(self.read_receipt(first), first)
+        self.assertEqual(SyntheticTaxWageReview.objects.count(), 1)
+
+
+@skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL runtime login required")
+@override_settings(**(_SETTINGS | {"JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE": True}))
+class RestrictedTaxReviewPostgresTests(RestrictedPostgresLoginMixin, TaxWageDocumentFixture, TransactionTestCase):
+    def setUp(self):
+        self.setUpTestData()
+        super().setUp()
+
+    def test_customer_login_tax_receipt_scope_immutability_and_readback(self):
+        from psycopg.errors import CheckViolation, InsufficientPrivilege
+
+        case = self.read_case()
+        action = uuid4()
+        with transaction.atomic():
+            first = record_submitted_tax_wage_review(**self.director_scope, source_version=1,
+                action_id=action, expected_review_digest=case.review_digest, confirmed=True)
+            row = SyntheticTaxWageReview.objects.get(pk=first.receipt_id)
+            args = (row.pk, row.action_id, row.reviewer_id, row.submission_id, row.policy_id,
+                    row.confirmation_digest, row.reviewed_at, bytes(row.review_ciphertext))
+            transaction.set_rollback(True)
+        self.assertFalse(SyntheticTaxWageReview.objects.exists())
+        append = "SELECT public.jireh_restricted_tax_review_append_v1(%s,%s,%s,%s,%s,%s,%s,%s)"
+        read = "SELECT public.jireh_restricted_tax_review_read_v1(%s,%s,%s,%s)"
+        scope = args[2:6]
+        table = "public.financial_aid_synthetictaxwagereview"
+        for position, invalid in ((2, self.fixture["parent"].pk), (2, self.fixture["director_b"].pk),
+                                  (3, uuid4()), (4, uuid4()), (5, "invalid"),
+                                  (6, timezone.now() + timedelta(days=1)), (7, b"short")):
+            changed = list(args)
+            changed[position] = invalid
+            with self.subTest(position=position), self.assertRaises(CheckViolation), self.customer_connection() as customer:
+                customer.execute(append, changed)
+            self.assertFalse(SyntheticTaxWageReview.objects.exists())
+        with self.customer_connection() as customer:
+            self.assertEqual(customer.execute("SELECT current_user, session_user").fetchone(),
+                             (self.customer_role, self.customer_role))
+            self.assertEqual(customer.execute(read, scope).fetchone(), ({"receipt": None},))
+            self.assertEqual(customer.execute(append, args).fetchone(), (row.pk,))
+        with self.customer_connection() as customer:
+            self.assertEqual(customer.execute(append, args).fetchone(), (row.pk,))
+            wire = customer.execute(read, scope).fetchone()[0]["receipt"]
+            self.assertEqual(wire["id"], str(row.pk))
+            self.assertEqual(wire["review_ciphertext_hex"], args[-1].hex())
+            self.assertEqual(customer.execute(read, (*scope[:-1], "0" * 64)).fetchone(), ({"receipt": None},))
+        for invalid in ((self.fixture["parent"].pk, *scope[1:]),
+                        (self.fixture["director_b"].pk, *scope[1:]),
+                        (scope[0], scope[1], uuid4(), scope[3])):
+            with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+                customer.execute(read, invalid)
+        for invalid in ((uuid4(), *args[1:]), (args[0], uuid4(), *args[2:]), (*args[:-1], b"x" * 29)):
+            with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+                customer.execute(append, invalid)
+        for sql in ("SELECT id FROM " + table, "INSERT INTO " + table + " DEFAULT VALUES",
+                    "UPDATE " + table + " SET confirmation_digest='changed'", "DELETE FROM " + table):
+            with self.assertRaises(InsufficientPrivilege), self.customer_connection() as customer:
+                customer.execute(sql)
+        self.assertEqual(SyntheticTaxWageReview.objects.count(), 1)
+        self.assertEqual(read_current_tax_wage_review(**self.director_scope, source_version=1,
+                                                      receipt_id=row.pk), first)
+        self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+        from jireh.schools.models import GrantTransitionEvent, SchoolStaffAccess
+
+        grant_id = row.reviewer_grant_id
+        grant_epoch = SchoolStaffAccess.objects.get(pk=grant_id).updated_at
+        SchoolStaffAccess.objects.filter(pk=grant_id).update(is_active=False)
+        with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+            customer.execute(read, scope)
+        SchoolStaffAccess.objects.filter(pk=grant_id).update(is_active=True)
+        # QuerySet.update intentionally leaves updated_at unchanged: immutable
+        # transition events, not a caller-maintained timestamp, must invalidate reliance.
+        self.assertEqual(SchoolStaffAccess.objects.get(pk=grant_id).updated_at, grant_epoch)
+        events = GrantTransitionEvent.objects.filter(grant_kind=GrantTransitionEvent.KIND_STAFF,
+            grant_id=grant_id, created_at__gt=row.reviewed_at).order_by("created_at")
+        self.assertEqual(list(events.values_list("action", flat=True)), [
+            GrantTransitionEvent.ACTION_REVOKED, GrantTransitionEvent.ACTION_REACTIVATED])
+        with self.customer_connection() as customer:
+            self.assertEqual(customer.execute(read, scope).fetchone(), ({"receipt": None},))
+        with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+            customer.execute(append, args)
+        self.next_policy(self.payload)
+        for sql, values in ((read, scope), (append, args)):
+            with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+                customer.execute(sql, values)
         self.assertEqual(SyntheticTaxWageReview.objects.count(), 1)
