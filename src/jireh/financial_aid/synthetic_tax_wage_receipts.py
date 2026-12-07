@@ -391,8 +391,12 @@ def _read_current_geographic_tax_evidence(*, receipt_id, expected_policy_id, pen
 def read_submitted_tax_review_panel(**scope):
     """Read current evidence and the actor's exact receipt in the same transaction."""
     case, reviewer, grant, policy = _review_case(**scope)
-    row = SyntheticTaxWageReview.objects.filter(confirmation_digest=case.review_digest,
-        submission_id=case.scope.submission_id, reviewer=reviewer, reviewer_grant=grant,
-        policy=policy, source_version=case.scope.source_version).first()
+    transitions = _restricted_client()
+    if transitions is not None:
+        row = _restricted_row(transitions, case, reviewer, policy)
+    else:
+        row = SyntheticTaxWageReview.objects.filter(confirmation_digest=case.review_digest,
+            submission_id=case.scope.submission_id, reviewer=reviewer, reviewer_grant=grant,
+            policy=policy, source_version=case.scope.source_version).first()
     receipt = _receipt(row, case, reviewer, grant, policy) if row is not None else None
     return case, receipt

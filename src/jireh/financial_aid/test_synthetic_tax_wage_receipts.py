@@ -15,7 +15,7 @@ from jireh.schools.test_restricted_redemption import RestrictedPostgresLoginMixi
 from .models import SyntheticTaxWageReview, SyntheticSubmittedAssessment, SyntheticStudentAidDecision
 from .synthetic_tax_wage_documents import _review_case
 from .synthetic_tax_wage_receipts import (
-    _receipt, read_current_tax_wage_review, record_submitted_tax_wage_review,
+    _receipt, read_current_tax_wage_review, read_submitted_tax_review_panel, record_submitted_tax_wage_review,
 )
 from .tax_wage_reconciliation import TaxWageReconciliationError
 from .test_synthetic_tax_wage_documents import TaxWageDocumentFixture, _SETTINGS
@@ -85,7 +85,10 @@ class SyntheticTaxWageReceiptTests(TaxWageDocumentFixture, TestCase):
 
         with RestrictedGateway(self) as gateway, patch.object(SyntheticTaxWageReview.objects, "filter",
                 side_effect=AssertionError("Private ORM query attempted")):
+            scope = self.director_scope | {"source_version": 1}
+            self.assertEqual(read_submitted_tax_review_panel(**scope), (self.read_case(), None))
             first = self.record_review()
+            self.assertEqual(read_submitted_tax_review_panel(**scope), (self.read_case(), first))
             self.assertEqual(self.record_review(action_id=first.action_id), first)
             self.assertEqual(self.read_receipt(first), first)
             with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_review_conflict$"):
@@ -201,6 +204,8 @@ class RestrictedTaxReviewPostgresTests(RestrictedPostgresLoginMixin, TaxWageDocu
 
         with actual_customer():
             case = self.read_case()
+            panel_scope = self.director_scope | {"source_version": 1}
+            self.assertEqual(read_submitted_tax_review_panel(**panel_scope), (case, None))
             with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_review_changed$"):
                 record(uuid4(), "0" * 64)
             with transaction.atomic():
@@ -211,6 +216,7 @@ class RestrictedTaxReviewPostgresTests(RestrictedPostgresLoginMixin, TaxWageDocu
                 read(rolled_back.receipt_id)
             action = uuid4()
             first = record(action, case.review_digest)
+            self.assertEqual(read_submitted_tax_review_panel(**panel_scope), (case, first))
             self.assertEqual(record(action, case.review_digest), first)
             self.assertEqual(read(first.receipt_id), first)
             self.assertFalse(first.comparison.authorizes_assessment)
@@ -235,6 +241,7 @@ class RestrictedTaxReviewPostgresTests(RestrictedPostgresLoginMixin, TaxWageDocu
                 read(first.receipt_id)
             fresh = self.read_case()
             self.assertNotEqual(fresh.review_digest, case.review_digest)
+            self.assertEqual(read_submitted_tax_review_panel(**panel_scope), (fresh, None))
             second = record(uuid4(), fresh.review_digest)
             self.assertEqual(read(second.receipt_id), second)
             self.assertNotEqual(first.receipt_id, second.receipt_id)
