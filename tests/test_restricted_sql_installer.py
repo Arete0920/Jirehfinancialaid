@@ -36,10 +36,26 @@ class PackagedSqlSourceTests(unittest.TestCase):
         for name in ("private_contributor_collect_read", "private_contributor_collect_append"):
             body = self.operation_body(name)
             self.assertIn("Durable contributor authorization unavailable", body)
-            self.assertLess(body.index("Durable contributor authorization unavailable"),
-                            body.index("SELECT * INTO v_app"))
+            self.assertLess(body.index("FOR UPDATE"), body.index("Durable contributor authorization unavailable"))
+            self.assertIn("g.binding_sha256=p_grant_sha256", body)
+            self.assertIn("g.expires_at=p_expires_at", body)
+            self.assertIn("g.revoked_at IS NULL", body)
         self.assertNotIn("Durable contributor authorization unavailable",
                          self.operation_body("private_contributor_hold"))
+
+    def test_durable_reconciliation_requires_all_current_registered_contributors(self):
+        hold = self.operation_body("private_contributor_hold")
+        self.assertIn("financial_aid_syntheticcontributorgrant", hold)
+        for name in ("private_contributor_reconciliation_append", "private_contributor_reconciliation_current"):
+            body = self.operation_body(name)
+            self.assertIn("count(DISTINCT g.member_id)", body)
+            self.assertIn("g.binding_sha256=e.grant_sha256", body)
+            self.assertIn("g.revoked_at IS NULL", body)
+            self.assertIn("v_grant_expiry", body)
+        self.assertIn("p_expires_at IS DISTINCT FROM v_grant_expiry",
+                      self.operation_body("private_contributor_reconciliation_append"))
+        self.assertIn("r.expires_at=v_grant_expiry",
+                      self.operation_body("private_contributor_reconciliation_current"))
 
     def operation_body(self, name):
         return next(routine.body for routine in restricted_sql.routines()

@@ -44,7 +44,7 @@ _NIL = UUID(int=0)
 _SECOND = UUID(int=1)
 
 
-def portal_only(view):
+def portal_only(view, *, contributor_endpoint=False):
     """No demo settings, unmarked identity, real runtime or insecure transport."""
     @never_cache
     @wraps(view)
@@ -66,7 +66,12 @@ def portal_only(view):
                                                  household_id=kwargs["household_id"])
                     elif not _director_allowed(request, kwargs["school_id"]):
                         raise PermissionDenied()
-                if not durable_route_scope_allowed(**kwargs):
+                if durable_scope_mode() and contributor_endpoint:
+                    # Only the explicit opaque contributor routes bypass the
+                    # family/director scope shape; handlers revalidate grants.
+                    if set(kwargs) != {"grant_id"} or type(kwargs["grant_id"]) is not UUID or not kwargs["grant_id"].int:
+                        raise Http404()
+                elif not durable_route_scope_allowed(**kwargs):
                     raise Http404()
                 response = view(request, *args, **kwargs)
             except PermissionDenied:

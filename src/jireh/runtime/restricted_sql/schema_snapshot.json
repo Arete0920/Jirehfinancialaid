@@ -1279,6 +1279,66 @@
     ],
     "model": "financial_aid.SyntheticContributorEvidenceReview"
   },
+  "financial_aid_syntheticcontributorgrant": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "scope_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "member_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "questionnaire_revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "expires_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "binding_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "revoked_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "financial_aid.SyntheticContributorGrant"
+  },
   "financial_aid_syntheticcontributorreconciliation": {
     "columns": [
       {

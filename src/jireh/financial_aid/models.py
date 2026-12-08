@@ -426,6 +426,14 @@ class SyntheticAidOffer(UUIDStampedModel):
         raise ValidationError("Synthetic offered aid cannot be deleted.")
 
 
+def _live_synthetic_admission(scope_id):
+    return SyntheticFinancialScopeAdmission.objects.filter(
+        pk=scope_id, revoked_at__isnull=True, school__is_active=True,
+        household__is_active=True, household__school_id=models.F("school_id"),
+        academic_year__school_id=models.F("school_id"),
+    ).values("school_id", "household_id", "academic_year_id").first()
+
+
 class SyntheticSupportingDocumentAdmission(GrantImmutableBinding, UUIDStampedModel):
     """Trusted, independently issued fictional supporting-PDF authorization.
 
@@ -464,11 +472,7 @@ class SyntheticSupportingDocumentAdmission(GrantImmutableBinding, UUIDStampedMod
         if self._state.adding:
             if self.revoked_at is not None:
                 raise ValidationError("An admission receipt must start unrevoked.")
-            admission = SyntheticFinancialScopeAdmission.objects.filter(
-                pk=self.scope_id, revoked_at__isnull=True, school__is_active=True,
-                household__is_active=True, household__school_id=models.F("school_id"),
-                academic_year__school_id=models.F("school_id"),
-            ).values("school_id", "household_id", "academic_year_id").first()
+            admission = _live_synthetic_admission(self.scope_id)
             if admission is None or not AidApplication.objects.filter(
                     pk=self.application_id, status=AidApplication.STATUS_DRAFT, **admission).exists():
                 raise ValidationError("Supporting document authorization scope unavailable.")
@@ -1562,6 +1566,86 @@ class SyntheticStudentAidDecisionAudit(_SyntheticSubmittedAidRecord):
             from .submitted_aid import validate_decision_audit_record
 
             validate_decision_audit_record(self)
+
+
+class SyntheticContributorGrant(GrantImmutableBinding, UUIDStampedModel):
+    """Trusted synthetic contributor authorization, never issued by an HTTP runtime.
+
+    Each grant binds one questionnaire revision. Earlier grant identities and
+    revocations remain immutable when a trusted issuer authorizes a new revision.
+    """
+
+    IMMUTABLE_FIELDS = ("id", "created_at", "scope_id", "application_id", "user_id",
+                        "member_id", "questionnaire_revision", "expires_at", "binding_sha256")
+    scope = models.ForeignKey(SyntheticFinancialScopeAdmission, on_delete=models.PROTECT, related_name="+")
+    application = models.ForeignKey(AidApplication, on_delete=models.PROTECT, related_name="+")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    member_id = models.UUIDField()
+    questionnaire_revision = models.PositiveIntegerField()
+    expires_at = models.DateTimeField()
+    binding_sha256 = models.CharField(max_length=64)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["application", "member_id", "questionnaire_revision"],
+                                    name="jireh_contributor_grant_member_rev"),
+            models.UniqueConstraint(fields=["application", "user", "questionnaire_revision"],
+                                    name="jireh_contributor_grant_user_rev"),
+            models.CheckConstraint(condition=Q(questionnaire_revision__gt=0),
+                                   name="jireh_contributor_grant_positive"),
+            models.CheckConstraint(condition=Q(binding_sha256__regex=r"^[0-9a-f]{64}$"),
+                                   name="jireh_contributor_grant_digest"),
+            models.CheckConstraint(condition=Q(expires_at__gt=models.F("created_at")),
+                                   name="jireh_contributor_grant_expiry"),
+            models.CheckConstraint(condition=Q(revoked_at__isnull=True) | Q(revoked_at__gte=models.F("created_at")),
+                                   name="jireh_contributor_grant_revocation"),
+        ]
+
+    def clean(self):
+        super().clean()
+        from datetime import UTC
+        from hashlib import sha256
+        from django.contrib.auth import get_user_model
+        from django.utils import timezone
+        from jireh.runtime.customer_family_sessions import nonprivileged_family_account
+        from jireh.schools.models import HouseholdAccess
+
+        if (not all(isinstance(value, uuid.UUID) and value.int for value in
+                    (self.pk, self.scope_id, self.application_id, self.member_id))
+                or type(self.user_id) is not int or self.user_id <= 0
+                or type(self.questionnaire_revision) is not int or self.questionnaire_revision <= 0
+                or self.expires_at is None or timezone.is_naive(self.expires_at)):
+            raise ValidationError("Exact contributor grant identities are required.")
+        if not self._state.adding:
+            old = type(self).objects.filter(pk=self.pk).values("revoked_at").first()
+            if old is None or (old["revoked_at"] is not None and old["revoked_at"] != self.revoked_at):
+                raise ValidationError("Contributor grant revocation cannot be rewritten.")
+            return
+        if self.revoked_at is not None or self.expires_at <= timezone.now():
+            raise ValidationError("Contributor grant must start current and unrevoked.")
+        admission = _live_synthetic_admission(self.scope_id)
+        actor = get_user_model().objects.filter(pk=self.user_id).first()
+        if (admission is None or actor is None or not nonprivileged_family_account(actor)
+                or HouseholdAccess.objects.filter(user_id=self.user_id,
+                    household_id=admission["household_id"], is_active=True).exists()
+                or not AidApplication.objects.filter(pk=self.application_id,
+                    status=AidApplication.STATUS_DRAFT, **admission).exists()
+                or not SyntheticQuestionnaireDraft.objects.filter(application_id=self.application_id,
+                    revision=self.questionnaire_revision).exists()):
+            raise ValidationError("Contributor grant scope unavailable.")
+        previous = type(self).objects.filter(application_id=self.application_id)
+        if (previous.filter(member_id=self.member_id).exclude(user_id=self.user_id).exists()
+                or previous.filter(user_id=self.user_id).exclude(member_id=self.member_id).exists()):
+            raise ValidationError("Contributor identity cannot be reassigned.")
+        values = (self.pk, self.user_id, admission["school_id"], admission["household_id"],
+                  admission["academic_year_id"], self.application_id, self.member_id,
+                  self.questionnaire_revision, self.expires_at.astimezone(UTC).isoformat())
+        if self.binding_sha256 != sha256("|".join(map(str, values)).encode("ascii")).hexdigest():
+            raise ValidationError("Contributor grant binding is invalid.")
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Contributor grant history is immutable.")
 
 
 class SyntheticContributorEvidence(UUIDStampedModel):

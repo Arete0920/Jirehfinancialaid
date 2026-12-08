@@ -112,13 +112,13 @@ def signed_submitted_assessment(view):
 _FAMILY = "customer/family/<uuid:school_id>/<uuid:household_id>/<uuid:academic_year_id>/"
 _SUBMITTED_AID = "customer/director/<uuid:school_id>/<uuid:academic_year_id>/cases/<uuid:application_id>/aid/"
 urlpatterns = [*portal_patterns,
-    path("customer/contributor/<uuid:grant_id>/login/", portal_only(contributor_login),
+    path("customer/contributor/<uuid:grant_id>/login/", portal_only(contributor_login, contributor_endpoint=True),
          name="jireh_customer_contributor_login"),
-    path("customer/contributor/<uuid:grant_id>/logout/", portal_only(contributor_logout),
+    path("customer/contributor/<uuid:grant_id>/logout/", portal_only(contributor_logout, contributor_endpoint=True),
          name="jireh_customer_contributor_logout"),
-    path("customer/contributor/<uuid:grant_id>/status/", portal_only(contributor_status),
+    path("customer/contributor/<uuid:grant_id>/status/", portal_only(contributor_status, contributor_endpoint=True),
          name="jireh_customer_contributor_status"),
-    path("customer/contributor/<uuid:grant_id>/evidence/", portal_only(contributor_evidence),
+    path("customer/contributor/<uuid:grant_id>/evidence/", portal_only(contributor_evidence, contributor_endpoint=True),
          name="jireh_customer_contributor_evidence"),
     path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/cases/<uuid:application_id>/private-evidence/<uuid:evidence_id>/",
          signed_amendment_view(contributor_review), name="jireh_customer_contributor_review"),

@@ -83,6 +83,40 @@ class PrivateContributorStorageFixture(fixtures.SubmittedAidFixtureMixin):
                          accuracy_affirmed=True, accuracy_version=ACCURACY_VERSION, exclusively_attributable=True)
 
 
+    @contextmanager
+    def actual_customer(self, *, durable=False):
+        from contextlib import ExitStack
+        from jireh.runtime.restricted_config import RestrictedRuntimeConfig
+
+        config = RestrictedRuntimeConfig(surface="customer", runtime=None, origin="", rp_id="", other_origin="",
+            migration_role=self.migration_role, journal_role=self.journal_role,
+            durable_scope=durable,
+            fixture_scopes=() if durable else settings.JIREH_FINANCIAL_FIXTURE_SCOPES,
+            questionnaire_key=settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+
+        connection.close()
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(connection.settings_dict, {
+                "USER": self.customer_role, "PASSWORD": self.customer_password}))
+            stack.enter_context(self.settings(JIREH_RESTRICTED_CONFIG=config))
+            if durable:
+                stack.enter_context(self.settings(JIREH_FINANCIAL_FIXTURE_SCOPES=(),
+                    JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=(), JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE=False,
+                    JIREH_SYNTHETIC_CONTRIBUTOR_COLLECTION_ACCEPTANCE=False))
+            for target in ("jireh.runtime.restricted_admission.restricted_profile_requested",
+                "jireh.runtime.customer_contributor_sessions.restricted_profile_requested",
+                "jireh.runtime.restricted_admission.restricted_profile_available",
+                "jireh.runtime.restricted_admission.restricted_profile_configured",
+                "jireh.runtime.restricted_transition_client.restricted_profile_configured"):
+                stack.enter_context(patch(target, return_value=True))
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT current_user, session_user")
+                    self.assertEqual(cursor.fetchone(), (self.customer_role, self.customer_role))
+                yield
+            finally:
+                connection.close()
+
 @override_settings(**_PRIVATE_CONTRIBUTOR_SETTINGS)
 class PrivateContributorStorageTests(PrivateContributorStorageFixture, TestCase):
     def test_restricted_collection_requires_explicit_manifest_admission(self):
@@ -574,35 +608,6 @@ class RestrictedPrivateContributorReviewTests(RestrictedPostgresLoginMixin, Priv
         self.setUpTestData()
         super().setUp()
 
-    @contextmanager
-    def actual_customer(self):
-        from contextlib import ExitStack
-        from jireh.runtime.restricted_config import RestrictedRuntimeConfig
-
-        config = RestrictedRuntimeConfig(surface="customer", runtime=None, origin="", rp_id="", other_origin="",
-            migration_role=self.migration_role, journal_role=self.journal_role,
-            fixture_scopes=settings.JIREH_FINANCIAL_FIXTURE_SCOPES,
-            questionnaire_key=settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
-
-        connection.close()
-        with ExitStack() as stack:
-            stack.enter_context(patch.dict(connection.settings_dict, {
-                "USER": self.customer_role, "PASSWORD": self.customer_password}))
-            stack.enter_context(self.settings(JIREH_RESTRICTED_CONFIG=config))
-            for target in ("jireh.runtime.restricted_admission.restricted_profile_requested",
-                "jireh.runtime.customer_contributor_sessions.restricted_profile_requested",
-                "jireh.runtime.restricted_admission.restricted_profile_available",
-                "jireh.runtime.restricted_admission.restricted_profile_configured",
-                "jireh.runtime.restricted_transition_client.restricted_profile_configured"):
-                stack.enter_context(patch(target, return_value=True))
-            try:
-                with connection.cursor() as cursor:
-                    cursor.execute("SELECT current_user, session_user")
-                    self.assertEqual(cursor.fetchone(), (self.customer_role, self.customer_role))
-                yield
-            finally:
-                connection.close()
-
     def test_customer_login_collects_only_its_manifest_bound_evidence(self):
         from django.db import DatabaseError
         from psycopg.errors import CheckViolation, InsufficientPrivilege
@@ -781,6 +786,13 @@ class DurableContributorJournalDenialTests(RestrictedPostgresLoginMixin, Private
         self.setUpTestData()
         super().setUp()
 
+    def durable_scope_receipt(self):
+        from jireh.schools.models import SyntheticFinancialScopeAdmission
+
+        return SyntheticFinancialScopeAdmission.objects.create(school_id=self.grant.school_id,
+            household_id=self.grant.household_id, academic_year_id=self.grant.academic_year_id,
+            evidence_sha256="a" * 64)
+
     def test_durable_login_cannot_use_fixture_contributor_grant(self):
         from psycopg.errors import CheckViolation
         from jireh.schools.models import SyntheticFinancialScopeAdmission
@@ -807,3 +819,102 @@ class DurableContributorJournalDenialTests(RestrictedPostgresLoginMixin, Private
                 customer.execute(statement, params)
             self.assertEqual(denied.exception.diag.message_primary, "Durable contributor authorization unavailable")
         self.assertFalse(SyntheticContributorEvidence.objects.filter(application=self.private_draft).exists())
+
+    def test_durable_grant_is_immutable_and_requires_reconciliation_before_evidence(self):
+        from psycopg.errors import InsufficientPrivilege
+        from jireh.runtime.customer_contributor_sessions import _session_binding
+        from .models import SyntheticContributorGrant
+
+        admission = self.durable_scope_receipt()
+        values = dict(id=self.grant.grant_id, scope=admission, application=self.private_draft,
+            user_id=self.grant.user_id, member_id=self.grant.member_id,
+            questionnaire_revision=self.grant.questionnaire_revision,
+            expires_at=self.grant.expires_at, binding_sha256=_session_binding(self.grant)["binding"])
+        with self.assertRaises(ValidationError):
+            SyntheticContributorGrant.objects.create(**(values | {"binding_sha256": "0" * 64}))
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            SyntheticContributorGrant.objects.bulk_create([
+                SyntheticContributorGrant(**(values | {"binding_sha256": "0" * 64}))])
+        grant = SyntheticContributorGrant.objects.create(**values)
+        hold = "SELECT public.jireh_restricted_private_contributor_hold_v1(%s,%s)"
+        current = "SELECT public.jireh_restricted_private_contributor_reconciliation_current_v1(%s,%s,NULL)"
+        params = (self.private_scope["user"].pk, self.private_draft.pk)
+        with self.customer_connection() as customer:
+            self.assertEqual(customer.execute(hold, params).fetchone(), (True,))
+            self.assertEqual(customer.execute(current, params).fetchone(), ({"receipt": None},))
+        with self.assertRaises(InsufficientPrivilege), self.customer_connection() as customer:
+            customer.execute("UPDATE public.financial_aid_syntheticcontributorgrant "
+                             "SET revoked_at=clock_timestamp() WHERE id=%s", (grant.pk,))
+        rows = SyntheticContributorGrant.objects.filter(pk=grant.pk)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            rows.update(member_id=uuid4())
+        rows.update(revoked_at=timezone.now())
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            rows.update(revoked_at=None)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            rows.delete()
+        with self.customer_connection() as customer:
+            self.assertEqual(customer.execute(hold, params).fetchone(), (True,))
+            self.assertEqual(customer.execute(current, params).fetchone(), ({"receipt": None},))
+
+    def test_durable_grant_enables_collection_and_exact_reconciliation_then_revocation_holds(self):
+        from django.contrib.auth.models import Permission
+        from django.db import DatabaseError
+        from psycopg.errors import CheckViolation
+        from jireh.runtime import restricted_transition_client as transitions
+        from jireh.runtime.customer_contributor_sessions import _session_binding
+        from . import contributor_evidence_review as service
+        from .contributor_evidence_storage import _bound_context, _collection_scope
+        from .models import SyntheticContributorGrant
+
+        admission = self.durable_scope_receipt()
+        receipt = SyntheticContributorGrant.objects.create(id=self.grant.grant_id, scope=admission,
+            application=self.private_draft, user_id=self.grant.user_id, member_id=self.grant.member_id,
+            questionnaire_revision=self.grant.questionnaire_revision, expires_at=self.grant.expires_at,
+            binding_sha256=_session_binding(self.grant)["binding"])
+        actor = self.fixture["director_a"]
+        actor.user_permissions.add(Permission.objects.get(content_type__app_label="financial_aid",
+            codename="review_private_contributor_evidence"))
+        case = self.director_scope | {"application_id": self.private_draft.pk}
+        parent = self.private_scope["user"]
+        _, binding, _, _ = _bound_context(self.contributor, self.grant)
+        scope = _collection_scope(binding, self.grant)
+        args = self.args | {"profile": self.profile | {"income": {"wages": 100000}}}
+        with self.actual_customer(durable=True):
+            self.assertTrue(independent_contributor_review_required(self.private_draft, user=parent))
+            self.assertEqual(read_private_contributor_evidence(**self.access), {"revision": 0, "profile": None})
+            for changes in ({"grant_id": uuid4()}, {"member_id": uuid4()}, {"grant_sha256": "0" * 64},
+                            {"expires_at": self.grant.expires_at + timedelta(minutes=1)}):
+                with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                    transitions.private_contributor_collect_read(**(scope | changes), action_id=None)
+                self.assertIsInstance(denied.exception.__cause__, CheckViolation)
+            with self.assertRaises(Http404):
+                read_private_contributor_evidence(**(self.access | {"user": parent}))
+            saved = save_private_contributor_evidence(**args)
+            self.assertEqual(saved, {"revision": 1, "profile": args["profile"]})
+            self.assertEqual(save_private_contributor_evidence(**args), saved)
+            entries = service.list_private_contributor_reviews(**case)["entries"]
+            self.assertEqual(len(entries), 1)
+            from uuid import UUID
+            review_scope = case | {"evidence_id": UUID(entries[0]["evidence_id"])}
+            observed = service.read_private_contributor_review(**review_scope)
+            service.record_private_contributor_review(**review_scope, action_id=uuid4(),
+                expected_digest=observed["evidence_sha256"], outcome="VERIFIED", confirmed=True)
+            comparison = service.read_private_contributor_reconciliation(**case)
+            self.assertTrue(comparison["can_include"])
+            service.record_private_contributor_reconciliation(**case, action_id=uuid4(),
+                expected_digest=comparison["basis_sha256"], outcome="INCLUDED", confirmed=True)
+            self.assertFalse(independent_contributor_review_required(self.private_draft, user=parent))
+        receipt.revoked_at = timezone.now()
+        receipt.save()
+        with self.actual_customer(durable=True):
+            with self.assertRaises(Http404):
+                read_private_contributor_evidence(**self.access)
+            self.assertTrue(independent_contributor_review_required(self.private_draft, user=parent))
+            # NULL is reserved for the internal SQL gate, not the typed
+            # client. Exercise that exact nested-journal predicate directly.
+            with transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute("SELECT public.jireh_restricted_private_contributor_reconciliation_current_v1"
+                               "(%s,%s,NULL) = jsonb_build_object('receipt',NULL)",
+                               (parent.pk, self.private_draft.pk))
+                self.assertEqual(cursor.fetchone(), (True,))

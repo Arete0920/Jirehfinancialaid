@@ -70,6 +70,7 @@ CUSTOMER = {
     **_COMMON,
     "schools_restrictedcustomersession": _SESSION,
     "schools_syntheticfinancialscopeadmission": TableGrant(purpose="Read migration-owned synthetic scope receipts; no issuance or revocation."),
+    "financial_aid_syntheticcontributorgrant": TableGrant(purpose="Read trusted contributor grant identity; no issuance or revocation."),
     "financial_aid_syntheticsupportingdocumentadmission": TableGrant(purpose="Read trusted supporting document authorization; no issuance or revocation."),
     **_reads("""
     auth_permission django_content_type auth_group auth_user_user_permissions
@@ -155,6 +156,9 @@ OPERATOR = {
 }
 
 JOURNAL_OWNER = {
+    "financial_aid_syntheticcontributorgrant": TableGrant(
+        select=_columns("id application_id user_id member_id questionnaire_revision expires_at binding_sha256 revoked_at"),
+        purpose="Independently verify current contributor grant; no issuance or revocation."),
     "schools_syntheticfinancialscopeadmission": TableGrant(
         select=_columns("school_id household_id academic_year_id revoked_at"),
         purpose="Check current durable scope at journal entry; no evidence contents or receipt mutation."),
