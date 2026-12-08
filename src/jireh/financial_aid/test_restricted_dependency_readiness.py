@@ -9,8 +9,10 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 from django.conf import settings
-from django.db import connection
+from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
+from django.core.exceptions import ValidationError
+from django.utils import timezone
 
 from jireh.runtime import restricted_admission, restricted_probes
 from jireh.runtime.restricted_config import RestrictedRuntimeConfig
@@ -19,11 +21,12 @@ from jireh.runtime.restricted_fixtures import (
     MAX_SUPPORTING_DOCUMENT_BYTES, SUPPORTING_DOCUMENT_CATEGORY, _manifest,
 )
 from jireh.runtime.config import RuntimeConfigurationError
-from jireh.schools.models import HouseholdAccess
+from jireh.schools.models import HouseholdAccess, SyntheticFinancialScopeAdmission
+from jireh.runtime.restricted_transition_contract import DURABLE_CUSTOMER_ROLE_PREFIX
 from jireh.schools.test_restricted_redemption import RestrictedPostgresLoginMixin
 from jireh.schools.workspace_documents import workspace_document_sample, workspace_document_upload
 from . import test_final_submission as fixtures
-from .models import FinancialDocument
+from .models import FinancialDocument, SyntheticSupportingDocumentAdmission
 from .synthetic_application_review import read_fictional_application_review
 from .synthetic_document_views import _ALLOWED_FIXTURES, _fictional_pdf
 from .synthetic_tax_income import (
@@ -303,3 +306,177 @@ class RestrictedTaxIngestionPostgresTests(RestrictedPostgresLoginMixin, Restrict
                     self.upload_all_tax_forms()
             finally:
                 connection.close()
+
+
+class DurableSupportingDocumentFixture(RestrictedTaxIngestionFixture):
+    def setUp(self):
+        super().setUp()
+        self.config = replace(self.config, fixture_scopes=(), fixture_manifest=None, durable_scope=True)
+        self.admission = SyntheticFinancialScopeAdmission.objects.create(
+            school_id=self.ids[0], household_id=self.ids[1], academic_year_id=self.ids[2],
+            evidence_sha256="a" * 64)
+        self.support = _fictional_pdf(label=b"FICTIONAL AUTHORIZED WORKSHEET", extra_lines=(b"x" * 10000,))
+        self.support_digest = sha256(self.support).hexdigest()
+
+    def receipt(self, **changes):
+        return SyntheticSupportingDocumentAdmission(**(dict(
+            scope=self.admission, application=self.draft, sha256=self.support_digest,
+            byte_count=len(self.support)) | changes))
+
+    @contextmanager
+    def durable_intake(self, *, actual_login=False):
+        with self.restricted_intake(actual_login=actual_login, JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE=False,
+                                    JIREH_SYNTHETIC_TAX_WAGE_PACK=None, JIREH_FINANCIAL_FIXTURE_SCOPES=()):
+            yield
+
+
+@override_settings(**fixtures._FINAL_SETTINGS)
+class DurableSupportingDocumentTests(DurableSupportingDocumentFixture, TestCase):
+    def test_live_application_authorization_controls_upload_retry_and_review(self):
+        from .synthetic_application_review import FictionalReviewError
+        from jireh.runtime.restricted_fixtures import supporting_document_authorizations
+
+        self.assertGreater(len(self.support), 4096)
+        with self.durable_intake():
+            self.assertEqual(supporting_document_authorizations(self.draft), ())
+            self.assertEqual(self.upload(self.support).status_code, 400)
+        receipt = self.receipt()
+        receipt.save()
+        request_key = uuid4()
+        with self.durable_intake():
+            self.assertEqual(supporting_document_authorizations(self.draft),
+                             ((self.support_digest, len(self.support)),))
+            with patch("jireh.financial_aid.clamav_instream.ClamdInstreamScanner.scan", return_value=False):
+                self.assertEqual(self.upload(self.support).status_code, 409)
+            with patch("jireh.financial_aid.clamav_instream.socket.create_connection", side_effect=OSError):
+                self.assertEqual(self.upload(self.support).status_code, 503)
+            self.assertFalse(FinancialDocument.objects.filter(
+                application=self.draft, category=SUPPORTING_DOCUMENT_CATEGORY).exists())
+            with patch("jireh.financial_aid.clamav_instream.ClamdInstreamScanner.scan", return_value=True) as scan:
+                self.assertEqual(self.upload(self.support[:-1] + b"X").status_code, 400)
+                self.assertEqual(self.upload(self.support, user=self.fixture["director_a"]).status_code, 404)
+                response = self.upload(self.support, request_key=request_key)
+                self.assertEqual(response.status_code, 200, response.content)
+                self.assertEqual(self.upload(self.support, request_key=request_key).content, response.content)
+                self.assertEqual(self.upload(self.support).status_code, 409)
+                scan.assert_called_once_with(self.support)
+            saved = FinancialDocument.objects.get(application=self.draft, category=SUPPORTING_DOCUMENT_CATEGORY)
+            self.assertEqual((saved.sha256, saved.byte_count), (self.support_digest, len(self.support)))
+            self.assertEqual(self.backend.get(str(saved.object_key)), self.support)
+            read_fictional_application_review(**self.scope, key=self.config.questionnaire_key)
+            receipt.revoked_at = timezone.now()
+            receipt.save()
+            self.assertEqual(supporting_document_authorizations(self.draft), ())
+            self.assertEqual(self.upload(self.support, request_key=request_key).status_code, 400)
+            with self.assertRaisesRegex(FictionalReviewError, "review_document_unverified"):
+                read_fictional_application_review(**self.scope, key=self.config.questionnaire_key)
+            self.assertEqual(self.backend.get(str(saved.object_key)), self.support)
+
+    def test_receipt_identity_scope_and_revocation_history_are_immutable(self):
+        for changes in ({"sha256": "Z" * 64}, {"byte_count": 0},
+                        {"byte_count": MAX_SUPPORTING_DOCUMENT_BYTES + 1},
+                        {"revoked_at": timezone.now()}, {"application_id": uuid4()},
+                        {"scope_id": uuid4()}):
+            with self.subTest(changes=changes), self.assertRaises(ValidationError):
+                self.receipt(**changes).save()
+        receipt = self.receipt()
+        receipt.save()
+        for field, value in (("sha256", "b" * 64), ("byte_count", 1), ("scope_id", uuid4())):
+            current = SyntheticSupportingDocumentAdmission.objects.get(pk=receipt.pk)
+            setattr(current, field, value)
+            with self.subTest(field=field), self.assertRaises(ValidationError):
+                current.save()
+        receipt.revoked_at = timezone.now()
+        receipt.save()
+        current = SyntheticSupportingDocumentAdmission.objects.get(pk=receipt.pk)
+        current.revoked_at = None
+        with self.assertRaises(ValidationError):
+            current.save()
+        with self.assertRaises(ValidationError):
+            receipt.delete()
+        self.assertEqual(SyntheticSupportingDocumentAdmission.objects.count(), 1)
+
+
+@skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL runtime login required")
+@override_settings(**fixtures._FINAL_SETTINGS)
+class DurableSupportingDocumentPostgresTests(RestrictedPostgresLoginMixin, DurableSupportingDocumentFixture,
+                                              TransactionTestCase):
+    customer_role_prefix = DURABLE_CUSTOMER_ROLE_PREFIX
+
+    def setUp(self):
+        self.setUpTestData()
+        super().setUp()
+
+    @contextmanager
+    def actual_durable_login(self):
+        connection.close()
+        with patch.dict(connection.settings_dict, {"USER": self.customer_role, "PASSWORD": self.customer_password}):
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT current_user, session_user")
+                    self.assertEqual(cursor.fetchone(), (self.customer_role, self.customer_role))
+                with self.durable_intake(actual_login=True):
+                    yield
+            finally:
+                connection.close()
+
+    def raw_document(self, **changes):
+        return FinancialDocument(**(dict(school_id=self.ids[0], household_id=self.ids[1],
+            application_id=self.draft.pk, created_by_id=self.scope["user"].pk, version=99,
+            category=SUPPORTING_DOCUMENT_CATEGORY, detected_media_type="application/pdf",
+            byte_count=len(self.support), sha256=self.support_digest) | changes))
+
+    def assert_raw_denied(self, **changes):
+        with self.assertRaisesRegex(IntegrityError, "Supporting document admission unavailable"), transaction.atomic():
+            FinancialDocument.objects.bulk_create([self.raw_document(**changes)])
+
+    def test_actual_login_requires_live_receipt_and_cannot_issue_or_mutate_it(self):
+        from psycopg.errors import InsufficientPrivilege
+
+        with self.actual_durable_login():
+            self.assert_raw_denied()
+            self.assertEqual(self.upload(self.support).status_code, 400)
+            with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                SyntheticSupportingDocumentAdmission.objects.bulk_create([self.receipt()])
+            self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
+        receipt = self.receipt()
+        receipt.save()
+        with self.actual_durable_login():
+            for changes in ({"sha256": "b" * 64}, {"byte_count": len(self.support) + 1},
+                            {"detected_media_type": "application/octet-stream"}):
+                with self.subTest(changes=changes):
+                    self.assert_raw_denied(**changes)
+            with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                SyntheticSupportingDocumentAdmission.objects.filter(pk=receipt.pk).update(revoked_at=timezone.now())
+            self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
+            with patch("jireh.financial_aid.clamav_instream.ClamdInstreamScanner.scan", return_value=True):
+                response = self.upload(self.support)
+                self.assertEqual(response.status_code, 200, response.content)
+        saved = FinancialDocument.objects.get(application=self.draft, category=SUPPORTING_DOCUMENT_CATEGORY)
+        self.assertEqual(self.backend.get(str(saved.object_key)), self.support)
+        receipt.revoked_at = timezone.now()
+        receipt.save()
+        with self.actual_durable_login():
+            self.assert_raw_denied()
+            self.assertEqual(self.upload(self.support).status_code, 400)
+        self.assertEqual(FinancialDocument.objects.filter(
+            application=self.draft, category=SUPPORTING_DOCUMENT_CATEGORY).count(), 1)
+
+    def test_postgresql_admission_history_rejects_raw_mutation(self):
+        for changes in ({"sha256": "X" * 64}, {"byte_count": 0},
+                        {"application_id": uuid4()}, {"scope_id": uuid4()},
+                        {"revoked_at": timezone.now()}):
+            with self.subTest(changes=changes), self.assertRaises(IntegrityError), transaction.atomic():
+                SyntheticSupportingDocumentAdmission.objects.bulk_create([self.receipt(**changes)])
+        receipt = self.receipt()
+        receipt.save()
+        rows = SyntheticSupportingDocumentAdmission.objects.filter(pk=receipt.pk)
+        for changes in ({"sha256": "b" * 64}, {"byte_count": 1}, {"id": uuid4()}):
+            with self.subTest(changes=changes), self.assertRaises(IntegrityError), transaction.atomic():
+                rows.update(**changes)
+        rows.update(revoked_at=timezone.now())
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            rows.update(revoked_at=None)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            rows.delete()
+        self.assertEqual(rows.count(), 1)

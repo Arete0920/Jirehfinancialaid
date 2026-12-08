@@ -86,6 +86,16 @@ class RoleGrantsTests(unittest.TestCase):
             f'GRANT SELECT ("school_id", "household_id", "academic_year_id", "revoked_at") ON TABLE "public"."{table}" TO "fixture_journal";',
         ])
 
+    def test_supporting_document_admission_is_customer_read_only(self):
+        table = "financial_aid_syntheticsupportingdocumentadmission"
+        grant = CUSTOMER[table]
+        self.assertEqual((grant.select, grant.insert, grant.update, grant.delete), (True, (), (), False))
+        self.assertNotIn(table, OPERATOR)
+        self.assertNotIn(table, JOURNAL_OWNER)
+        grants = [statement for statement in acl_statements(**ROLES)
+                  if statement.startswith("GRANT") and f'ON TABLE "public"."{table}"' in statement]
+        self.assertEqual(grants, [f'GRANT SELECT ON TABLE "public"."{table}" TO "fixture_customer";'])
+
     def test_customer_protected_tables_are_select_only(self):
         for table in PROTECTED_TABLES:
             with self.subTest(table=table):

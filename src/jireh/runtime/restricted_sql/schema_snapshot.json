@@ -2004,6 +2004,51 @@
     ],
     "model": "financial_aid.SyntheticSubmittedAssessment"
   },
+  "financial_aid_syntheticsupportingdocumentadmission": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "scope_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "byte_count",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "revoked_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "financial_aid.SyntheticSupportingDocumentAdmission"
+  },
   "financial_aid_synthetictaxwagereview": {
     "columns": [
       {

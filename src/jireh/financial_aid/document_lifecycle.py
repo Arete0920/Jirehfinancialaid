@@ -100,7 +100,15 @@ def _validate_policy(policy, category, data):
         _deny("document_size_denied")
 
 
+def _require_durable_document_scope(school_id, household_id, academic_year_id):
+    from jireh.runtime.customer_financial_policy import durable_scope_mode, financial_scope_allowed
+
+    if durable_scope_mode() and not financial_scope_allowed(school_id, household_id, academic_year_id):
+        raise Http404("Document application not found.")
+
+
 def _authorized_draft(user, school_id, household_id, academic_year_id, *, lock):
+    _require_durable_document_scope(school_id, household_id, academic_year_id)
     household = require_household_access(
         user, school_id=school_id, household_id=household_id
     )
@@ -125,11 +133,13 @@ def _authorized_draft(user, school_id, household_id, academic_year_id, *, lock):
     application = query.first()
     if application is None:
         raise Http404("Document application not found.")
+    _require_durable_document_scope(school_id, household_id, academic_year_id)
     return application
 
 
 def _authorized_document_read(*, user, school_id, household_id, academic_year_id):
     """Keep historical read authority separate from draft document mutation."""
+    _require_durable_document_scope(school_id, household_id, academic_year_id)
     scope = dict(user=user, school_id=school_id, household_id=household_id, academic_year_id=academic_year_id)
     application = _require_existing_application(**scope)
     if application.status == AidApplication.STATUS_DRAFT:
@@ -167,6 +177,14 @@ def create_synthetic_document(
     except SubmissionContractError as exc:
         raise DocumentLifecycleError(str(exc)) from None
     sha = hashlib.sha256(data).hexdigest()
+    from jireh.runtime.customer_financial_policy import durable_scope_mode
+    from jireh.runtime.restricted_fixtures import (
+        SUPPORTING_DOCUMENT_CATEGORY, supporting_document_authorizations, supporting_document_matches,
+    )
+
+    if durable_scope_mode() and category == SUPPORTING_DOCUMENT_CATEGORY:
+        if not supporting_document_matches(data, supporting_document_authorizations(application)):
+            raise Http404("Document authorization not found.")
     existing = FinancialDocument.objects.for_school(application.school_id).filter(
         application=application, request_key=requested,
     ).first()

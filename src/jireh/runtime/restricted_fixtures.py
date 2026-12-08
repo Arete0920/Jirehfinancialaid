@@ -193,11 +193,26 @@ def supporting_document_authorizations(application):
 
     config = getattr(settings, "JIREH_RESTRICTED_CONFIG", None)
     if (not restricted_profile_requested() or type(config) is not RestrictedRuntimeConfig
-            or config.surface != "customer" or not config.fixture_manifest
-            or not restricted_profile_available("customer")):
+            or config.surface != "customer" or not restricted_profile_available("customer")):
         return ()
     scope = (application.school_id, application.household_id,
              application.academic_year_id, application.pk)
+    if config.durable_scope:
+        from jireh.financial_aid.models import SyntheticSupportingDocumentAdmission
+        from .customer_financial_policy import live_durable_scope_records
+
+        if config.fixture_manifest is not None or config.fixture_scopes:
+            return ()
+        admissions = live_durable_scope_records().filter(
+            school_id=scope[0], household_id=scope[1], academic_year_id=scope[2])
+        records = tuple(SyntheticSupportingDocumentAdmission.objects.filter(
+            application_id=scope[3], application__school_id=scope[0],
+            application__household_id=scope[1], application__academic_year_id=scope[2],
+            scope_id__in=admissions.values("pk"), revoked_at__isnull=True,
+        ).order_by("sha256").values_list("sha256", "byte_count")[:MAX_FIXTURES + 1])
+        return records if len(records) <= MAX_FIXTURES else ()
+    if not config.fixture_manifest:
+        return ()
     return tuple(row[4:] for row in _supporting_registry(config.fixture_manifest, config.fixture_scopes)
                  if row[:4] == scope)
 
