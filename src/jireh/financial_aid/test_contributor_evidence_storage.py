@@ -914,6 +914,7 @@ class DurableContributorJournalDenialTests(RestrictedPostgresLoginMixin, Private
             # NULL is reserved for the internal SQL gate, not the typed
             # client. Exercise that exact nested-journal predicate directly.
             with transaction.atomic(), connection.cursor() as cursor:
-                cursor.execute("SELECT public.jireh_restricted_private_contributor_reconciliation_current_v1(%s,%s,NULL)",
+                cursor.execute("SELECT public.jireh_restricted_private_contributor_reconciliation_current_v1"
+                               "(%s,%s,NULL) = jsonb_build_object('receipt',NULL)",
                                (parent.pk, self.private_draft.pk))
-                self.assertEqual(cursor.fetchone()[0], {"receipt": None})
+                self.assertEqual(cursor.fetchone(), (True,))
