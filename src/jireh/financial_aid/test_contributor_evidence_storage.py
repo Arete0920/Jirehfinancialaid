@@ -768,3 +768,42 @@ class RestrictedPrivateContributorReviewTests(RestrictedPostgresLoginMixin, Priv
         save_fictional_questionnaire(**self.save_household, expected_revision=1)
         with self.actual_customer(), self.assertRaises(Http404):
             read_private_contributor_review(**scope)
+
+
+@skipUnless(connection.vendor == "postgresql", "Actual restricted PostgreSQL login required")
+@override_settings(**_PRIVATE_CONTRIBUTOR_SETTINGS)
+class DurableContributorJournalDenialTests(RestrictedPostgresLoginMixin, PrivateContributorStorageFixture,
+                                           TransactionTestCase):
+    from jireh.runtime.restricted_transition_contract import DURABLE_CUSTOMER_ROLE_PREFIX
+    customer_role_prefix = DURABLE_CUSTOMER_ROLE_PREFIX
+
+    def setUp(self):
+        self.setUpTestData()
+        super().setUp()
+
+    def test_durable_login_cannot_use_fixture_contributor_grant(self):
+        from psycopg.errors import CheckViolation
+        from jireh.schools.models import SyntheticFinancialScopeAdmission
+        from .contributor_evidence_storage import _bound_context, _collection_scope
+
+        SyntheticFinancialScopeAdmission.objects.create(
+            school_id=self.grant.school_id, household_id=self.grant.household_id,
+            academic_year_id=self.grant.academic_year_id, evidence_sha256="a" * 64)
+        _, binding, _, _ = _bound_context(self.contributor, self.grant)
+        scope = _collection_scope(binding, self.grant)
+        args = tuple(scope[key] for key in ("actor_id", "application_id", "grant_id", "member_id",
+            "questionnaire_revision", "grant_sha256", "policy_sha256", "reporting_year", "balance_date",
+            "expires_at"))
+        read = "SELECT public.jireh_restricted_private_contributor_collect_read_v1(" + ",".join(["%s"] * 11) + ")"
+        append = "SELECT public.jireh_restricted_private_contributor_collect_append_v1(" + ",".join(["%s"] * 14) + ")"
+        with self.customer_connection() as customer:
+            self.assertEqual(customer.execute("SELECT session_user").fetchone(), (self.customer_role,))
+            self.assertEqual(customer.execute(
+                "SELECT public.jireh_restricted_private_contributor_hold_v1(%s,%s)",
+                (self.private_scope["user"].pk, self.private_draft.pk)).fetchone(), (False,))
+        for statement, params in ((read, args + (None,)),
+                                  (append, args + (uuid4(), uuid4(), 0, b"x" * 29))):
+            with self.assertRaises(CheckViolation) as denied, self.customer_connection() as customer:
+                customer.execute(statement, params)
+            self.assertEqual(denied.exception.diag.message_primary, "Durable contributor authorization unavailable")
+        self.assertFalse(SyntheticContributorEvidence.objects.filter(application=self.private_draft).exists())
