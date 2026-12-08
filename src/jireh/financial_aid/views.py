@@ -15,6 +15,7 @@ from django.shortcuts import get_object_or_404
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
 
+from jireh.runtime.customer_financial_policy import profile_application_scope
 from jireh.schools.access import require_aid_director_access
 from jireh.schools.models import AcademicYear
 
@@ -50,7 +51,8 @@ def staff_application_index(request, school_id, academic_year_id):
             or number.startswith("0") or status not in ("", AidApplication.STATUS_DRAFT,
                                                         AidApplication.STATUS_SUBMITTED)):
         return JsonResponse({"detail": "Invalid case filter."}, status=400)
-    records = AidApplication.objects.for_school(school.pk).filter(academic_year_id=year.pk)
+    records = profile_application_scope(AidApplication.objects.for_school(school.pk).filter(academic_year_id=year.pk),
+                                        school_id=school.pk, academic_year_id=year.pk)
     if status:
         records = records.filter(status=status)
     if reference:
@@ -119,7 +121,8 @@ def staff_application_detail(request, school_id, academic_year_id, application_i
         return JsonResponse({"detail": "Not found."}, status=404)
 
     application = (
-        AidApplication.objects.for_school(school.pk)
+        profile_application_scope(AidApplication.objects.for_school(school.pk),
+                                  school_id=school.pk, academic_year_id=academic_year_id)
         .filter(
             pk=application_id,
             academic_year_id=academic_year_id,
@@ -195,14 +198,13 @@ def staff_draft_workload(request, school_id, academic_year_id):
     year = get_object_or_404(
         AcademicYear.objects.for_school(school.pk), pk=academic_year_id
     )
-    application_rows = list(
-        AidApplication.objects.for_school(school.pk)
-        .filter(academic_year_id=year.pk, status=AidApplication.STATUS_DRAFT)
-        .values("id", "school_id", "academic_year_id", "household_id", "status")
-    )
+    applications = profile_application_scope(AidApplication.objects.for_school(school.pk)
+        .filter(academic_year_id=year.pk, status=AidApplication.STATUS_DRAFT),
+        school_id=school.pk, academic_year_id=year.pk)
+    application_rows = list(applications.values("id", "school_id", "academic_year_id", "household_id", "status"))
     selection_rows = list(
         AidApplicationStudent.objects.for_school(school.pk).active()
-        .filter(application__academic_year_id=year.pk, application__status=AidApplication.STATUS_DRAFT)
+        .filter(application_id__in=applications.values("pk"))
         .values(
             "application_id", "application__school_id",
             "application__academic_year_id", "application__household_id",

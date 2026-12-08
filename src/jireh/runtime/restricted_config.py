@@ -15,7 +15,11 @@ from jireh.schools.school_setup_preflight import (
     SchoolSetupCandidate, SchoolSetupPreflightError, validate_school_setup_candidate,
 )
 from .config import RuntimeConfig, RuntimeConfigurationError, _host, _required, read_runtime_config
+from .restricted_transition_contract import DURABLE_CUSTOMER_ROLE_PREFIX
 
+
+FIXTURE_MODE = "FICTIONAL-DATA-ONLY"
+DURABLE_CUSTOMER_MODE = "DURABLE-SYNTHETIC-ONLY"
 
 SETTINGS_MODULES = {
     "customer": "jireh.runtime.restricted_settings",
@@ -49,6 +53,7 @@ class RestrictedRuntimeConfig:
     operator_ids: tuple[int, ...] = ()
     preparation: tuple[int, SchoolSetupCandidate] | None = None
     provisioner_role: str | None = None
+    durable_scope: bool = False
 
 
 def _origin(source, name):
@@ -154,7 +159,9 @@ def _scanner(source):
 
 def read_restricted_config(*, surface: str, env: Mapping[str, str] | None = None) -> RestrictedRuntimeConfig:
     source = os.environ if env is None else env
-    if surface not in SETTINGS_MODULES or source.get("JIREH_RESTRICTED_ACCEPTANCE") != "FICTIONAL-DATA-ONLY":
+    mode = source.get("JIREH_RESTRICTED_ACCEPTANCE")
+    durable = surface == "customer" and mode == DURABLE_CUSTOMER_MODE
+    if surface not in SETTINGS_MODULES or (mode != FIXTURE_MODE and not durable):
         raise RuntimeConfigurationError("Explicit restricted fictional acceptance is required")
     if source.get("DJANGO_SETTINGS_MODULE") not in (None, SETTINGS_MODULES[surface]):
         raise RuntimeConfigurationError("Restricted acceptance requires its own settings module")
@@ -165,6 +172,8 @@ def read_restricted_config(*, surface: str, env: Mapping[str, str] | None = None
     runtime = read_runtime_config(source)
     if runtime.db_name in ("jireh_ci", "test_jireh_ci") or runtime.db_user == "jireh_ci":
         raise RuntimeConfigurationError("A separately provisioned acceptance database and login are required")
+    if durable != runtime.db_user.startswith(DURABLE_CUSTOMER_ROLE_PREFIX):
+        raise RuntimeConfigurationError("Durable customer mode and dedicated database login must agree")
     customer = _origin(source, "JIREH_RESTRICTED_CUSTOMER_ORIGIN")
     operator = _origin(source, "JIREH_RESTRICTED_OPERATOR_ORIGIN")
     if customer == operator:
@@ -185,8 +194,13 @@ def read_restricted_config(*, surface: str, env: Mapping[str, str] | None = None
     if surface == "customer":
         from .restricted_fixtures import read_fixture_manifest
 
-        scopes = _scopes(source)
-        manifest = read_fixture_manifest(_external_path(source, "JIREH_RESTRICTED_FIXTURES_FILE"), scopes=scopes)
+        if durable:
+            if any(name in source for name in ("JIREH_RESTRICTED_FIXTURE_SCOPES", "JIREH_RESTRICTED_FIXTURES_FILE")):
+                raise RuntimeConfigurationError("Durable customer mode cannot load startup fixture authorization")
+            scopes, manifest = (), None
+        else:
+            scopes = _scopes(source)
+            manifest = read_fixture_manifest(_external_path(source, "JIREH_RESTRICTED_FIXTURES_FILE"), scopes=scopes)
         questionnaire_file, questionnaire_key = _private_key(source, "JIREH_QUESTIONNAIRE_KEY_FILE")
         document_file, document_key = _private_key(source, "JIREH_DOCUMENT_KEY_FILE")
         root = _external_path(source, "JIREH_DOCUMENT_ROOT")
@@ -200,7 +214,7 @@ def read_restricted_config(*, surface: str, env: Mapping[str, str] | None = None
         return RestrictedRuntimeConfig(
             **common, fixture_scopes=scopes, fixture_manifest=manifest, questionnaire_key=questionnaire_key,
             document_key=document_key, document_root=str(root),
-            clamd_socket=unix_socket, clamd_host=host, clamd_port=port,
+            clamd_socket=unix_socket, clamd_host=host, clamd_port=port, durable_scope=durable,
         )
     ids = _json(source, "JIREH_RESTRICTED_OPERATOR_IDS", maximum=1024)
     if (type(ids) is not list or not 2 <= len(ids) <= 20

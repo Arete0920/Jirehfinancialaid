@@ -34,7 +34,10 @@ from .customer_director_sessions import (
 from .customer_family_sessions import FAMILY_SESSION_KEY, family_session_eligible
 from .customer_onboarding import ONBOARDING_SESSION_KEY, first_household_eligible
 from .customer_urls import customer_core_available
-from .customer_financial_policy import financial_profile_available, financial_school_allowed, financial_scope_allowed
+from .customer_financial_policy import (
+    durable_scope_mode, durable_route_scope_allowed, durable_family_home_rows, durable_director_home_rows,
+    financial_profile_available, financial_school_allowed, financial_scope_allowed,
+)
 
 _SCOPE_LIMIT = 100
 _NIL = UUID(int=0)
@@ -55,6 +58,16 @@ def portal_only(view):
             response = HttpResponseNotFound()
         else:
             try:
+                if durable_scope_mode() and "school_id" in kwargs:
+                    if "household_id" in kwargs:
+                        if not _family_allowed(request):
+                            raise PermissionDenied()
+                        require_household_access(request.user, school_id=kwargs["school_id"],
+                                                 household_id=kwargs["household_id"])
+                    elif not _director_allowed(request, kwargs["school_id"]):
+                        raise PermissionDenied()
+                if not durable_route_scope_allowed(**kwargs):
+                    raise Http404()
                 response = view(request, *args, **kwargs)
             except PermissionDenied:
                 response = HttpResponseForbidden()
@@ -110,6 +123,9 @@ def _auth(request, **context):
 @require_safe
 def portal_home(request):
     if _family_allowed(request):
+        if durable_scope_mode():
+            rows = durable_family_home_rows(request.user.pk, _SCOPE_LIMIT + 1)
+            return _page(request, "home", families=rows[:_SCOPE_LIMIT], scopes_truncated=len(rows) > _SCOPE_LIMIT)
         rows = list(HouseholdAccess.objects.filter(
             user_id=request.user.pk, is_active=True, household__is_active=True,
             household__school__is_active=True, household__school__academic_years__isnull=False,
@@ -126,6 +142,9 @@ def portal_home(request):
         except (TypeError, ValueError, AttributeError):
             return _auth(request)
         if _director_allowed(request, school_id):
+            if durable_scope_mode():
+                rows = durable_director_home_rows(school_id, _SCOPE_LIMIT + 1)
+                return _page(request, "home", directors=rows[:_SCOPE_LIMIT], scopes_truncated=len(rows) > _SCOPE_LIMIT)
             rows = list(SchoolStaffAccess.objects.filter(
                 user_id=request.user.pk, school_id=school_id, is_active=True, school__is_active=True,
                 role=SchoolStaffAccess.ROLE_AID_DIRECTOR, school__academic_years__isnull=False,
@@ -256,6 +275,10 @@ def portal_director(request, school_id, academic_year_id):
             submitted_aid_summary = aid_summary(read_school_aid_totals(
                 user=request.user, school_id=school_id, academic_year_id=academic_year_id,
             ))
+        except Http404:
+            # A partially admitted school cannot expose a misleading budget.
+            if not durable_scope_mode():
+                raise
         except (SubmittedAidError, SubmissionContractError, QuestionnaireValidationError, OSError):
             return HttpResponse("Submitted aid summary unavailable.", status=503)
     return _page(request, "director", school=school, year=year,

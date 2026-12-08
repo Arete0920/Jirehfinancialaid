@@ -16,7 +16,7 @@ from django.urls import path
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 
-from .customer_financial_policy import FINANCIAL_FLAGS, financial_profile_available
+from .customer_financial_policy import FINANCIAL_FLAGS, durable_route_scope_allowed, financial_profile_available
 from .customer_family_sessions import (
     FAMILY_SESSION_KEY, family_session_eligible, family_login, family_logout,
 )
@@ -119,6 +119,8 @@ def customer_core_only(view, *, allow_family_session=True, session_endpoint=Fals
                     or not family_session_eligible(request.user)
                 ):
                     raise PermissionDenied("Family session unavailable.")
+                if not director_endpoint and not durable_route_scope_allowed(**kwargs):
+                    raise Http404()
                 response = view(request, *args, **kwargs)
             except PermissionDenied:
                 response = JsonResponse({"detail": "Forbidden."}, status=403)

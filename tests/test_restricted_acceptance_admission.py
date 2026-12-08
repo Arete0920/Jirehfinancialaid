@@ -17,11 +17,19 @@ class RestrictedAcceptanceAdmissionTests(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.root = Path(__file__).resolve().parents[1]
 
-    def run_profile(self, surface, code):
+    def run_profile(self, surface, code, *, durable=False):
         module = "jireh.runtime.restricted_settings" if surface == "customer" else "jireh.runtime.restricted_operator_settings"
         env = {key: value for key, value in os.environ.items()
                if not key.startswith("JIREH_") and key != "DJANGO_SETTINGS_MODULE"}
         env.update(self.fixture.env)
+        if durable:
+            from jireh.runtime.restricted_config import DURABLE_CUSTOMER_MODE
+            from jireh.runtime.restricted_transition_contract import DURABLE_CUSTOMER_ROLE_PREFIX
+
+            env["JIREH_RESTRICTED_ACCEPTANCE"] = DURABLE_CUSTOMER_MODE
+            env["JIREH_DB_USER"] = DURABLE_CUSTOMER_ROLE_PREFIX + "acceptance"
+            env.pop("JIREH_RESTRICTED_FIXTURE_SCOPES")
+            env.pop("JIREH_RESTRICTED_FIXTURES_FILE")
         env.update(PYTHONPATH=str(self.root / "src"), DJANGO_SETTINGS_MODULE=module)
         if surface == "operator":
             env["JIREH_ALLOWED_HOSTS"] = "operations.example.invalid"
@@ -96,6 +104,39 @@ print(json.dumps({
                 self.assertEqual(result["paths"]["/operations/preparation/"], surface == "operator")
                 self.assertEqual(result["financial_key_present"], surface == "customer")
         self.assertNotEqual(profiles["customer"]["cookie"], profiles["operator"]["cookie"])
+
+    def test_durable_profile_loads_without_fixture_registry_and_remains_catalog_gated(self):
+        code = """
+import json, django, os
+django.setup()
+from django.conf import settings
+from django.db import connection, DatabaseError
+from django.test import Client
+from unittest.mock import patch
+from jireh.runtime.restricted_admission import restricted_profile_configured, restricted_profile_available
+from jireh.runtime.customer_financial_policy import durable_scope_mode
+c = settings.JIREH_RESTRICTED_CONFIG
+with patch.object(connection, 'cursor', side_effect=DatabaseError('Uninstalled target')):
+    admitted = restricted_profile_available('customer')
+    response = Client(HTTP_HOST=c.rp_id).get('/customer/', secure=True)
+configured = restricted_profile_configured('customer')
+with patch.dict(os.environ, {'JIREH_RESTRICTED_ACCEPTANCE': 'FICTIONAL-DATA-ONLY'}):
+    wrong_mode = restricted_profile_configured('customer')
+with patch.dict(os.environ, {'JIREH_RESTRICTED_FIXTURE_SCOPES': '[]'}):
+    mixed = restricted_profile_configured('customer')
+print(json.dumps({'configured': configured, 'durable': durable_scope_mode(), 'admitted': admitted,
+    'status': response.status_code, 'wrong_mode': wrong_mode, 'mixed': mixed,
+    'scopes': c.fixture_scopes, 'manifest': c.fixture_manifest,
+    'assessment_fixtures': settings.JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES,
+    'tax_enabled': settings.JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE,
+    'contributor_enabled': settings.JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE,
+    'geographic_awards': settings.JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE}))
+"""
+        result = self.run_profile("customer", code, durable=True)
+        self.assertEqual(result, {"configured": True, "durable": True, "admitted": False,
+            "status": 503, "wrong_mode": False, "mixed": False, "scopes": [], "manifest": None,
+            "assessment_fixtures": {}, "tax_enabled": False, "contributor_enabled": False,
+            "geographic_awards": False})
 
     def test_missing_transition_boundary_blocks_all_nonprobe_traffic_before_session_access(self):
         code = """

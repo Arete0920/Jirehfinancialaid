@@ -107,6 +107,56 @@ class SyntheticFinancialScopeAdmissionTests(TestCase):
         self.assertFalse(selected.exists())
         self.assertFalse(durable_financial_school_allowed(self.school.pk, self.year.pk))
 
+    def test_durable_profile_routes_and_home_projection_follow_live_receipt(self):
+        from django.contrib.auth import get_user_model
+        from jireh.financial_aid.models import AidApplication
+        from jireh.runtime.customer_financial_policy import (
+            durable_route_scope_allowed, durable_family_home_rows, durable_director_home_rows,
+            financial_school_allowed, profile_application_scope,
+        )
+        from .models import HouseholdAccess
+
+        actor = get_user_model().objects.create_user(username="durable-route-family")
+        HouseholdAccess.objects.create(household=self.household, user=actor)
+        HouseholdAccess.objects.create(household=self.unadmitted, user=actor)
+        app = AidApplication.objects.create(school=self.school, household=self.household,
+            academic_year=self.year, created_by=actor)
+        other = AidApplication.objects.create(school=self.school, household=self.unadmitted,
+            academic_year=self.year, created_by=actor)
+        route = dict(school_id=self.school.pk, academic_year_id=self.year.pk)
+        family = route | {"household_id": self.household.pk}
+        receipt = self.receipt()
+        with patch("jireh.runtime.customer_financial_policy.durable_scope_mode", return_value=True), patch(
+                "jireh.runtime.customer_financial_policy.financial_profile_available", return_value=True):
+            with override_settings(JIREH_FINANCIAL_FIXTURE_SCOPES=()):
+                self.assertFalse(financial_scope_allowed(*self.scope))
+                self.assertFalse(durable_route_scope_allowed(**family))
+                self.assertEqual(durable_family_home_rows(actor.pk, 100), [])
+                receipt.save()
+                self.assertTrue(financial_scope_allowed(*self.scope))
+                self.assertTrue(financial_school_allowed(self.school.pk, self.year.pk))
+                self.assertTrue(durable_route_scope_allowed(**family))
+                self.assertTrue(durable_route_scope_allowed(school_id=self.school.pk, household_id=self.household.pk))
+                self.assertTrue(durable_route_scope_allowed(**route, application_id=app.pk))
+                self.assertFalse(durable_route_scope_allowed(**route, application_id=other.pk))
+                self.assertFalse(durable_route_scope_allowed(**(family | {"household_id": self.unadmitted.pk})))
+                self.assertFalse(durable_route_scope_allowed(**(family | {"academic_year_id": self.other_year.pk})))
+                self.assertFalse(durable_route_scope_allowed(grant_id=uuid4()))
+                self.assertEqual([row["household_id"] for row in durable_family_home_rows(actor.pk, 100)],
+                                 [self.household.pk])
+                self.assertEqual([row["school__academic_years__pk"]
+                                  for row in durable_director_home_rows(self.school.pk, 100)], [self.year.pk])
+                records = profile_application_scope(AidApplication.objects.all(), **route)
+                self.assertEqual(list(records.values_list("pk", flat=True)), [app.pk])
+                receipt.revoked_at = timezone.now()
+                receipt.save()
+                self.assertFalse(durable_route_scope_allowed(**family))
+                self.assertFalse(durable_route_scope_allowed(**route, application_id=app.pk))
+                self.assertFalse(records.exists())
+                self.assertFalse(financial_scope_allowed(*self.scope))
+                self.assertEqual(durable_family_home_rows(actor.pk, 100), [])
+                self.assertEqual(durable_director_home_rows(self.school.pk, 100), [])
+
     def test_active_identity_is_required_on_each_read(self):
         self.receipt().save()
         for model, pk in ((School, self.school.pk), (Household, self.household.pk)):

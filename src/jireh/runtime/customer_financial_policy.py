@@ -80,24 +80,35 @@ def _active_scope_records(school_id, scopes):
     ).exists()
 
 
+def durable_scope_mode():
+    from .restricted_config import RestrictedRuntimeConfig
+
+    config = getattr(settings, "JIREH_RESTRICTED_CONFIG", None)
+    return (type(config) is RestrictedRuntimeConfig and config.surface == "customer"
+            and config.durable_scope is True)
+
+
+def live_durable_scope_records():
+    from django.db.models import F
+    from jireh.schools.models import SyntheticFinancialScopeAdmission
+
+    return SyntheticFinancialScopeAdmission.objects.filter(
+        revoked_at__isnull=True, school__is_active=True, household__is_active=True,
+        household__school_id=F("school_id"), academic_year__school_id=F("school_id"),
+    )
+
+
 def _durable_scope_records(school_id, academic_year_id=None):
     """Return only current, tenant-consistent, unrevoked admission receipts.
 
     Keep the query lazy: callers must not materialize startup scope lists
     or cache admission across requests. This grants no actor authority.
     """
-    from django.db.models import F
-    from jireh.schools.models import SyntheticFinancialScopeAdmission
-
-    records = SyntheticFinancialScopeAdmission.objects.all()
+    records = live_durable_scope_records()
     if (not _valid_identity(school_id)
             or (academic_year_id is not None and not _valid_identity(academic_year_id))):
         return records.none()
-    records = records.filter(
-        school_id=school_id, revoked_at__isnull=True,
-        school__is_active=True, household__is_active=True,
-        household__school_id=F("school_id"), academic_year__school_id=F("school_id"),
-    )
+    records = records.filter(school_id=school_id)
     if academic_year_id is not None:
         records = records.filter(academic_year_id=academic_year_id)
     return records
@@ -139,7 +150,9 @@ def financial_scope_allowed(school_id, household_id, academic_year_id):
     scope = (school_id, household_id, academic_year_id)
     if not all(_valid_identity(identifier) for identifier in scope) or not financial_profile_available():
         return False
-    # The fictional profile must still require explicit startup authorization.
+    if durable_scope_mode():
+        return durable_financial_scope_allowed(*scope)
+    # The fictional fixture profile still requires explicit startup authorization.
     if scope not in settings.JIREH_FINANCIAL_FIXTURE_SCOPES:
         return False
     return _active_scope_records(school_id, (scope,))
@@ -151,6 +164,70 @@ def financial_school_allowed(school_id, academic_year_id=None):
             or (academic_year_id is not None and not _valid_identity(academic_year_id))
             or not financial_profile_available()):
         return False
+    if durable_scope_mode():
+        return durable_financial_school_allowed(school_id, academic_year_id)
     scopes = tuple(scope for scope in settings.JIREH_FINANCIAL_FIXTURE_SCOPES
                    if scope[0] == school_id and (academic_year_id is None or scope[2] == academic_year_id))
     return _active_scope_records(school_id, scopes)
+
+
+def profile_application_scope(queryset, *, school_id, academic_year_id):
+    """Filter before pagination, detail projection and aggregate readback."""
+    if durable_scope_mode():
+        return restrict_durable_financial_applications(queryset, school_id=school_id,
+                                                        academic_year_id=academic_year_id)
+    return queryset
+
+
+def durable_route_scope_allowed(**kwargs):
+    """Check typed route identities; actor/session authorization stays separate."""
+    if not durable_scope_mode():
+        return True
+    school = kwargs.get("school_id")
+    household = kwargs.get("household_id")
+    year = kwargs.get("academic_year_id")
+    application = kwargs.get("application_id")
+    if school is None:
+        return not any(name in kwargs for name in ("household_id", "academic_year_id", "application_id", "grant_id"))
+    records = _durable_scope_records(school, year)
+    if household is not None:
+        if not _valid_identity(household):
+            return False
+        records = records.filter(household_id=household)
+    if application is not None:
+        from django.db.models import Exists, OuterRef
+        from jireh.financial_aid.models import AidApplication
+
+        if not _valid_identity(application) or not _valid_identity(year):
+            return False
+        return AidApplication.objects.filter(pk=application, school_id=school,
+            academic_year_id=year).filter(Exists(records.filter(household_id=OuterRef("household_id")))).exists()
+    return records.exists()
+
+
+def durable_family_admissions(user_id):
+    from django.db.models import Exists, OuterRef
+    from jireh.schools.models import HouseholdAccess
+
+    return live_durable_scope_records().filter(Exists(HouseholdAccess.objects.filter(
+        user_id=user_id, household_id=OuterRef("household_id"), is_active=True)))
+
+
+def durable_family_home_rows(user_id, limit):
+    rows = durable_family_admissions(user_id).order_by(
+        "school__name", "household__name", "household_id", "-academic_year__start_date", "academic_year_id",
+    ).values_list("household_id", "household__name", "school_id", "school__name",
+                  "academic_year_id", "academic_year__name")[:limit]
+    keys = ("household_id", "household__name", "household__school_id", "household__school__name",
+            "household__school__academic_years__pk", "household__school__academic_years__name")
+    return [dict(zip(keys, row, strict=True)) for row in rows]
+
+
+def durable_director_home_rows(school_id, limit):
+    from jireh.schools.models import AcademicYear
+
+    rows = AcademicYear.objects.filter(school_id=school_id,
+        pk__in=_durable_scope_records(school_id).values("academic_year_id")).order_by(
+            "-start_date", "pk").values_list("school_id", "school__name", "pk", "name")[:limit]
+    keys = ("school_id", "school__name", "school__academic_years__pk", "school__academic_years__name")
+    return [dict(zip(keys, row, strict=True)) for row in rows]

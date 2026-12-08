@@ -71,6 +71,30 @@ class RestrictedAcceptanceConfigTests(unittest.TestCase):
         for private in ("external-database-password", "external-secret-", "qqqq", "dddd"):
             self.assertNotIn(private, repr(config))
 
+    def test_durable_customer_requires_dedicated_login_and_no_fixture_inputs(self):
+        from jireh.runtime.restricted_config import DURABLE_CUSTOMER_MODE
+        from jireh.runtime.restricted_transition_contract import DURABLE_CUSTOMER_ROLE_PREFIX
+
+        env = self.env | {"JIREH_RESTRICTED_ACCEPTANCE": DURABLE_CUSTOMER_MODE,
+                          "JIREH_DB_USER": DURABLE_CUSTOMER_ROLE_PREFIX + "acceptance"}
+        fixture_names = ("JIREH_RESTRICTED_FIXTURE_SCOPES", "JIREH_RESTRICTED_FIXTURES_FILE")
+        for name in fixture_names:
+            env.pop(name)
+        config = self.reader()(surface="customer", env=env)
+        self.assertTrue(config.durable_scope)
+        self.assertEqual(config.fixture_scopes, ())
+        self.assertIsNone(config.fixture_manifest)
+        self.assertEqual(config.questionnaire_key, b"q" * 32)
+        self.assertFalse(self.read().durable_scope)
+        for changes in ({"JIREH_DB_USER": "fixture_customer"}, {"JIREH_RESTRICTED_ACCEPTANCE": "FICTIONAL-DATA-ONLY"},
+                        *({name: self.env[name]} for name in fixture_names)):
+            with self.subTest(changes=changes), self.assertRaises(RuntimeConfigurationError):
+                self.reader()(surface="customer", env=env | changes)
+        with self.assertRaises(RuntimeConfigurationError):
+            self.read(changes={"JIREH_DB_USER": DURABLE_CUSTOMER_ROLE_PREFIX + "acceptance"})
+        with self.assertRaises(RuntimeConfigurationError):
+            self.reader()(surface="operator", env=env)
+
     def test_opt_in_and_every_customer_dependency_are_required(self):
         for name in (
             "JIREH_RESTRICTED_ACCEPTANCE", "JIREH_RESTRICTED_CUSTOMER_ORIGIN",
