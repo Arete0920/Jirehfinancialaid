@@ -224,7 +224,10 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor hold scope unavailable';
     END IF;
     RETURN EXISTS (SELECT 1 FROM public.financial_aid_syntheticcontributorevidence
-        WHERE application_id=p_application_id);
+        WHERE application_id=p_application_id)
+        OR (pg_catalog.left(SESSION_USER::text,23)='jireh_durable_customer_'
+            AND EXISTS (SELECT 1 FROM public.financial_aid_syntheticcontributorgrant
+                        WHERE application_id=p_application_id));
 END;
 """, "boolean"),
 operation("submit", (
@@ -1383,6 +1386,17 @@ _PRIVATE_EVIDENCE_CURRENT = r"""
     AND NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticcontributorevidence n
         WHERE n.grant_id=e.grant_id AND n.revision>e.revision)
 """
+_PRIVATE_EVIDENCE_CURRENT += r"""
+    AND (NOT (pg_catalog.left(SESSION_USER::text,23)='jireh_durable_customer_') OR (
+        EXISTS (SELECT 1 FROM public.schools_syntheticfinancialscopeadmission admission
+        WHERE admission.school_id=v_app.school_id AND admission.household_id=v_app.household_id
+          AND admission.academic_year_id=v_app.academic_year_id AND admission.revoked_at IS NULL)
+        AND EXISTS (SELECT 1 FROM public.financial_aid_syntheticcontributorgrant g
+            WHERE g.application_id=e.application_id AND g.id=e.grant_id
+              AND g.user_id=e.actor_user_id AND g.member_id=e.member_id
+              AND g.questionnaire_revision=e.questionnaire_revision AND g.binding_sha256=e.grant_sha256
+              AND g.revoked_at IS NULL AND g.expires_at>pg_catalog.clock_timestamp())))
+"""
 _PRIVATE_REVIEW_MATCH = r"""
     SELECT e.id,e.application_id,e.actor_user_id,e.grant_id,e.member_id,e.questionnaire_revision,e.revision,
         e.grant_sha256,e.policy_sha256,e.reporting_year,e.balance_date,e.ciphertext
@@ -1527,6 +1541,23 @@ _COLLECTION_SCOPE = r"""
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted contributor collection unavailable';
     END IF;
 """
+# Validate the migration-owned grant after the existing school-first lock.
+_COLLECTION_SCOPE += r"""
+    IF pg_catalog.left(SESSION_USER::text,23)='jireh_durable_customer_'
+       AND (NOT EXISTS (SELECT 1 FROM public.schools_syntheticfinancialscopeadmission admission
+        WHERE admission.school_id=v_app.school_id AND admission.household_id=v_app.household_id
+          AND admission.academic_year_id=v_app.academic_year_id AND admission.revoked_at IS NULL)
+            OR NOT EXISTS (
+                SELECT 1 FROM public.financial_aid_syntheticcontributorgrant g
+                WHERE g.application_id=v_app.id AND g.id=p_grant_id
+                  AND g.user_id=p_actor_id AND g.member_id=p_member_id
+                  AND g.questionnaire_revision=p_questionnaire_revision
+                  AND g.binding_sha256=p_grant_sha256 AND g.expires_at=p_expires_at
+                  AND g.revoked_at IS NULL AND g.expires_at>pg_catalog.clock_timestamp()
+            )) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Durable contributor authorization unavailable';
+    END IF;
+"""
 _COLLECTION_WIRE = r"""
     pg_catalog.jsonb_build_object('id',e.id,'application_id',e.application_id,'actor_user_id',e.actor_user_id,
         'grant_id',e.grant_id,'member_id',e.member_id,'action_id',e.action_id,
@@ -1593,6 +1624,7 @@ _RECONCILIATION_DECLARATIONS = r"""
     v_q public.financial_aid_syntheticquestionnairedraft;
     v_count integer; v_valid integer; v_policies integer; v_policy text;
     v_evidence jsonb; v_basis jsonb; v_registry text; v_basis_digest text; v_evidence_key text;
+    v_grant_expiry timestamptz;
 """
 _RECONCILIATION_BASIS = r"""
     SELECT * INTO v_q FROM public.financial_aid_syntheticquestionnairedraft WHERE application_id=v_app.id;
@@ -1603,6 +1635,13 @@ _RECONCILIATION_BASIS = r"""
             WHERE e.application_id=v_app.id AND NOT EXISTS (
                 SELECT 1 FROM public.financial_aid_syntheticcontributorevidence n
                 WHERE n.grant_id=e.grant_id AND n.revision>e.revision)
+              AND (NOT (pg_catalog.left(SESSION_USER::text,23)='jireh_durable_customer_') OR (
+                  e.questionnaire_revision=v_q.revision
+                  AND EXISTS (SELECT 1 FROM public.financial_aid_syntheticcontributorgrant g
+                      WHERE g.application_id=e.application_id AND g.id=e.grant_id
+              AND g.user_id=e.actor_user_id AND g.member_id=e.member_id
+              AND g.questionnaire_revision=e.questionnaire_revision AND g.binding_sha256=e.grant_sha256
+              AND g.revoked_at IS NULL AND g.expires_at>pg_catalog.clock_timestamp())))
         ), verified AS (
             SELECT e.id,r.id AS review_id,r.evidence_sha256
             FROM latest e
@@ -1638,7 +1677,29 @@ _RECONCILIATION_BASIS = r"""
                 pg_catalog.string_agg(e.grant_sha256,'|' ORDER BY e.grant_sha256),'UTF8')),'hex')
         INTO v_count,v_valid,v_policies,v_policy,v_evidence,v_evidence_key,v_registry
         FROM latest e LEFT JOIN verified r ON r.id=e.id;
+        IF pg_catalog.left(SESSION_USER::text,23)='jireh_durable_customer_' THEN
+            SELECT min(g.expires_at) INTO v_grant_expiry
+              FROM public.financial_aid_syntheticcontributorgrant g
+              WHERE g.application_id=v_app.id AND g.questionnaire_revision=v_q.revision
+                AND g.revoked_at IS NULL AND g.expires_at>pg_catalog.clock_timestamp();
+        END IF;
         IF v_count BETWEEN 1 AND 100 AND v_count=v_valid AND v_policies=1
+           AND (NOT (pg_catalog.left(SESSION_USER::text,23)='jireh_durable_customer_') OR (
+                EXISTS (SELECT 1 FROM public.schools_syntheticfinancialscopeadmission admission
+        WHERE admission.school_id=v_app.school_id AND admission.household_id=v_app.household_id
+          AND admission.academic_year_id=v_app.academic_year_id AND admission.revoked_at IS NULL)
+                AND v_grant_expiry IS NOT NULL
+                AND v_count=(SELECT count(DISTINCT g.member_id)
+                    FROM public.financial_aid_syntheticcontributorgrant g WHERE g.application_id=v_app.id)
+                AND v_count=(SELECT count(*) FROM public.financial_aid_syntheticcontributorgrant g
+                    WHERE g.application_id=v_app.id AND g.questionnaire_revision=v_q.revision)
+                AND NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticcontributorevidence e
+                    WHERE e.application_id=v_app.id AND NOT EXISTS (
+                        SELECT 1 FROM public.financial_aid_syntheticcontributorgrant g
+                        WHERE g.application_id=e.application_id AND g.id=e.grant_id
+              AND g.user_id=e.actor_user_id AND g.member_id=e.member_id
+              AND g.questionnaire_revision=e.questionnaire_revision AND g.binding_sha256=e.grant_sha256))
+           ))
            AND NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticfinalsubmission f
                 WHERE f.application_id=v_app.id AND (f.questionnaire_id IS DISTINCT FROM v_q.id
                     OR f.questionnaire_revision IS DISTINCT FROM v_q.revision
@@ -1677,6 +1738,7 @@ BEGIN
     IF v_basis IS NULL OR p_basis IS DISTINCT FROM v_basis OR p_registry_sha256 IS DISTINCT FROM v_registry
        OR p_basis_sha256 IS DISTINCT FROM v_basis_digest
        OR p_expires_at IS NULL OR NOT pg_catalog.isfinite(p_expires_at) OR p_expires_at<=v_now
+       OR ((pg_catalog.left(SESSION_USER::text,23)='jireh_durable_customer_') AND p_expires_at IS DISTINCT FROM v_grant_expiry)
        OR p_decision_id IS NULL OR p_decision_id='00000000-0000-0000-0000-000000000000'::uuid
        OR p_action_id IS NULL OR p_action_id='00000000-0000-0000-0000-000000000000'::uuid
        OR p_outcome IS NULL OR p_outcome NOT IN ('INCLUDED','NEEDS_CORRECTION') THEN
@@ -1735,6 +1797,7 @@ BEGIN
             AND r.basis_sha256=v_basis_digest
             AND public.jireh_restricted_lock_authority_v1(r.reviewer_id,v_app.school_id,'PRIVATE_CONTRIBUTOR_REVIEW')
             AND r.registry_sha256=v_registry AND r.expires_at>pg_catalog.clock_timestamp()
+            AND (NOT (pg_catalog.left(SESSION_USER::text,23)='jireh_durable_customer_') OR r.expires_at=v_grant_expiry)
             AND EXISTS (SELECT 1 FROM public.auth_user_user_permissions up JOIN public.auth_permission p ON p.id=up.permission_id
                 JOIN public.django_content_type ct ON ct.id=p.content_type_id WHERE up.user_id=u.id
                   AND ct.app_label='financial_aid' AND ct.model='syntheticcontributorevidencereview'
@@ -1846,15 +1909,6 @@ def _durable_scope_boundary(routine):
         WHERE admission.revoked_at IS NULL AND {predicate}
        ) THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Durable financial scope unavailable';
-    END IF;
-"""
-    if name in {"private_contributor_collect_read", "private_contributor_collect_append"}:
-        # A durable household receipt is not a contributor grant. The fixture
-        # registry is intentionally unavailable in this profile; deny direct
-        # journal calls until independently issued contributor grants exist.
-        boundary += f"""
-    IF pg_catalog.left(SESSION_USER::text,{len(DURABLE_CUSTOMER_ROLE_PREFIX)})='{DURABLE_CUSTOMER_ROLE_PREFIX}' THEN
-        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Durable contributor authorization unavailable';
     END IF;
 """
     before, marker, after = routine.body.partition("\nBEGIN\n")

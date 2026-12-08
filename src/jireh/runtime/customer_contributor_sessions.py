@@ -5,7 +5,7 @@ exposes scoped admission for fictional evidence; it does not issue
 invitations, disclose household evidence, or authorize live use.
 """
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID
 
@@ -13,13 +13,16 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
+from django.db.models import F
 from django.http import Http404, JsonResponse
 from django.middleware.csrf import get_token
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_http_methods, require_POST, require_safe
 
-from jireh.financial_aid.models import AidApplication, SyntheticContributorEvidence, SyntheticQuestionnaireDraft
+from jireh.financial_aid.models import (
+    AidApplication, SyntheticContributorEvidence, SyntheticContributorGrant, SyntheticQuestionnaireDraft,
+)
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
 from jireh.financial_aid.submitted_aid import SubmittedAidError
 from jireh.financial_aid.synthetic_questionnaire_storage import (
@@ -29,7 +32,9 @@ from jireh.schools.models import HouseholdAccess, School
 from jireh.schools.session_views import authenticate_session, end_session
 from .customer_director_sessions import DIRECTOR_SESSION_KEY
 from .customer_family_sessions import FAMILY_SESSION_KEY, nonprivileged_family_account
-from .customer_financial_policy import financial_profile_available, financial_scope_allowed
+from .customer_financial_policy import (
+    durable_scope_mode, financial_profile_available, financial_scope_allowed, live_durable_scope_records,
+)
 from .customer_onboarding import ONBOARDING_SESSION_KEY
 from .restricted_admission import restricted_profile_requested
 
@@ -69,17 +74,65 @@ def _configured_grants():
     return grants
 
 
-def _registry(*, allow_restricted=False):
-    if ((restricted_profile_requested() and not allow_restricted) or not financial_profile_available()
-            or getattr(settings, "JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE", False) is not True
-            or getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is not True):
+def contributor_profile_enabled():
+    return (financial_profile_available()
+            and getattr(settings, "JIREH_SYNTHETIC_DETAILED_POLICY_ACCEPTANCE", False) is True
+            and (durable_scope_mode()
+                 or getattr(settings, "JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE", False) is True))
+
+
+def _durable_grant_rows():
+    return SyntheticContributorGrant.objects.filter(
+        scope_id__in=live_durable_scope_records().values("pk"),
+        application__school_id=F("scope__school_id"),
+        application__household_id=F("scope__household_id"),
+        application__academic_year_id=F("scope__academic_year_id"),
+    )
+
+
+def _durable_grant(row):
+    grant = ContributorFixtureGrant(row.pk, row.user_id, row.application.school_id,
+        row.application.household_id, row.application.academic_year_id, row.application_id,
+        row.member_id, row.questionnaire_revision, row.expires_at.astimezone(UTC))
+    if row.binding_sha256 != _session_binding(grant)["binding"]:
         raise Http404()
-    return _configured_grants()
+    return grant
+
+
+def _durable_grant_for_actor(user_id, grant_id):
+    row = _durable_grant_rows().filter(pk=grant_id, user_id=user_id,
+        revoked_at__isnull=True, expires_at__gt=timezone.now()).select_related("application").first()
+    if row is None:
+        raise Http404()
+    return _durable_grant(row)
+
+
+def contributor_grants_for_case(app):
+    if not durable_scope_mode():
+        return tuple(item for item in _configured_grants() if item.application_id == app.pk)
+    history = SyntheticContributorGrant.objects.filter(application_id=app.pk)
+    required = set(history.order_by("member_id").values_list("member_id", flat=True).distinct()[:101])
+    if not required:
+        return ()
+    revision = SyntheticQuestionnaireDraft.objects.filter(application=app).values_list("revision", flat=True).first()
+    rows = tuple(_durable_grant_rows().filter(application_id=app.pk, questionnaire_revision=revision,
+        revoked_at__isnull=True, expires_at__gt=timezone.now()).select_related("application").order_by("pk")[:101])
+    if len(required) > 100 or len(rows) != len(required) or {row.member_id for row in rows} != required:
+        raise Http404()
+    return tuple(_durable_grant(row) for row in rows)
+
+
+def _registry(*, allow_restricted=False):
+    if (restricted_profile_requested() and not allow_restricted) or not contributor_profile_enabled():
+        raise Http404()
+    # Durable authorization is resolved by exact actor and application, never
+    # by materializing a global contributor registry.
+    return () if durable_scope_mode() else _configured_grants()
 
 
 def _collection_registry():
     """Review-only restricted manifests do not authorize collection."""
-    if (restricted_profile_requested()
+    if (restricted_profile_requested() and not durable_scope_mode()
             and getattr(settings, "JIREH_SYNTHETIC_CONTRIBUTOR_COLLECTION_ACCEPTANCE", False) is not True):
         raise Http404()
     return _registry(allow_restricted=True)
@@ -106,10 +159,10 @@ def contributor_reconciliation_status(draft, *, user=None):
             or not financial_scope_allowed(draft.school_id, draft.household_id, draft.academic_year_id)):
         return True, None
     try:
-        grants = _configured_grants()
+        grants = contributor_grants_for_case(draft)
     except Http404:
         return True, None
-    configured = any(grant.application_id == draft.pk for grant in grants)
+    configured = bool(grants)
     if restricted:
         from .restricted_transition_client import private_contributor_hold
         observed = private_contributor_hold(actor_id=user.pk, application_id=draft.pk)
@@ -138,12 +191,15 @@ def require_contributor_fixture_access(user, *, grant_id, allow_restricted=False
     """
     if not getattr(user, "is_authenticated", False):
         raise PermissionDenied()
-    grant = next((row for row in _registry(allow_restricted=allow_restricted) if row.grant_id == grant_id
-                  and row.user_id == user.pk), None)
+    grants = _registry(allow_restricted=allow_restricted)
+    grant = (_durable_grant_for_actor(user.pk, grant_id) if durable_scope_mode()
+             else next((row for row in grants if row.grant_id == grant_id and row.user_id == user.pk), None))
     if (grant is None or grant.expires_at <= timezone.now()
             or not financial_scope_allowed(grant.school_id, grant.household_id, grant.academic_year_id)):
         raise Http404()
     if not School.objects.select_for_update().filter(pk=grant.school_id, is_active=True).exists():
+        raise Http404()
+    if durable_scope_mode() and _durable_grant_for_actor(user.pk, grant_id) != grant:
         raise Http404()
     current = get_user_model().objects.select_for_update().filter(pk=grant.user_id, is_active=True).first()
     if (current is None or not nonprivileged_family_account(current)
@@ -202,7 +258,8 @@ def contributor_login(request, grant_id):
     response = authenticate_session(request, eligible=lambda user: _eligible(user, grant_id),
                                     family_session_key=CONTRIBUTOR_SESSION_KEY)
     if response.status_code == 200:
-        grant = next(row for row in grants if row.grant_id == grant_id)
+        grant = (require_contributor_collection_access(request.user, grant_id=grant_id) if durable_scope_mode()
+                 else next(row for row in grants if row.grant_id == grant_id))
         request.session[CONTRIBUTOR_SESSION_KEY] = _session_binding(grant)
     return response
 

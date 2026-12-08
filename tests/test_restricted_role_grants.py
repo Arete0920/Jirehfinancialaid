@@ -86,6 +86,16 @@ class RoleGrantsTests(unittest.TestCase):
             f'GRANT SELECT ("school_id", "household_id", "academic_year_id", "revoked_at") ON TABLE "public"."{table}" TO "fixture_journal";',
         ])
 
+    def test_durable_contributor_grant_is_read_only(self):
+        table = "financial_aid_syntheticcontributorgrant"
+        self.assertEqual((CUSTOMER[table].select, CUSTOMER[table].insert,
+                          CUSTOMER[table].update, CUSTOMER[table].delete), (True, (), (), False))
+        self.assertNotIn(table, OPERATOR)
+        grant = JOURNAL_OWNER[table]
+        self.assertEqual(grant.select, ("id", "application_id", "user_id", "member_id",
+                                       "questionnaire_revision", "expires_at", "binding_sha256", "revoked_at"))
+        self.assertEqual((grant.insert, grant.update, grant.delete), ((), (), False))
+
     def test_supporting_document_admission_is_customer_read_only(self):
         table = "financial_aid_syntheticsupportingdocumentadmission"
         grant = CUSTOMER[table]

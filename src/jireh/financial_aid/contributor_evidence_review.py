@@ -21,14 +21,16 @@ from .models import (AidApplication, SyntheticContributorEvidence, SyntheticCont
                      SyntheticFinalSubmission, SyntheticAmendmentDecision)
 from .questionnaire_validation import QuestionnaireValidationError
 from .synthetic_questionnaire_storage import _decode_snapshot
-from jireh.runtime.customer_contributor_sessions import _configured_grants, _session_binding
+from jireh.runtime.customer_contributor_sessions import (
+    contributor_grants_for_case, contributor_profile_enabled, _session_binding,
+)
 from jireh.runtime.customer_family_sessions import nonprivileged_family_account
 from .synthetic_final_submission import _restricted_client
 
 
 def _review_case_context(user, school_id, academic_year_id, application_id):
     if (not getattr(user, "is_authenticated", False)
-            or getattr(settings, "JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE", False) is not True):
+            or not contributor_profile_enabled()):
         raise Http404()
     transitions = _restricted_client()
     if transitions is not None and not transitions.lock_authority(
@@ -194,7 +196,7 @@ def _comparison_lines(household, profiles):
 
 
 def _registry_for_case(app):
-    grants = tuple(item for item in _configured_grants() if item.application_id == app.pk)
+    grants = contributor_grants_for_case(app)
     if not grants or any((item.school_id, item.household_id, item.academic_year_id) !=
                          (app.school_id, app.household_id, app.academic_year_id) for item in grants):
         return (), None, None
@@ -394,7 +396,7 @@ def _local_current_basis(app, grants):
 
 def _current_reconciliation_digest(app, *, user=None):
     """Return only opaque current proof; never a contributor identity or amount."""
-    if getattr(settings, "JIREH_SYNTHETIC_CONTRIBUTOR_ACCEPTANCE", False) is not True:
+    if not contributor_profile_enabled():
         return None
     try:
         grants, registry, expires = _registry_for_case(app)
