@@ -69,6 +69,7 @@ _COMMON = {
 CUSTOMER = {
     **_COMMON,
     "schools_restrictedcustomersession": _SESSION,
+    "schools_syntheticfinancialscopeadmission": TableGrant(purpose="Read migration-owned synthetic scope receipts; no issuance or revocation."),
     **_reads("""
     auth_permission django_content_type auth_group auth_user_user_permissions
     auth_user_groups auth_group_permissions schools_student schools_householdstudent

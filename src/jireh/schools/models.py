@@ -204,6 +204,61 @@ class GrantImmutableBinding(models.Model):
             "Access grants cannot be deleted; revoke them using is_active."
         )
 
+class SyntheticFinancialScopeAdmission(GrantImmutableBinding, UUIDStampedModel):
+    """Migration-owned synthetic scope receipt; not an actor grant or runtime switch.
+
+    One receipt per scope is retained permanently. Revocation is terminal.
+    Only a trusted migration writer may issue or revoke a receipt.
+    """
+
+    IMMUTABLE_FIELDS = (
+        "id", "created_at", "school_id", "household_id", "academic_year_id", "evidence_sha256",
+    )
+
+    evidence_sha256 = models.CharField(max_length=64)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    academic_year = models.ForeignKey(AcademicYear, on_delete=models.PROTECT, related_name="+")
+    household = models.ForeignKey(Household, on_delete=models.PROTECT, related_name="+")
+    school = models.ForeignKey(School, on_delete=models.PROTECT, related_name="+")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["school", "household", "academic_year"],
+                                    name="jireh_unique_synthetic_financial_scope"),
+            models.CheckConstraint(condition=Q(evidence_sha256__regex=r"^[0-9a-f]{64}$"),
+                                   name="jireh_financial_scope_evidence_digest"),
+            models.CheckConstraint(condition=Q(revoked_at__isnull=True) | Q(revoked_at__gte=F("created_at")),
+                                   name="jireh_financial_scope_revocation_time"),
+        ]
+
+    def clean(self):
+        super().clean()
+        from re import fullmatch
+
+        if not all(isinstance(value, uuid.UUID) and value.int for value in
+                   (self.pk, self.school_id, self.household_id, self.academic_year_id)):
+            raise ValidationError("Nonzero synthetic scope identities are required.")
+        if not isinstance(self.evidence_sha256, str) or not fullmatch(r"[0-9a-f]{64}", self.evidence_sha256):
+            raise ValidationError({"evidence_sha256": "An exact SHA-256 evidence identity is required."})
+        if self._state.adding:
+            if self.revoked_at is not None:
+                raise ValidationError("A scope receipt must start unrevoked.")
+            if not Household.objects.filter(
+                pk=self.household_id, school_id=self.school_id, is_active=True,
+                school__is_active=True, school__academic_years__pk=self.academic_year_id,
+            ).exists():
+                raise ValidationError("The synthetic scope is unavailable or crosses schools.")
+        else:
+            previous = type(self).objects.filter(pk=self.pk).values("revoked_at").first()
+            if previous is None:
+                raise ValidationError("The persisted scope receipt is unavailable.")
+            if previous["revoked_at"] is not None and self.revoked_at != previous["revoked_at"]:
+                raise ValidationError("Scope revocation cannot be undone or rewritten.")
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Scope receipts cannot be deleted; revoke the receipt instead.")
+
+
 class HouseholdAccess(GrantImmutableBinding, UUIDStampedModel):
     """Explicit user-to-household grant. Never inferred from a shared child.
 
