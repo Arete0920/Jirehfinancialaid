@@ -80,21 +80,59 @@ def _active_scope_records(school_id, scopes):
     ).exists()
 
 
-def durable_financial_scope_allowed(school_id, household_id, academic_year_id):
-    """Read the independent synthetic scope receipt without activating a profile.
+def _durable_scope_records(school_id, academic_year_id=None):
+    """Return only current, tenant-consistent, unrevoked admission receipts.
 
-    This prerequisite is not a session, actor, intake-window or payment grant.
-    The existing fixture-only admission path deliberately does not call it.
+    Keep the query lazy: callers must not materialize startup scope lists
+    or cache admission across requests. This grants no actor authority.
     """
+    from django.db.models import F
     from jireh.schools.models import SyntheticFinancialScopeAdmission
 
+    records = SyntheticFinancialScopeAdmission.objects.all()
+    if (not _valid_identity(school_id)
+            or (academic_year_id is not None and not _valid_identity(academic_year_id))):
+        return records.none()
+    records = records.filter(
+        school_id=school_id, revoked_at__isnull=True,
+        school__is_active=True, household__is_active=True,
+        household__school_id=F("school_id"), academic_year__school_id=F("school_id"),
+    )
+    if academic_year_id is not None:
+        records = records.filter(academic_year_id=academic_year_id)
+    return records
+
+
+def durable_financial_scope_allowed(school_id, household_id, academic_year_id):
+    """Read the independent synthetic scope receipt without activating a profile."""
     if not all(_valid_identity(identifier) for identifier in (school_id, household_id, academic_year_id)):
         return False
-    return SyntheticFinancialScopeAdmission.objects.filter(
-        school_id=school_id, household_id=household_id, academic_year_id=academic_year_id,
-        revoked_at__isnull=True, school__is_active=True, household__is_active=True,
-        household__school_id=school_id, academic_year__school_id=school_id,
-    ).exists()
+    return _durable_scope_records(school_id, academic_year_id).filter(household_id=household_id).exists()
+
+
+def durable_financial_school_allowed(school_id, academic_year_id=None):
+    """Require at least one live receipt for the requested school and optional year."""
+    return _durable_scope_records(school_id, academic_year_id).exists()
+
+
+def restrict_durable_financial_applications(queryset, *, school_id, academic_year_id):
+    """Restrict an AidApplication queryset before listing, counting or aggregating.
+
+    School-level admission never implies admission of every household.
+    This internal selector does not replace caller-specific actor grants.
+    It does not activate the durable runtime or modify fixture admission.
+    """
+    from django.db.models import Exists, OuterRef
+    from jireh.financial_aid.models import AidApplication
+
+    if queryset.model is not AidApplication:
+        raise TypeError("Expected an AidApplication queryset")
+    if not all(_valid_identity(value) for value in (school_id, academic_year_id)):
+        return queryset.none()
+    records = _durable_scope_records(school_id, academic_year_id).filter(
+        household_id=OuterRef("household_id"),
+    )
+    return queryset.filter(school_id=school_id, academic_year_id=academic_year_id).filter(Exists(records))
 
 
 def financial_scope_allowed(school_id, household_id, academic_year_id):

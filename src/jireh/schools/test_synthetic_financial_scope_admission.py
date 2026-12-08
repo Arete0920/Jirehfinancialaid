@@ -8,7 +8,10 @@ from django.db import IntegrityError, connection, transaction
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from jireh.runtime.customer_financial_policy import durable_financial_scope_allowed, financial_scope_allowed
+from jireh.runtime.customer_financial_policy import (
+    durable_financial_school_allowed, durable_financial_scope_allowed, financial_scope_allowed,
+    restrict_durable_financial_applications,
+)
 from .models import AcademicYear, Household, School, SyntheticFinancialScopeAdmission
 
 
@@ -56,6 +59,53 @@ class SyntheticFinancialScopeAdmissionTests(TestCase):
                 row.save()
                 self.assertFalse(durable_financial_scope_allowed(*self.scope))
                 self.assertTrue(financial_scope_allowed(*self.scope))
+
+    def test_durable_school_and_application_queries_do_not_admit_other_households_or_years(self):
+        from django.contrib.auth import get_user_model
+        from jireh.financial_aid.models import AidApplication
+
+        actor = get_user_model().objects.create_user(username="durable-scope-query-fixture")
+        later = AcademicYear.objects.create(school=self.school, name="2027-28",
+            start_date=date(2027, 7, 1), end_date=date(2028, 6, 30))
+
+        def application(school, household, year):
+            return AidApplication.objects.create(
+                school=school, household=household, academic_year=year, created_by=actor)
+
+        admitted = application(self.school, self.household, self.year)
+        application(self.school, self.unadmitted, self.year)
+        application(self.school, self.household, later)
+        application(self.other_school, self.other_household, self.other_year)
+        rows = AidApplication.objects.all()
+        selected = restrict_durable_financial_applications(rows, school_id=self.school.pk,
+                                                           academic_year_id=self.year.pk)
+        self.assertFalse(selected.exists())
+        self.assertFalse(durable_financial_school_allowed(self.school.pk))
+        receipt = self.receipt()
+        receipt.save()
+        self.assertTrue(durable_financial_school_allowed(self.school.pk))
+        self.assertTrue(durable_financial_school_allowed(self.school.pk, self.year.pk))
+        self.assertFalse(durable_financial_school_allowed(self.school.pk, later.pk))
+        self.assertFalse(durable_financial_school_allowed(self.other_school.pk, self.year.pk))
+        self.assertFalse(durable_financial_school_allowed(str(self.school.pk), self.year.pk))
+        self.assertEqual(set(selected.values_list("pk", flat=True)), {admitted.pk})
+        self.assertEqual(selected.count(), 1)
+        self.assertFalse(restrict_durable_financial_applications(
+            rows, school_id=self.school.pk, academic_year_id=UUID(int=0)).exists())
+        self.assertFalse(restrict_durable_financial_applications(
+            rows, school_id=self.other_school.pk, academic_year_id=self.other_year.pk).exists())
+        with self.assertRaises(TypeError):
+            restrict_durable_financial_applications(Household.objects.all(),
+                school_id=self.school.pk, academic_year_id=self.year.pk)
+        Household.objects.filter(pk=self.household.pk).update(is_active=False)
+        self.assertFalse(selected.exists())
+        self.assertFalse(durable_financial_school_allowed(self.school.pk))
+        Household.objects.filter(pk=self.household.pk).update(is_active=True)
+        self.assertTrue(selected.exists())
+        receipt.revoked_at = timezone.now()
+        receipt.save()
+        self.assertFalse(selected.exists())
+        self.assertFalse(durable_financial_school_allowed(self.school.pk, self.year.pk))
 
     def test_active_identity_is_required_on_each_read(self):
         self.receipt().save()

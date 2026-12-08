@@ -8,6 +8,8 @@ No function accepts an arbitrary row, table name, column map or audit metadata.
 from dataclasses import dataclass, replace
 from textwrap import dedent
 
+from ..restricted_transition_contract import DURABLE_CUSTOMER_ROLE_PREFIX
+
 
 @dataclass(frozen=True)
 class Routine:
@@ -1765,4 +1767,91 @@ for index, routine in enumerate(OPERATIONS):
     if anchor in routine.body:
         OPERATIONS[index] = replace(routine, body=routine.body.replace(anchor, contributor_unresolved("p_actor_id", "v_app.id")))
 
-OPERATIONS = tuple(OPERATIONS)
+# The dedicated runtime login is identifiable by PostgreSQL SESSION_USER.
+# Configuration, SET ROLE and application-provided flags cannot opt it out.
+# Existing fixture logins retain the reviewed legacy transition semantics.
+# Every operation must have an explicit scope classification; additions fail
+# source construction until the new operation has a durable scope boundary.
+_DURABLE_APPLICATION_OPERATIONS = frozenset((
+    "private_contributor_hold",
+    "submit",
+    "need_decide",
+    "income_review",
+    "contributor_decide",
+    "private_contributor_review_list",
+    "private_contributor_review_read",
+    "private_contributor_review_append",
+    "private_contributor_collect_read",
+    "private_contributor_collect_append",
+    "private_contributor_reconciliation_read",
+    "private_contributor_reconciliation_append",
+    "private_contributor_reconciliation_current",
+))
+_DURABLE_SUBMISSION_OPERATIONS = frozenset((
+    "amend_collect",
+    "amend_propose",
+    "amend_correct",
+    "amend_request_withdraw",
+    "assessment_append",
+    "geographic_assessment_append",
+    "student_decide",
+    "geographic_student_decide",
+    "residence_review_append",
+    "residence_review_read",
+    "tax_review_read",
+    "tax_review_append",
+))
+_DURABLE_RECEIPT_OPERATIONS = {"amend_decide": "p_request_id", "amend_revoke": "p_receipt_id"}
+_DURABLE_APPLICATION_JOIN = """
+        JOIN public.financial_aid_aidapplication a ON a.school_id=admission.school_id
+          AND a.household_id=admission.household_id AND a.academic_year_id=admission.academic_year_id"""
+_DURABLE_SUBMISSION_JOIN = _DURABLE_APPLICATION_JOIN + """
+        JOIN public.financial_aid_syntheticfinalsubmission f ON f.application_id=a.id"""
+_DURABLE_RECEIPT_JOIN = _DURABLE_SUBMISSION_JOIN + """
+        JOIN public.financial_aid_syntheticamendmentreceipt r ON r.submission_id=f.id"""
+
+
+def _durable_scope_boundary(routine):
+    name = routine.name.removeprefix("jireh_restricted_").removesuffix("_v1")
+    arguments = dict(routine.arguments)
+    joins = ""
+    if name in _DURABLE_APPLICATION_OPERATIONS:
+        joins, predicate, required = _DURABLE_APPLICATION_JOIN, "a.id=p_application_id", ("p_application_id",)
+    elif name in _DURABLE_SUBMISSION_OPERATIONS:
+        joins, predicate, required = _DURABLE_SUBMISSION_JOIN, "f.id=p_submission_id", ("p_submission_id",)
+    elif name in _DURABLE_RECEIPT_OPERATIONS:
+        parameter = _DURABLE_RECEIPT_OPERATIONS[name]
+        joins, predicate, required = _DURABLE_RECEIPT_JOIN, f"r.id={parameter}", (parameter,)
+    elif name == "policy_publish":
+        predicate, required = ("admission.school_id=p_school_id AND admission.academic_year_id=p_academic_year_id",
+                               ("p_school_id", "p_academic_year_id"))
+    elif name == "redeem_household":
+        predicate, required = ("admission.school_id=p_school_id AND admission.household_id=p_household_id",
+                               ("p_school_id", "p_household_id"))
+    elif name == "lock_authority":
+        predicate, required = "admission.school_id=p_school_id", ("p_school_id",)
+    else:
+        raise ValueError("Unclassified durable restricted operation: " + name)
+    if any(arguments.get(parameter) != "uuid" for parameter in required):
+        raise ValueError("Invalid durable restricted scope arguments: " + name)
+
+    boundary = f"""
+    IF pg_catalog.left(SESSION_USER::text,{len(DURABLE_CUSTOMER_ROLE_PREFIX)})='{DURABLE_CUSTOMER_ROLE_PREFIX}'
+       AND NOT EXISTS (
+        SELECT 1 FROM public.schools_syntheticfinancialscopeadmission admission
+        JOIN public.schools_school s ON s.id=admission.school_id AND s.is_active
+        JOIN public.schools_household h ON h.id=admission.household_id
+          AND h.school_id=s.id AND h.is_active
+        JOIN public.schools_academicyear y ON y.id=admission.academic_year_id AND y.school_id=s.id{joins}
+        WHERE admission.revoked_at IS NULL AND {predicate}
+       ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Durable financial scope unavailable';
+    END IF;
+"""
+    before, marker, after = routine.body.partition("\nBEGIN\n")
+    if not marker:
+        raise ValueError("Missing durable restricted operation entry: " + name)
+    return replace(routine, body=before + marker + boundary + after)
+
+
+OPERATIONS = tuple(_durable_scope_boundary(routine) for routine in OPERATIONS)
