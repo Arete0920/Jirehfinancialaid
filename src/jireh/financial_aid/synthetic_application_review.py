@@ -9,6 +9,7 @@ from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 
+from jireh.runtime.customer_financial_policy import durable_scope_mode
 from jireh.runtime.restricted_fixtures import (
     SUPPORTING_DOCUMENT_CATEGORY, supporting_document_authorizations, supporting_document_matches,
 )
@@ -139,8 +140,6 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         [str(row.pk) for row in selections],
         [[str(row.pk), row.version, row.state] for row in docs],
     ]
-    from jireh.runtime.customer_financial_policy import durable_scope_mode
-
     if durable_scope_mode() and expected_tax is not None:
         identity.append(["durable-tax-inventory-v1", expected_tax])
     # A return to an earlier roster must not resurrect a confirmed review.

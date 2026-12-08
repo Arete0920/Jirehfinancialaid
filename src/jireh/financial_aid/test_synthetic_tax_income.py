@@ -73,10 +73,13 @@ class TaxIncomeFixture(TaxWageDocumentFixture):
         self.pack = FictionalTaxIncomePack(
             self.scope["school_id"], self.scope["household_id"], self.scope["academic_year_id"],
             self.draft.pk, 2025, self.tax_units(units), self.tax_exceptions(units))
-        self.enterContext(self.settings(JIREH_SYNTHETIC_TAX_WAGE_PACK=self.pack))
+        self.configure_tax_pack()
         self.tax_rows = [store_fictional_tax_wage_document(**self.scope, variant=form.variant)
                          for form in _forms(self.pack)]
         return SubmittedAidFixtureMixin.confirm(self)
+
+    def configure_tax_pack(self):
+        self.enterContext(self.settings(JIREH_SYNTHETIC_TAX_WAGE_PACK=self.pack))
 
     def record_income(self):
         return record_submitted_tax_wage_review(**self.director_scope, source_version=1, action_id=uuid4(),

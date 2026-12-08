@@ -196,7 +196,7 @@ CORE_TRIGGERS = (
 BASELINE_TRIGGER_SOURCES = (
     (_trigger("financial_aid_synthetictaxpackadmission", "jireh_tax_pack_admission_guard"),
         "src/jireh/financial_aid/migrations/0038_durable_tax_pack.py"),
-    (_trigger("financial_aid_financialdocument", "jireh_durable_tax_document_guard", trigger_type=7),
+    (_trigger("financial_aid_financialdocument", "jireh_durable_tax_document_guard", trigger_type=23),
         "src/jireh/financial_aid/migrations/0038_durable_tax_pack.py"),
     (_trigger("financial_aid_syntheticcontributorgrant", "jireh_durable_contributor_grant_guard"),
         "src/jireh/financial_aid/migrations/0037_durable_contributor_grant.py"),

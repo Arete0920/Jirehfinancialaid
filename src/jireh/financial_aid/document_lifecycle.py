@@ -185,11 +185,9 @@ def create_synthetic_document(
     if durable_scope_mode() and category == SUPPORTING_DOCUMENT_CATEGORY:
         if not supporting_document_matches(data, supporting_document_authorizations(application)):
             raise Http404("Document authorization not found.")
-    if durable_scope_mode():
-        from .synthetic_tax_wage_documents import CATEGORY, _case_pack, _forms
+    from .synthetic_tax_wage_documents import require_durable_tax_document
 
-        if category == CATEGORY and not any(data == form.data for form in _forms(_case_pack(application))):
-            raise Http404("Tax document authorization not found.")
+    require_durable_tax_document(application, category, data)
     existing = FinancialDocument.objects.for_school(application.school_id).filter(
         application=application, request_key=requested,
     ).first()
@@ -262,6 +260,7 @@ def read_synthetic_document(
         document = next((item for item in evidence["documents"] if item["id"] == str(document_id)), None)
         if document is None:
             raise Http404("Document not found.")
+        category = document["category"]
         object_key, byte_count, sha256 = document["object_key"], document["byte_count"], document["sha256"]
     else:
         row = FinancialDocument.objects.for_school(application.school_id).filter(
@@ -270,8 +269,13 @@ def read_synthetic_document(
         ).first()
         if row is None:
             raise Http404("Document not found.")
+        category = row.category
         object_key, byte_count, sha256 = row.object_key, row.byte_count, row.sha256
-    return _verified_document_content(backend, object_key, byte_count, sha256)
+    from .synthetic_tax_wage_documents import require_durable_tax_document
+
+    data = _verified_document_content(backend, object_key, byte_count, sha256)
+    require_durable_tax_document(application, category, data)
+    return data
 
 
 def _verified_document_content(backend, object_key, byte_count, sha256):

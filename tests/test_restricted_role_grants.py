@@ -77,14 +77,23 @@ class RoleGrantsTests(unittest.TestCase):
         self.assertEqual((grant.select, grant.insert, grant.update, grant.delete), (True, (), (), False))
         self.assertNotIn(table, OPERATOR)
         journal = JOURNAL_OWNER[table]
-        self.assertEqual(journal.select, ("school_id", "household_id", "academic_year_id", "revoked_at"))
+        self.assertEqual(journal.select, ("id", "school_id", "household_id", "academic_year_id", "revoked_at"))
         self.assertEqual((journal.insert, journal.update, journal.delete), ((), (), False))
         statements = acl_statements(**ROLES)
         grants = [sql for sql in statements if sql.startswith("GRANT") and f'ON TABLE "public"."{table}"' in sql]
         self.assertEqual(grants, [
             f'GRANT SELECT ON TABLE "public"."{table}" TO "fixture_customer";',
-            f'GRANT SELECT ("school_id", "household_id", "academic_year_id", "revoked_at") ON TABLE "public"."{table}" TO "fixture_journal";',
+            f'GRANT SELECT ("id", "school_id", "household_id", "academic_year_id", "revoked_at") ON TABLE "public"."{table}" TO "fixture_journal";',
         ])
+
+    def test_tax_pack_customer_reads_and_journal_reads_only_inventory_metadata(self):
+        table = "financial_aid_synthetictaxpackadmission"
+        self.assertNotIn(table, OPERATOR)
+        for grants in (CUSTOMER, JOURNAL_OWNER):
+            grant = grants[table]
+            self.assertEqual((grant.insert, grant.update, grant.delete), ((), (), False))
+        self.assertIs(CUSTOMER[table].select, True)
+        self.assertEqual(JOURNAL_OWNER[table].select, ("scope_id", "application_id", "inventory", "revoked_at"))
 
     def test_durable_contributor_grant_is_read_only(self):
         table = "financial_aid_syntheticcontributorgrant"

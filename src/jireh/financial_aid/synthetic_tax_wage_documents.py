@@ -25,7 +25,7 @@ from django.http import Http404
 from django.utils import timezone
 
 from jireh.runtime.customer_financial_policy import (
-    durable_scope_mode, financial_scope_allowed, live_durable_scope_records,
+    durable_scope_mode, financial_school_allowed, financial_scope_allowed, live_durable_scope_records,
 )
 from jireh.runtime.restricted_admission import restricted_profile_requested
 
@@ -34,7 +34,7 @@ from .document_lifecycle import (
     _verified_document_content, create_synthetic_document,
 )
 from .models import AidApplication, FinancialDocument, SyntheticQuestionnaireDraft, SyntheticTaxPackAdmission
-from .submitted_aid_policy import PERMISSIONS, canonical
+from .submitted_aid_policy import PERMISSIONS, SubmittedAidError, canonical
 from .synthetic_tax_income import (
     FILING_EXCEPTION_LABELS, FILING_LABELS, TAX_YEAR, FictionalTaxFilingException,
     FictionalTaxIncomePack, FilingUnitComparison,
@@ -139,12 +139,14 @@ def decode_durable_tax_pack(row, scope):
     """Authenticate the encrypted typed pack and independently rederive its inventory."""
     from jireh.runtime.config import RuntimeConfigurationError
     from jireh.runtime.restricted_fixtures import MAX_FIXTURE_BYTES, _constant, _object, _tax_pack
-    from .submitted_aid_policy import SubmittedAidError
 
+    data = row.pack_ciphertext
+    if (type(data) not in (bytes, memoryview) or not 28 < len(data) <= MAX_FIXTURE_BYTES + 28
+            or type(row.inventory) is not dict
+            or any(type(size) is not int for size in row.inventory.values())):
+        raise Http404()
     try:
-        data = bytes(row.pack_ciphertext)
-        if not 28 < len(data) <= MAX_FIXTURE_BYTES + 28:
-            raise Http404()
+        data = bytes(data)
         plain = _pack_cipher().decrypt(data[:12], data[12:], _pack_aad(row))
         fixture = json.loads(plain, object_pairs_hook=_object, parse_constant=_constant)
         if not compare_digest(sha256(plain).hexdigest(), row.pack_sha256):
@@ -177,10 +179,6 @@ def build_durable_tax_pack_admission(*, admission, application, pack):
     nonce = urandom(12)
     row.pack_ciphertext = nonce + _pack_cipher().encrypt(nonce, plain, _pack_aad(row))
     return row
-
-
-def durable_tax_pack_registered(app):
-    return durable_scope_mode() and SyntheticTaxPackAdmission.objects.filter(application_id=app.pk).exists()
 
 
 def _durable_case_pack(app):
@@ -361,6 +359,13 @@ def _forms(pack):
     return tuple(forms)
 
 
+def require_durable_tax_document(app, category, data):
+    """Require live admission and exact bytes at shared document entry points."""
+    if category == CATEGORY and durable_scope_mode():
+        if not any(data == form.data for form in _forms(_case_pack(app))):
+            raise Http404("Tax document authorization not found.")
+
+
 def configured_tax_wage_fixture_matches(data):
     """Extend only the existing disposable exact-fixture scanner allowlist."""
     if type(data) is not bytes:
@@ -388,7 +393,10 @@ def restricted_tax_document_digests(app):
     try:
         pack = _case_pack(app)
     except Http404:
-        if durable_tax_pack_registered(app):
+        if durable_scope_mode() and (
+                SyntheticTaxPackAdmission.objects.filter(application_id=app.pk).exists()
+                or FinancialDocument.objects.filter(application=app, category=CATEGORY,
+                    state=FinancialDocument.STATE_ACTIVE).exists()):
             _deny("tax_wage_pack_unavailable")
         return None
     return sorted(sha256(form.data).hexdigest() for form in _forms(pack))
@@ -498,7 +506,10 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
         _actor, _case, _effective, _enabled, _key, _not_family, _policy, _policy_head,
     )
 
-    if not durable_scope_mode():
+    if durable_scope_mode():
+        if not financial_school_allowed(school_id, academic_year_id):
+            raise Http404()
+    else:
         _configured_pack()
     _enabled()
     _, reviewer, grant = _actor(user, school_id, PERMISSIONS["assess"])

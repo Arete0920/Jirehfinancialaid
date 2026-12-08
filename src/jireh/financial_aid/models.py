@@ -512,20 +512,20 @@ class SyntheticTaxPackAdmission(GrantImmutableBinding, UUIDStampedModel):
         if not all(isinstance(value, uuid.UUID) and value.int for value in
                    (self.pk, self.scope_id, self.application_id)):
             raise ValidationError("Exact tax pack identities required.")
-        if self._state.adding:
-            admission = _live_synthetic_admission(self.scope_id)
-            if self.revoked_at is not None or admission is None or not AidApplication.objects.filter(
-                    pk=self.application_id, status=AidApplication.STATUS_DRAFT, **admission).exists():
-                raise ValidationError("Tax pack admission unavailable.")
-            scope = tuple(admission[name] for name in ("school_id", "household_id", "academic_year_id"))
-            try:
-                decode_durable_tax_pack(self, scope)
-            except Http404:
-                raise ValidationError("Tax pack admission authentication failed.") from None
-        else:
+        if not self._state.adding:
             prior = type(self).objects.filter(pk=self.pk).values("revoked_at").first()
             if prior is None or (prior["revoked_at"] is not None and prior["revoked_at"] != self.revoked_at):
                 raise ValidationError("Tax pack revocation cannot be rewritten.")
+            return
+        admission = _live_synthetic_admission(self.scope_id)
+        if self.revoked_at is not None or admission is None or not AidApplication.objects.filter(
+                pk=self.application_id, status=AidApplication.STATUS_DRAFT, **admission).exists():
+            raise ValidationError("Tax pack admission unavailable.")
+        scope = tuple(admission[name] for name in ("school_id", "household_id", "academic_year_id"))
+        try:
+            decode_durable_tax_pack(self, scope)
+        except Http404:
+            raise ValidationError("Tax pack admission authentication failed.") from None
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Tax pack admission history is immutable.")

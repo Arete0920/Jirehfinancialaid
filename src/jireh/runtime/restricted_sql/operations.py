@@ -79,19 +79,22 @@ def family_locks(require_open="true"):
 """
 
 
-_DURABLE_TAX_PACK_INVENTORY = r"""EXISTS (
+def _durable_tax_pack_inventory(*, frozen_source=False):
+    source_filter = "AND v_source_documents ? d.id::text" if frozen_source else ""
+    return f"""EXISTS (
         SELECT 1 FROM public.financial_aid_synthetictaxpackadmission t
-        WHERE t.application_id=v_app.id AND t.revoked_at IS NULL
-        AND EXISTS (SELECT 1 FROM public.schools_syntheticfinancialscopeadmission admission
-          WHERE admission.school_id=v_app.school_id AND admission.household_id=v_app.household_id
-            AND admission.academic_year_id=v_app.academic_year_id AND admission.revoked_at IS NULL)
+        JOIN public.schools_syntheticfinancialscopeadmission admission ON admission.id=t.scope_id
+        WHERE t.application_id=v_app.id AND t.revoked_at IS NULL AND admission.revoked_at IS NULL
+        AND admission.school_id=v_app.school_id AND admission.household_id=v_app.household_id
+        AND admission.academic_year_id=v_app.academic_year_id
         AND (SELECT count(*)=count(DISTINCT d.sha256)
+              AND bool_and(d.school_id=v_app.school_id AND d.household_id=v_app.household_id
+                           AND d.detected_media_type='application/pdf')
               AND pg_catalog.jsonb_object_agg(d.sha256,d.byte_count)=t.inventory
              FROM public.financial_aid_financialdocument d WHERE d.application_id=v_app.id
-              AND d.category='FICTIONAL_TAX_WAGE' AND d.state='ACTIVE'
-              AND d.school_id=v_app.school_id AND d.household_id=v_app.household_id
-              AND d.detected_media_type='application/pdf' /* frozen source */)
+              AND d.category='FICTIONAL_TAX_WAGE' AND d.state='ACTIVE' {source_filter})
     )"""
+
 
 OPERATIONS = [
 operation("redeem_household", (
@@ -285,7 +288,7 @@ BEGIN
        AND (EXISTS (SELECT 1 FROM public.financial_aid_synthetictaxpackadmission WHERE application_id=v_app.id)
             OR EXISTS (SELECT 1 FROM public.financial_aid_financialdocument
                         WHERE application_id=v_app.id AND category='FICTIONAL_TAX_WAGE' AND state='ACTIVE'))
-       AND NOT """ + _DURABLE_TAX_PACK_INVENTORY + r""" THEN
+       AND NOT """ + _durable_tax_pack_inventory() + r""" THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Durable tax pack inventory unavailable';
     END IF;
     SELECT * INTO v_prior FROM public.financial_aid_syntheticfinalsubmission WHERE action_id=p_action_id;
@@ -1317,11 +1320,13 @@ _TAX_REVIEW_SCOPE = r"""
         AND school_id=v_app.school_id AND household_id=v_app.household_id
         AND category='FICTIONAL_TAX_WAGE' AND state='ACTIVE' AND detected_media_type='application/pdf'
         AND v_source_documents ? id::text;
-    IF v_document_count NOT BETWEEN 2 AND 16 OR v_document_count<>v_digest_count THEN
+    IF v_document_count NOT BETWEEN
+        (CASE WHEN pg_catalog.left(SESSION_USER::text,23)='jireh_durable_customer_' THEN 1 ELSE 2 END)
+        AND 16 OR v_document_count<>v_digest_count THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted tax review unavailable';
     END IF;
     IF pg_catalog.left(SESSION_USER::text,23)='jireh_durable_customer_'
-       AND NOT """ + _DURABLE_TAX_PACK_INVENTORY.replace("/* frozen source */", "AND v_source_documents ? d.id::text") + r""" THEN
+       AND NOT """ + _durable_tax_pack_inventory(frozen_source=True) + r""" THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Durable tax pack inventory unavailable';
     END IF;
 """

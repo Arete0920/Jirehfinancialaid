@@ -157,13 +157,13 @@ OPERATOR = {
 }
 
 JOURNAL_OWNER = {
-    "financial_aid_synthetictaxpackadmission": TableGrant(select=_columns("application_id inventory revoked_at"),
+    "financial_aid_synthetictaxpackadmission": TableGrant(select=_columns("scope_id application_id inventory revoked_at"),
         purpose="Check exact tax inventory without accessing encrypted contents."),
     "financial_aid_syntheticcontributorgrant": TableGrant(
         select=_columns("id application_id user_id member_id questionnaire_revision expires_at binding_sha256 revoked_at"),
         purpose="Independently verify current contributor grant; no issuance or revocation."),
     "schools_syntheticfinancialscopeadmission": TableGrant(
-        select=_columns("school_id household_id academic_year_id revoked_at"),
+        select=_columns("id school_id household_id academic_year_id revoked_at"),
         purpose="Check current durable scope at journal entry; no evidence contents or receipt mutation."),
     "financial_aid_synthetictaxwagereview": _write(
         insert="id created_at updated_at action_id submission_id policy_id reviewer_id reviewer_grant_id source_version tax_year confirmation_digest reviewed_at review_ciphertext",
