@@ -11,6 +11,7 @@ from jireh.financial_aid.local_encrypted_backend import (
     LocalEncryptedClamdBackend, PrivateDocumentStorageError,
 )
 from .restricted_config import RestrictedRuntimeConfig
+from .restricted_fixtures import MAX_SUPPORTING_DOCUMENT_BYTES
 from .restricted_admission import restricted_profile_available
 
 
@@ -30,11 +31,11 @@ def build_restricted_document_backend(config):
         unix_socket_path=config.clamd_socket,
         loopback_host=config.clamd_host,
         port=config.clamd_port,
-        max_bytes=4096,
+        max_bytes=MAX_SUPPORTING_DOCUMENT_BYTES,
     )
     return LocalEncryptedClamdBackend(
         root=config.document_root, encryption_key=config.document_key,
-        scanner=scanner, max_bytes=4096,
+        scanner=scanner, max_bytes=MAX_SUPPORTING_DOCUMENT_BYTES,
     )
 
 

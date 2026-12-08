@@ -9,6 +9,10 @@ from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 
+from jireh.runtime.restricted_fixtures import (
+    SUPPORTING_DOCUMENT_CATEGORY, supporting_document_authorizations, supporting_document_matches,
+)
+
 from jireh.schools.models import HouseholdAccess
 from .detailed_financial_profile import detailed_profile_readback, illustrative_document_checklist
 from .document_lifecycle import read_synthetic_document
@@ -83,10 +87,14 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
     scope = dict(user=user, school_id=school_id, household_id=household_id,
                  academic_year_id=academic_year_id)
     fixtures = {"FICTIONAL_TAX": _ALLOWED_FIXTURES, RESIDENCE_FIXTURE_CATEGORY: (_RESIDENCE_FIXTURE,)}
+    supporting = (supporting_document_authorizations(draft)
+                  if any(row.category == SUPPORTING_DOCUMENT_CATEGORY for row in active) else ())
     for row in active:
         data = read_synthetic_document(**scope, document_id=row.pk, backend=_backend())
         if row.category == TAX_WAGE_CATEGORY:
             valid = scoped_tax_wage_fixture_matches(draft, answers, data, user=user)
+        elif row.category == SUPPORTING_DOCUMENT_CATEGORY:
+            valid = supporting_document_matches(data, supporting)
         else:
             valid = data in fixtures.get(row.category, ())
         if not valid:
