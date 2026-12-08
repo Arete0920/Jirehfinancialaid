@@ -1031,6 +1031,7 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             self.assertEqual(effective["answers"], changed)
             self.assertEqual(read_effective_family_submission(**scope, version=1, key=key)["answers"], original)
             self.assertEqual(snapshot_evidence(submitted, key), frozen)
+        return proposal, decision
 
     def test_bennett_household_freezes_geographic_original_and_keeps_assessment_held(self):
         self._exercise_detailed_submission(geographic=True)
@@ -3480,6 +3481,78 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
 
         SubmittedAidTests._exercise_detailed_submission(self, geographic=True, successor=True,
                                                         submission_login_check=check)
+
+    @override_settings(JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True)
+    def test_customer_login_appends_corrected_residence_review_with_current_source(self):
+        from django.db import DatabaseError
+        from psycopg.errors import CheckViolation, InsufficientPrivilege
+        from .models import SyntheticResidenceReview
+        from .submitted_aid import (
+            read_submitted_residence_document, read_submitted_residence_review, record_submitted_residence_review,
+        )
+
+        self.fixture["director_a"].user_permissions.add(Permission.objects.get(
+            content_type__app_label="financial_aid", content_type__model="syntheticamendmentdecision",
+            codename="review_synthetic_submission_amendment"))
+
+        def check(director_scope, submitted, document, key):
+            args = dict(director_scope, action_id=uuid4(), source_version=1,
+                        source_digest=submitted.review_digest, document_id=document.pk, confirmed=True, key=key)
+            with self.actual_customer(key):
+                first = record_submitted_residence_review(**args)
+                proposal, amendment = SubmittedAidTests._exercise_restricted_detailed_correction(
+                    self, director_scope, submitted, document, key)
+                self.assertEqual(amendment.applied_version, 2)
+                self.assertIsNone(read_submitted_residence_review(**director_scope, source_version=2, key=key))
+                with self.assertRaises(Http404):
+                    read_submitted_residence_review(**director_scope, source_version=1, key=key)
+                with self.assertRaises(SubmittedAidError):
+                    record_submitted_residence_review(**args)
+                current = args | {"source_version": 2, "source_digest": proposal.review_digest, "action_id": uuid4()}
+                for change in ({"source_digest": submitted.review_digest}, {"document_id": uuid4()},
+                               {"confirmed": False}, {"source_version": 3}):
+                    with self.subTest(change=change), self.assertRaises(SubmittedAidError):
+                        record_submitted_residence_review(**(current | change))
+                self.assertEqual(sha256(read_submitted_residence_document(**director_scope, source_version=2,
+                    document_id=document.pk, key=key)).hexdigest(), document.sha256)
+                second = record_submitted_residence_review(**current)
+                self.assertEqual(second.amendment_id, amendment.pk)
+                self.assertEqual(second.source_digest, proposal.review_digest)
+                self.assertEqual(record_submitted_residence_review(**current).pk, second.pk)
+                self.assertEqual(read_submitted_residence_review(**director_scope, source_version=2, key=key).pk,
+                                 second.pk)
+                with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                    SyntheticResidenceReview.objects.count()
+                self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
+            # Independently exercise the actual restricted SQL boundary, not
+            # only the Python service's validation.
+            read_sql = "SELECT public.jireh_restricted_residence_review_read_v1(%s,%s,%s)"
+            append_sql = "SELECT public.jireh_restricted_residence_review_append_v1(%s,%s,%s,%s,%s,%s,%s,%s)"
+            actor = director_scope["user"].pk
+            raw_args = (second.pk, second.action_id, actor, submitted.pk, 2, document.pk,
+                        second.source_digest, second.evidence_authenticator)
+            with self.customer_connection() as customer:
+                self.assertEqual(customer.execute(append_sql, raw_args).fetchone(), (second.pk,))
+                row = customer.execute(read_sql, (actor, submitted.pk, 2)).fetchone()[0]["receipt"]
+                self.assertEqual(row["amendment_id"], str(amendment.pk))
+                self.assertEqual(row["source_digest"], proposal.review_digest)
+            for position, bad in ((2, submitted.actor_user_id), (2, self.fixture["director_b"].pk),
+                                  (4, 1), (4, 3), (5, uuid4()), (6, submitted.review_digest)):
+                invalid = list(raw_args)
+                invalid[position] = bad
+                with self.subTest(position=position), self.assertRaises(CheckViolation), self.customer_connection() as customer:
+                    customer.execute(append_sql, invalid)
+            for version in (1, 3):
+                with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+                    customer.execute(read_sql, (actor, submitted.pk, version))
+            self.assertEqual(SyntheticResidenceReview.objects.filter(submission=submitted).count(), 2)
+            stored = SyntheticResidenceReview.objects.get(pk=first.pk)
+            self.assertEqual((stored.source_version, stored.amendment_id, stored.source_digest),
+                             (1, None, submitted.review_digest))
+            self.assertEqual(stored.evidence_authenticator, first.evidence_authenticator)
+
+        SubmittedAidTests._exercise_detailed_submission(self, geographic=True, successor=True,
+                                                        residence_login_check=check)
 
     @override_settings(JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True)
     def test_customer_login_appends_original_residence_review_only(self):
