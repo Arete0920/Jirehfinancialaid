@@ -4,6 +4,7 @@ from uuid import UUID
 
 from django.conf import settings
 from django.db import connection
+from django.db.models import Q
 
 FINANCIAL_URLCONF = "jireh.runtime.customer_financial_portal_urls"
 FINANCIAL_FLAGS = (
@@ -55,6 +56,46 @@ def financial_profile_available():
     )
 
 
+def _valid_identity(identifier):
+    return type(identifier) is UUID and identifier.int != 0
+
+
+def _active_scope_records(school_id, scopes):
+    """Resolve admitted identities together, not independently across tenants.
+
+    This is a read-only admission prerequisite, not an actor grant or an
+    intake-window check. Callers still enforce active grants, signed sessions,
+    consent and operation-specific authority. Historical years remain readable.
+    """
+    from jireh.schools.models import Household
+
+    if not scopes:
+        return False
+    # The existing config contract bounds this disjunction to 100 triples.
+    conditions = Q()
+    for _, household_id, academic_year_id in scopes:
+        conditions |= Q(pk=household_id, school__academic_years__pk=academic_year_id)
+    return Household.objects.for_school(school_id).filter(
+        conditions, is_active=True, school__is_active=True,
+    ).exists()
+
+
 def financial_scope_allowed(school_id, household_id, academic_year_id):
-    return (financial_profile_available()
-            and (school_id, household_id, academic_year_id) in settings.JIREH_FINANCIAL_FIXTURE_SCOPES)
+    scope = (school_id, household_id, academic_year_id)
+    if not all(_valid_identity(identifier) for identifier in scope) or not financial_profile_available():
+        return False
+    # The fictional profile must still require explicit startup authorization.
+    if scope not in settings.JIREH_FINANCIAL_FIXTURE_SCOPES:
+        return False
+    return _active_scope_records(school_id, (scope,))
+
+
+def financial_school_allowed(school_id, academic_year_id=None):
+    """School/year admission through the same durable identity boundary."""
+    if (not _valid_identity(school_id)
+            or (academic_year_id is not None and not _valid_identity(academic_year_id))
+            or not financial_profile_available()):
+        return False
+    scopes = tuple(scope for scope in settings.JIREH_FINANCIAL_FIXTURE_SCOPES
+                   if scope[0] == school_id and (academic_year_id is None or scope[2] == academic_year_id))
+    return _active_scope_records(school_id, scopes)
