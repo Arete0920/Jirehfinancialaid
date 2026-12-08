@@ -104,6 +104,9 @@ class StaffApplicationReadTests(TestCase):
                     }
                 ],
                 "has_more": False,
+                "pagination": {"page": 1, "pages": 1, "total": 1, "previous": None, "next": None},
+                "status_filter": "",
+                "reference_filter": "",
             },
         )
         self.assertIn("no-store", response.headers["Cache-Control"])
@@ -201,7 +204,7 @@ class StaffApplicationReadTests(TestCase):
         )
         self.assertEqual(self.client.get(household_url).status_code, 404)
 
-    def test_reporting_cap_marks_more_results_without_disclosure(self):
+    def test_reporting_pages_traverse_all_authorized_records_with_stable_order(self):
         # Prepare >100 same-school drafts without enabling bulk cross-school writes.
         for number in range(101):
             household = Household.objects.create(
@@ -219,6 +222,37 @@ class StaffApplicationReadTests(TestCase):
         payload = response.json()
         self.assertEqual(len(payload["applications"]), 100)
         self.assertTrue(payload["has_more"])
-        self.assertEqual(
-            AidApplication.objects.for_school(self.school.pk).count(), 102
-        )
+        self.assertEqual(payload["pagination"],
+                         {"page": 1, "pages": 2, "total": 102, "previous": None, "next": 2})
+        # Exercise tied timestamps to verify the unique ordering tie-breaker.
+        AidApplication.objects.for_school(self.school.pk).update(created_at=self.aid.created_at)
+        ordered = list(AidApplication.objects.for_school(self.school.pk)
+                       .order_by("created_at", "pk").values_list("pk", flat=True))
+        first = self.client.get(self._url(), {"status": "DRAFT"}).json()
+        second = self.client.get(self._url(), {"page": 2, "status": "DRAFT"}).json()
+        self.assertEqual(second["pagination"],
+                         {"page": 2, "pages": 2, "total": 102, "previous": 1, "next": None})
+        self.assertFalse(second["has_more"])
+        self.assertEqual([row["id"] for page in (first, second) for row in page["applications"]],
+                         [str(pk) for pk in ordered])
+        self.assertNotIn(str(self.other_aid.pk), str(second))
+        self.assertEqual(self.client.get(self._url(), {"page": 3}).status_code, 404)
+
+    def test_case_filter_scope_validation_and_empty_results(self):
+        self.client.force_login(self.director)
+        for query in ("page=0", "page=-1", "page=1.5", "page=01", "page=9999999999",
+                      "page=1&page=2", "status=unknown", "status=DRAFT&status=SUBMITTED",
+                      "reference=invalid", "reference=&reference=invalid"):
+            with self.subTest(query=query):
+                self.assertEqual(self.client.get(self._url() + "?" + query).status_code, 400)
+        result = self.client.get(self._url(), {"reference": str(self.aid.pk)}).json()
+        self.assertEqual([row["id"] for row in result["applications"]], [str(self.aid.pk)])
+        self.assertEqual(result["reference_filter"], str(self.aid.pk))
+        for filters in ({"status": "SUBMITTED"}, {"reference": str(self.other_aid.pk)}):
+            result = self.client.get(self._url(), filters).json()
+            self.assertEqual(result["applications"], [])
+            self.assertEqual(result["pagination"],
+                             {"page": 1, "pages": 1, "total": 0, "previous": None, "next": None})
+        self.assertEqual(self.client.get(self._url(year=self.other_year), {"page": 2}).status_code, 404)
+        self.client.force_login(self.parent)
+        self.assertEqual(self.client.get(self._url(), {"page": "invalid"}).status_code, 404)

@@ -271,6 +271,49 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
         page.get_by_role("button", name="Sign out").click()
         expect(page.get_by_role("heading", name="Family sign-in")).to_be_visible(timeout=15000)
 
+    def test_director_case_pagination(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        for number in range(100):
+            household = Household.objects.create(school=self.school, name=f"Page household {number}")
+            AidApplication.objects.create(school=self.school, academic_year=self.year,
+                                          household=household, created_by=self.parent)
+        last = str(AidApplication.objects.for_school(self.school.pk).order_by("created_at", "pk").last().pk)
+        queue = fixtures.ORIGIN + reverse("jireh_workspace_director", args=(self.school.pk, self.year.pk))
+        case = fixtures.ORIGIN + reverse("jireh_customer_case", args=(self.school.pk, self.year.pk, self.draft.pk))
+        other = fixtures.ORIGIN + reverse("jireh_workspace_director", args=(self.other_school.pk, self.other_year.pk))
+        with _https_server(fixtures.RP) as (port, pin, _), sync_playwright() as playwright:
+            browser, context, page, errors = _financial_browser(playwright, port, pin)
+            try:
+                self._director_login(context, page, expect, case)
+                self.assertEqual(page.goto(queue).status, 200)
+                expect(page.locator("#case-page-status")).to_have_text("Page 1 of 2 · 101 matching records")
+                expect(page.locator(".application-records tbody tr")).to_have_count(100)
+                page.get_by_label("Application status").select_option("DRAFT")
+                page.get_by_role("button", name="Filter cases").click()
+                page.get_by_role("link", name="Next page").click()
+                expect(page.locator("#case-page-status")).to_have_text("Page 2 of 2 · 101 matching records")
+                expect(page.locator(".application-records tbody tr")).to_have_count(1)
+                expect(page.locator(".application-records")).to_contain_text(last)
+                expect(page.get_by_label("Application status")).to_have_value("DRAFT")
+                page.get_by_role("link", name="Open case").click()
+                expect(page.locator("#case-child-count")).to_have_text("0")
+                page.goto(queue + "?page=2&status=DRAFT")
+                for width in (320, 390, 768, 1280, 1920):
+                    page.set_viewport_size({"width": width, "height": 900})
+                    self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+                page.get_by_role("link", name="Previous page").click()
+                expect(page.locator(".application-records tbody tr")).to_have_count(100)
+                page.get_by_label("Application reference (optional)").fill(last)
+                page.get_by_role("button", name="Filter cases").click()
+                expect(page.locator(".application-records tbody tr")).to_have_count(1)
+                expect(page.locator(".application-records")).to_contain_text(last)
+                self.assertEqual(page.goto(queue + "?page=0").status, 400)
+                self.assertEqual(page.goto(other + "?page=2").status, 403)
+                self.assertFalse(errors, errors)
+            finally:
+                browser.close()
+
     def test_family_to_director(self):
         from playwright.sync_api import expect, sync_playwright
 
