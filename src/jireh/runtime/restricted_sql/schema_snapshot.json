@@ -2109,6 +2109,56 @@
     ],
     "model": "financial_aid.SyntheticSupportingDocumentAdmission"
   },
+  "financial_aid_synthetictaxpackadmission": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "scope_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "application_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "pack_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "pack_ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      },
+      {
+        "name": "inventory",
+        "primary_key": false,
+        "type": "JSONField"
+      },
+      {
+        "name": "revoked_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "financial_aid.SyntheticTaxPackAdmission"
+  },
   "financial_aid_synthetictaxwagereview": {
     "columns": [
       {

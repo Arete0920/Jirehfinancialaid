@@ -57,6 +57,17 @@ class PackagedSqlSourceTests(unittest.TestCase):
         self.assertIn("r.expires_at=v_grant_expiry",
                       self.operation_body("private_contributor_reconciliation_current"))
 
+    def test_durable_tax_sql_binds_exact_receipt_inventory_and_frozen_source(self):
+        for operation in ("submit", "tax_review_read", "tax_review_append"):
+            with self.subTest(operation=operation):
+                body = self.operation_body(operation)
+                self.assertIn("admission.id=t.scope_id", body)
+                self.assertIn("t.revoked_at IS NULL AND admission.revoked_at IS NULL", body)
+                self.assertIn("count(*)=count(DISTINCT d.sha256)", body)
+                self.assertIn("jsonb_object_agg(d.sha256,d.byte_count)=t.inventory", body)
+                self.assertNotIn("/* frozen source */", body)
+                self.assertEqual("AND v_source_documents ? d.id::text" in body, operation != "submit")
+
     def operation_body(self, name):
         return next(routine.body for routine in restricted_sql.routines()
                     if routine.name == "jireh_restricted_" + name + "_v1")
@@ -74,7 +85,9 @@ class PackagedSqlSourceTests(unittest.TestCase):
         routine = next(r for r in restricted_sql.routines() if r.name == "jireh_tax_wage_review_guard")
         expected = re.sub(r"(?<![\w.])((?:financial_aid_|schools_)[a-z0-9_]+|jireh_sub_aid_authority|jireh_amendment_scope)\b",
                           r"public.\1", original)
-        self.assertEqual(routine.body, expected)
+        durable = import_module("jireh.financial_aid.migrations.0038_durable_tax_pack")
+        self.assertEqual(expected.count(durable._OLD_REVIEW_MINIMUM), 1)
+        self.assertEqual(routine.body, expected.replace(durable._OLD_REVIEW_MINIMUM, durable._REVIEW_MINIMUM))
         self.assertIn("reviewed_at>=v_grant_epoch", self.operation_body("tax_review_read"))
         self.assertIn("p_reviewed_at<v_grant_epoch", self.operation_body("tax_review_append"))
         for operation in ("tax_review_read", "tax_review_append"):

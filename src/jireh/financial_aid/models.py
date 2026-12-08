@@ -485,6 +485,52 @@ class SyntheticSupportingDocumentAdmission(GrantImmutableBinding, UUIDStampedMod
         raise ValidationError("Supporting document authorization history is immutable.")
 
 
+class SyntheticTaxPackAdmission(GrantImmutableBinding, UUIDStampedModel):
+    """Trusted encrypted fictional tax pack and its exact generated PDF inventory."""
+    IMMUTABLE_FIELDS = ("id", "created_at", "scope_id", "application_id",
+                        "pack_sha256", "pack_ciphertext", "inventory")
+    scope = models.ForeignKey(SyntheticFinancialScopeAdmission, on_delete=models.PROTECT, related_name="+")
+    application = models.OneToOneField(AidApplication, on_delete=models.PROTECT, related_name="+")
+    pack_sha256 = models.CharField(max_length=64)
+    pack_ciphertext = models.BinaryField(max_length=262172, editable=False)
+    inventory = models.JSONField()
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(pack_sha256__regex=r"^[0-9a-f]{64}$"),
+                                   name="jireh_tax_pack_admission_digest"),
+            models.CheckConstraint(condition=Q(revoked_at__isnull=True) | Q(revoked_at__gte=models.F("created_at")),
+                                   name="jireh_tax_pack_admission_revocation"),
+        ]
+
+    def clean(self):
+        super().clean()
+        from django.http import Http404
+        from .synthetic_tax_wage_documents import decode_durable_tax_pack
+
+        if not all(isinstance(value, uuid.UUID) and value.int for value in
+                   (self.pk, self.scope_id, self.application_id)):
+            raise ValidationError("Exact tax pack identities required.")
+        if not self._state.adding:
+            prior = type(self).objects.filter(pk=self.pk).values("revoked_at").first()
+            if prior is None or (prior["revoked_at"] is not None and prior["revoked_at"] != self.revoked_at):
+                raise ValidationError("Tax pack revocation cannot be rewritten.")
+            return
+        admission = _live_synthetic_admission(self.scope_id)
+        if self.revoked_at is not None or admission is None or not AidApplication.objects.filter(
+                pk=self.application_id, status=AidApplication.STATUS_DRAFT, **admission).exists():
+            raise ValidationError("Tax pack admission unavailable.")
+        scope = tuple(admission[name] for name in ("school_id", "household_id", "academic_year_id"))
+        try:
+            decode_durable_tax_pack(self, scope)
+        except Http404:
+            raise ValidationError("Tax pack admission authentication failed.") from None
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Tax pack admission history is immutable.")
+
+
 class FinancialDocument(UUIDStampedModel):
     """School-bound document metadata; no file bytes or original file name.
 
@@ -1448,9 +1494,10 @@ class SyntheticTaxWageReview(_SyntheticSubmittedAidRecord):
     def clean(self):
         super().clean()
         from jireh.runtime.restricted_admission import restricted_profile_available, restricted_profile_requested
+        from .synthetic_tax_wage_documents import tax_wage_runtime_enabled
 
         if ((restricted_profile_requested() and not restricted_profile_available("customer"))
-                or getattr(settings, "JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE", False) is not True
+                or not tax_wage_runtime_enabled()
                 or not self.review_ciphertext or not 28 < len(self.review_ciphertext) <= 32796):
             raise ValidationError("Fictional tax wage review unavailable.")
 

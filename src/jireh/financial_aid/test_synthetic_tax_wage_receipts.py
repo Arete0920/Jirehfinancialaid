@@ -1,23 +1,34 @@
 """Durable fictional tax wage review receipts, integrity and replay."""
+from contextlib import ExitStack, contextmanager
 from datetime import timedelta
 from unittest import skipUnless
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.http import Http404
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
+from jireh.runtime.restricted_config import RestrictedRuntimeConfig
+from jireh.runtime.restricted_transition_contract import DURABLE_CUSTOMER_ROLE_PREFIX
+from jireh.schools.models import SyntheticFinancialScopeAdmission
 from jireh.schools.test_restricted_redemption import RestrictedPostgresLoginMixin
 
 from .models import SyntheticTaxWageReview, SyntheticSubmittedAssessment, SyntheticStudentAidDecision
-from .synthetic_tax_wage_documents import _review_case
+from .synthetic_document_views import _backend
+from .synthetic_tax_wage_documents import (
+    _review_case, build_durable_tax_pack_admission, store_fictional_tax_wage_document,
+)
 from .synthetic_tax_wage_receipts import (
     _receipt, read_current_tax_wage_review, read_submitted_tax_review_panel, record_submitted_tax_wage_review,
 )
 from .tax_wage_reconciliation import TaxWageReconciliationError
+from .synthetic_tax_income import FictionalTaxFilingException, FictionalTaxIncomePack
+from .test_submitted_aid import SubmittedAidFixtureMixin
+from .test_synthetic_tax_income import TAX_INCOME_SETTINGS, TaxIncomeFixture
 from .test_synthetic_tax_wage_documents import TaxWageDocumentFixture, _SETTINGS
 
 
@@ -161,59 +172,60 @@ class SyntheticTaxWageReceiptTests(TaxWageDocumentFixture, TestCase):
         self.assertEqual(SyntheticTaxWageReview.objects.count(), 1)
 
 
+class TaxReviewLoginMixin(RestrictedPostgresLoginMixin):
+    @contextmanager
+    def actual_customer(self, config, backend):
+        # Use Django's default connection with an actual customer login.
+        # Stub only hosted-profile readiness and storage in this disposable
+        # test; authority, ORM reads, SQL operations and transactions are real.
+        self.assertFalse(connection.in_atomic_block)
+        connection.close()
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(connection.settings_dict, {
+                "USER": self.customer_role, "PASSWORD": self.customer_password}))
+            values = {"JIREH_RESTRICTED_CONFIG": config}
+            if config.durable_scope:
+                values.update(JIREH_FINANCIAL_FIXTURE_SCOPES=(), JIREH_SYNTHETIC_TAX_WAGE_PACK=None,
+                              JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE=False)
+            stack.enter_context(self.settings(**values))
+            for target in (
+                "jireh.runtime.restricted_admission.restricted_profile_requested",
+                "jireh.runtime.customer_contributor_sessions.restricted_profile_requested",
+                "jireh.financial_aid.synthetic_tax_wage_documents.restricted_profile_requested",
+                "jireh.runtime.restricted_admission.restricted_profile_configured",
+                "jireh.runtime.restricted_admission.restricted_profile_available",
+                "jireh.runtime.restricted_transition_client.restricted_profile_configured",
+            ):
+                stack.enter_context(patch(target, return_value=True))
+            stack.enter_context(patch("jireh.runtime.restricted_storage.restricted_document_backend",
+                return_value=backend))
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT current_user, session_user")
+                    self.assertEqual(cursor.fetchone(), (self.customer_role, self.customer_role))
+                yield
+            finally:
+                connection.close()
+
+
 @skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL runtime login required")
 @override_settings(**(_SETTINGS | {"JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE": True}))
-class RestrictedTaxReviewPostgresTests(RestrictedPostgresLoginMixin, TaxWageDocumentFixture, TransactionTestCase):
+class RestrictedTaxReviewPostgresTests(TaxReviewLoginMixin, TaxWageDocumentFixture, TransactionTestCase):
     def setUp(self):
         self.setUpTestData()
         super().setUp()
 
     def test_customer_django_login_executes_tax_review_service(self):
         """Exercise the real ORM connection and SQL journal, not the adapter double."""
-        from contextlib import ExitStack, contextmanager
-
-        from django.conf import settings
         from django.db import DatabaseError
         from psycopg.errors import InsufficientPrivilege
-        from jireh.runtime.restricted_config import RestrictedRuntimeConfig
         from jireh.schools.models import SchoolStaffAccess
-        from .synthetic_document_views import _backend
 
         backend = _backend()
         config = RestrictedRuntimeConfig(surface="customer", runtime=None,
             origin="", rp_id="", other_origin="", migration_role=self.migration_role,
             journal_role=self.journal_role, fixture_scopes=settings.JIREH_FINANCIAL_FIXTURE_SCOPES,
             questionnaire_key=settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
-
-        @contextmanager
-        def actual_customer():
-            # Use Django's default connection with an actual customer login.
-            # Stub only hosted-profile readiness and storage in this disposable
-            # test; authority, ORM reads, SQL operations and transactions are real.
-            self.assertFalse(connection.in_atomic_block)
-            connection.close()
-            with ExitStack() as stack:
-                stack.enter_context(patch.dict(connection.settings_dict, {
-                    "USER": self.customer_role, "PASSWORD": self.customer_password}))
-                stack.enter_context(self.settings(JIREH_RESTRICTED_CONFIG=config))
-                for target in (
-                    "jireh.runtime.restricted_admission.restricted_profile_requested",
-                    "jireh.runtime.customer_contributor_sessions.restricted_profile_requested",
-                    "jireh.financial_aid.synthetic_tax_wage_documents.restricted_profile_requested",
-                    "jireh.runtime.restricted_admission.restricted_profile_configured",
-                    "jireh.runtime.restricted_admission.restricted_profile_available",
-                    "jireh.runtime.restricted_transition_client.restricted_profile_configured",
-                ):
-                    stack.enter_context(patch(target, return_value=True))
-                stack.enter_context(patch("jireh.runtime.restricted_storage.restricted_document_backend",
-                    return_value=backend))
-                try:
-                    with connection.cursor() as cursor:
-                        cursor.execute("SELECT current_user, session_user")
-                        self.assertEqual(cursor.fetchone(), (self.customer_role, self.customer_role))
-                    yield
-                finally:
-                    connection.close()
 
         def record(action_id, digest, **changes):
             return record_submitted_tax_wage_review(**(self.director_scope | {
@@ -224,7 +236,7 @@ class RestrictedTaxReviewPostgresTests(RestrictedPostgresLoginMixin, TaxWageDocu
             return read_current_tax_wage_review(**(self.director_scope | {
                 "source_version": 1, "receipt_id": receipt_id} | changes))
 
-        with actual_customer():
+        with self.actual_customer(config, backend):
             case = self.read_case()
             panel_scope = self.director_scope | {"source_version": 1}
             self.assertEqual(read_submitted_tax_review_panel(**panel_scope), (case, None))
@@ -255,10 +267,10 @@ class RestrictedTaxReviewPostgresTests(RestrictedPostgresLoginMixin, TaxWageDocu
         self.assertFalse(SyntheticSubmittedAssessment.objects.exists())
         self.assertFalse(SyntheticStudentAidDecision.objects.exists())
         SchoolStaffAccess.objects.filter(pk=saved.reviewer_grant_id).update(is_active=False)
-        with actual_customer(), self.assertRaises(PermissionDenied):
+        with self.actual_customer(config, backend), self.assertRaises(PermissionDenied):
             read(first.receipt_id)
         SchoolStaffAccess.objects.filter(pk=saved.reviewer_grant_id).update(is_active=True)
-        with actual_customer():
+        with self.actual_customer(config, backend):
             with self.assertRaises(Http404):
                 read(first.receipt_id)
             fresh = self.read_case()
@@ -346,3 +358,93 @@ class RestrictedTaxReviewPostgresTests(RestrictedPostgresLoginMixin, TaxWageDocu
             with self.assertRaises(CheckViolation), self.customer_connection() as customer:
                 customer.execute(sql, values)
         self.assertEqual(SyntheticTaxWageReview.objects.count(), 1)
+
+
+class DurableTaxReviewFixture(TaxReviewLoginMixin, TaxIncomeFixture):
+    customer_role_prefix = DURABLE_CUSTOMER_ROLE_PREFIX
+
+    def setUp(self):
+        self.setUpTestData()
+        super().setUp()
+        self.config = RestrictedRuntimeConfig(surface="customer", runtime=None,
+            origin="", rp_id="", other_origin="", migration_role=self.migration_role,
+            journal_role=self.journal_role, fixture_scopes=(), durable_scope=True,
+            questionnaire_key=settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+        self.backend = _backend()
+
+    def configure_tax_pack(self):
+        super().configure_tax_pack()
+        admission = SyntheticFinancialScopeAdmission.objects.create(
+            school_id=self.pack.school_id, household_id=self.pack.household_id,
+            academic_year_id=self.pack.academic_year_id, evidence_sha256="a" * 64,
+        )
+        self.tax_pack_receipt = build_durable_tax_pack_admission(
+            admission=admission, application=self.draft, pack=self.pack,
+        )
+        self.tax_pack_receipt.save()
+
+    def record_current(self, version, digest):
+        return record_submitted_tax_wage_review(**self.director_scope, source_version=version,
+            action_id=uuid4(), expected_review_digest=digest, confirmed=True)
+
+
+@skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL runtime login required")
+@override_settings(**TAX_INCOME_SETTINGS)
+class DurableTaxReviewPostgresTests(DurableTaxReviewFixture, TransactionTestCase):
+    def test_durable_login_binds_original_and_approved_corrected_frozen_sources(self):
+        from psycopg.errors import CheckViolation
+
+        with self.actual_customer(self.config, self.backend):
+            original = self.read_case()
+            first = self.record_current(1, original.review_digest)
+            self.assertEqual(read_current_tax_wage_review(**self.director_scope,
+                source_version=1, receipt_id=first.receipt_id), first)
+            for field in ("school_id", "academic_year_id", "application_id"):
+                with self.subTest(field=field), self.assertRaises((PermissionDenied, Http404)):
+                    self.read_case(**{field: uuid4()})
+        self.amend()
+        with self.actual_customer(self.config, self.backend):
+            with self.assertRaisesRegex(TaxWageReconciliationError, "tax_wage_source_changed"):
+                self.read_case()
+            current = self.read_case(source_version=2)
+            self.assertEqual(original.scope.submission_id, current.scope.submission_id)
+            self.assertEqual(original.forms[0].source.document_id, current.forms[0].source.document_id)
+            self.assertNotEqual(original.scope.submission_sha256, current.scope.submission_sha256)
+            with self.assertRaisesRegex(TaxWageReconciliationError, "tax_wage_review_changed"):
+                self.record_current(2, original.review_digest)
+            second = self.record_current(2, current.review_digest)
+            self.assertEqual(read_current_tax_wage_review(**self.director_scope,
+                source_version=2, receipt_id=second.receipt_id), second)
+
+        self.tax_pack_receipt.revoked_at = timezone.now()
+        self.tax_pack_receipt.save()
+        with self.actual_customer(self.config, self.backend):
+            with self.assertRaises(Http404):
+                self.read_case(source_version=2)
+        with self.customer_connection() as customer, customer.cursor() as cursor, self.assertRaises(CheckViolation):
+            cursor.execute("SELECT public.jireh_restricted_tax_review_read_v1(%s,%s,%s,%s)",
+                [self.director_scope["user"].pk, self.original.pk, self.policy_record.pk, current.review_digest])
+        self.assertEqual(set(SyntheticTaxWageReview.objects.values_list("source_version", flat=True)), {1, 2})
+        self.assertFalse(SyntheticStudentAidDecision.objects.exists())
+
+
+@skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL runtime login required")
+@override_settings(**TAX_INCOME_SETTINGS)
+class DurableNonfilingReviewPostgresTests(DurableTaxReviewFixture, TransactionTestCase):
+    save_answers = TaxWageDocumentFixture.save_answers
+
+    def confirm(self):
+        member = FictionalTaxFilingException(UUID(self.policy.member_ids[0]), "NONFILING_NO_PROCESSED_RETURN")
+        self.pack = FictionalTaxIncomePack(self.draft.school_id, self.draft.household_id,
+            self.draft.academic_year_id, self.draft.pk, 2025, (), (member,))
+        self.configure_tax_pack()
+        store_fictional_tax_wage_document(**self.scope, variant="filing-exception-1")
+        return SubmittedAidFixtureMixin.confirm(self)
+
+    def test_one_exact_nonfiling_form_records_held_review(self):
+        with self.actual_customer(self.config, self.backend):
+            case = self.read_case()
+            self.assertEqual(len(case.forms), 1)
+            receipt = self.record_current(1, case.review_digest)
+            self.assertEqual(receipt.comparison.status, "HELD")
+            self.assertFalse(receipt.comparison.authorizes_assessment)

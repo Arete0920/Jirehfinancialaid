@@ -6,29 +6,35 @@ lifecycle and admitted only for that case. No parsing of arbitrary PDFs,
 real tax records, provider access, or assessment
 authority. Restricted activation remains subject to exact profile admission.
 """
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
-from hmac import compare_digest
+from hmac import compare_digest, digest as hmac_digest
+import json
+from os import urandom
 from re import fullmatch
 from uuid import UUID, uuid5
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Max
 from django.http import Http404
 from django.utils import timezone
 
-from jireh.runtime.customer_financial_policy import financial_scope_allowed
+from jireh.runtime.customer_financial_policy import (
+    durable_scope_mode, financial_school_allowed, financial_scope_allowed, live_durable_scope_records,
+)
 from jireh.runtime.restricted_admission import restricted_profile_requested
 
 from .document_lifecycle import (
     DocumentLifecycleError, SyntheticDocumentPolicy, _authorized_draft,
     _verified_document_content, create_synthetic_document,
 )
-from .models import FinancialDocument, SyntheticQuestionnaireDraft
-from .submitted_aid_policy import PERMISSIONS, canonical
+from .models import AidApplication, FinancialDocument, SyntheticQuestionnaireDraft, SyntheticTaxPackAdmission
+from .submitted_aid_policy import PERMISSIONS, SubmittedAidError, canonical
 from .synthetic_tax_income import (
     FILING_EXCEPTION_LABELS, FILING_LABELS, TAX_YEAR, FictionalTaxFilingException,
     FictionalTaxIncomePack, FilingUnitComparison,
@@ -99,6 +105,94 @@ def _uuid(value):
     return type(value) is UUID and value.int != 0
 
 
+def tax_wage_runtime_enabled():
+    return (durable_scope_mode()
+            or getattr(settings, "JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE", False) is True)
+
+
+def _pack_plain(pack):
+    return canonical(json.loads(json.dumps(asdict(pack), default=str, allow_nan=False)))
+
+
+def _pack_cipher():
+    key = getattr(settings, "JIREH_SYNTHETIC_QUESTIONNAIRE_KEY", None)
+    if type(key) is not bytes or len(key) != 32:
+        raise Http404()
+    return AESGCM(hmac_digest(key, b"jireh:durable-fictional-tax-pack:v1", "sha256"))
+
+
+def _pack_aad(row):
+    return canonical(["durable-fictional-tax-pack-v1", str(row.pk), str(row.scope_id),
+                      str(row.application_id), row.pack_sha256, row.inventory])
+
+
+def _pack_inventory(pack):
+    forms = _forms(pack)
+    inventory = {sha256(form.data).hexdigest(): len(form.data) for form in forms}
+    if (not 1 <= len(forms) <= 16 or len(inventory) != len(forms)
+            or any(not 1 <= size <= 4096 for size in inventory.values())):
+        raise Http404()
+    return inventory
+
+
+def decode_durable_tax_pack(row, scope):
+    """Authenticate the encrypted typed pack and independently rederive its inventory."""
+    from jireh.runtime.config import RuntimeConfigurationError
+    from jireh.runtime.restricted_fixtures import MAX_FIXTURE_BYTES, _constant, _object, _tax_pack
+
+    data = row.pack_ciphertext
+    if (type(data) not in (bytes, memoryview) or not 28 < len(data) <= MAX_FIXTURE_BYTES + 28
+            or type(row.inventory) is not dict
+            or any(type(size) is not int for size in row.inventory.values())):
+        raise Http404()
+    try:
+        data = bytes(data)
+        plain = _pack_cipher().decrypt(data[:12], data[12:], _pack_aad(row))
+        fixture = json.loads(plain, object_pairs_hook=_object, parse_constant=_constant)
+        if not compare_digest(sha256(plain).hexdigest(), row.pack_sha256):
+            raise Http404()
+        pack = _tax_pack({"fixture": fixture, "sha256": row.pack_sha256}, (scope,))
+        if (pack.application_id != row.application_id or not compare_digest(_pack_plain(pack), plain)
+                or _pack_inventory(pack) != row.inventory):
+            raise Http404()
+        return pack
+    except (InvalidTag, RuntimeConfigurationError, SubmittedAidError, ValueError, TypeError,
+            AttributeError, KeyError, UnicodeError):
+        raise Http404() from None
+
+
+def build_durable_tax_pack_admission(*, admission, application, pack):
+    """Trusted synthetic setup helper; no route or HTTP write authority."""
+    from jireh.runtime.restricted_fixtures import MAX_FIXTURE_BYTES
+
+    scope = (admission.school_id, admission.household_id, admission.academic_year_id)
+    if (type(pack) is not FictionalTaxIncomePack or not valid_income_pack(pack)
+            or (pack.school_id, pack.household_id, pack.academic_year_id) != scope
+            or pack.application_id != application.pk
+            or (application.school_id, application.household_id, application.academic_year_id) != scope):
+        raise Http404()
+    plain = _pack_plain(pack)
+    if not 0 < len(plain) <= MAX_FIXTURE_BYTES:
+        raise Http404()
+    row = SyntheticTaxPackAdmission(scope=admission, application=application,
+        pack_sha256=sha256(plain).hexdigest(), inventory=_pack_inventory(pack))
+    nonce = urandom(12)
+    row.pack_ciphertext = nonce + _pack_cipher().encrypt(nonce, plain, _pack_aad(row))
+    return row
+
+
+def _durable_case_pack(app):
+    if not financial_scope_allowed(app.school_id, app.household_id, app.academic_year_id):
+        raise Http404()
+    row = SyntheticTaxPackAdmission.objects.filter(application_id=app.pk,
+        scope_id__in=live_durable_scope_records().values("pk"), revoked_at__isnull=True,
+        scope__school_id=app.school_id, scope__household_id=app.household_id,
+        scope__academic_year_id=app.academic_year_id).first()
+    if row is None:
+        raise Http404()
+    return decode_durable_tax_pack(row, (app.school_id, app.household_id, app.academic_year_id))
+
+
 def _configured_pack():
     pack = getattr(settings, "JIREH_SYNTHETIC_TAX_WAGE_PACK", None)
     if (getattr(settings, "JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE", False) is not True
@@ -129,7 +223,14 @@ def _configured_pack():
 
 def tax_review_configured_for(school_id, academic_year_id, application_id):
     try:
-        pack = _configured_pack()
+        if durable_scope_mode():
+            app = AidApplication.objects.filter(pk=application_id, school_id=school_id,
+                                               academic_year_id=academic_year_id).first()
+            if app is None:
+                return False
+            pack = _durable_case_pack(app)
+        else:
+            pack = _configured_pack()
     except Http404:
         return False
     return (pack.school_id, pack.academic_year_id, pack.application_id) == (
@@ -137,7 +238,7 @@ def tax_review_configured_for(school_id, academic_year_id, application_id):
 
 
 def _case_pack(app):
-    pack = _configured_pack()
+    pack = _durable_case_pack(app) if durable_scope_mode() else _configured_pack()
     if (pack.school_id, pack.household_id, pack.academic_year_id, pack.application_id) != (
             app.school_id, app.household_id, app.academic_year_id, app.pk):
         raise Http404()
@@ -258,6 +359,13 @@ def _forms(pack):
     return tuple(forms)
 
 
+def require_durable_tax_document(app, category, data):
+    """Require live admission and exact bytes at shared document entry points."""
+    if category == CATEGORY and durable_scope_mode():
+        if not any(data == form.data for form in _forms(_case_pack(app))):
+            raise Http404("Tax document authorization not found.")
+
+
 def configured_tax_wage_fixture_matches(data):
     """Extend only the existing disposable exact-fixture scanner allowlist."""
     if type(data) is not bytes:
@@ -285,6 +393,11 @@ def restricted_tax_document_digests(app):
     try:
         pack = _case_pack(app)
     except Http404:
+        if durable_scope_mode() and (
+                SyntheticTaxPackAdmission.objects.filter(application_id=app.pk).exists()
+                or FinancialDocument.objects.filter(application=app, category=CATEGORY,
+                    state=FinancialDocument.STATE_ACTIVE).exists()):
+            _deny("tax_wage_pack_unavailable")
         return None
     return sorted(sha256(form.data).hexdigest() for form in _forms(pack))
 
@@ -393,7 +506,11 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
         _actor, _case, _effective, _enabled, _key, _not_family, _policy, _policy_head,
     )
 
-    _configured_pack()
+    if durable_scope_mode():
+        if not financial_school_allowed(school_id, academic_year_id):
+            raise Http404()
+    else:
+        _configured_pack()
     _enabled()
     _, reviewer, grant = _actor(user, school_id, PERMISSIONS["assess"])
     app, original = _case(school_id, academic_year_id, application_id)
@@ -468,6 +585,8 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
         if exceptions:
             digest = sha256(canonical(["fictional-tax-filing-exception-v1", digest,
                 [[str(item.member_id), item.kind] for item in exceptions]])).hexdigest()
+    if durable_scope_mode():
+        digest = sha256(canonical(["durable-tax-pack-v1", digest, sha256(_pack_plain(pack)).hexdigest()])).hexdigest()
     return SubmittedTaxWageCase(scope, digest, forms, units, exceptions, grant_epoch), reviewer, grant, policy
 
 

@@ -308,13 +308,24 @@ class RestrictedTaxIngestionPostgresTests(RestrictedPostgresLoginMixin, Restrict
                 connection.close()
 
 
-class DurableSupportingDocumentFixture(RestrictedTaxIngestionFixture):
+class DurableDocumentFixture(RestrictedTaxIngestionFixture):
     def setUp(self):
         super().setUp()
         self.config = replace(self.config, fixture_scopes=(), fixture_manifest=None, durable_scope=True)
         self.admission = SyntheticFinancialScopeAdmission.objects.create(
             school_id=self.ids[0], household_id=self.ids[1], academic_year_id=self.ids[2],
             evidence_sha256="a" * 64)
+
+    @contextmanager
+    def durable_intake(self, *, actual_login=False):
+        with self.restricted_intake(actual_login=actual_login, JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE=False,
+                                    JIREH_SYNTHETIC_TAX_WAGE_PACK=None, JIREH_FINANCIAL_FIXTURE_SCOPES=()):
+            yield
+
+
+class DurableSupportingDocumentFixture(DurableDocumentFixture):
+    def setUp(self):
+        super().setUp()
         self.support = _fictional_pdf(label=b"FICTIONAL AUTHORIZED WORKSHEET", extra_lines=(b"x" * 10000,))
         self.support_digest = sha256(self.support).hexdigest()
 
@@ -322,12 +333,6 @@ class DurableSupportingDocumentFixture(RestrictedTaxIngestionFixture):
         return SyntheticSupportingDocumentAdmission(**(dict(
             scope=self.admission, application=self.draft, sha256=self.support_digest,
             byte_count=len(self.support)) | changes))
-
-    @contextmanager
-    def durable_intake(self, *, actual_login=False):
-        with self.restricted_intake(actual_login=actual_login, JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE=False,
-                                    JIREH_SYNTHETIC_TAX_WAGE_PACK=None, JIREH_FINANCIAL_FIXTURE_SCOPES=()):
-            yield
 
 
 @override_settings(**fixtures._FINAL_SETTINGS)
@@ -397,10 +402,7 @@ class DurableSupportingDocumentTests(DurableSupportingDocumentFixture, TestCase)
         self.assertEqual(SyntheticSupportingDocumentAdmission.objects.count(), 1)
 
 
-@skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL runtime login required")
-@override_settings(**fixtures._FINAL_SETTINGS)
-class DurableSupportingDocumentPostgresTests(RestrictedPostgresLoginMixin, DurableSupportingDocumentFixture,
-                                              TransactionTestCase):
+class DurableDocumentLoginMixin(RestrictedPostgresLoginMixin):
     customer_role_prefix = DURABLE_CUSTOMER_ROLE_PREFIX
 
     def setUp(self):
@@ -420,6 +422,11 @@ class DurableSupportingDocumentPostgresTests(RestrictedPostgresLoginMixin, Durab
             finally:
                 connection.close()
 
+
+@skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL runtime login required")
+@override_settings(**fixtures._FINAL_SETTINGS)
+class DurableSupportingDocumentPostgresTests(DurableDocumentLoginMixin, DurableSupportingDocumentFixture,
+                                              TransactionTestCase):
     def raw_document(self, **changes):
         return FinancialDocument(**(dict(school_id=self.ids[0], household_id=self.ids[1],
             application_id=self.draft.pk, created_by_id=self.scope["user"].pk, version=99,
@@ -480,3 +487,220 @@ class DurableSupportingDocumentPostgresTests(RestrictedPostgresLoginMixin, Durab
         with self.assertRaises(IntegrityError), transaction.atomic():
             rows.delete()
         self.assertEqual(rows.count(), 1)
+
+
+class DurableTaxAdmissionFixture(DurableDocumentFixture):
+    def tax_receipt(self, **changes):
+        from .synthetic_tax_wage_documents import build_durable_tax_pack_admission
+
+        return build_durable_tax_pack_admission(**(dict(
+            admission=self.admission, application=self.draft, pack=self.pack) | changes))
+
+
+@override_settings(**fixtures._FINAL_SETTINGS)
+class DurableTaxAdmissionTests(DurableTaxAdmissionFixture, TestCase):
+    def test_admission_authenticates_typed_values_and_inventory(self):
+        from django.http import Http404
+        from .synthetic_tax_wage_documents import decode_durable_tax_pack
+
+        receipt = self.tax_receipt()
+        receipt.save()
+        receipt.refresh_from_db()
+        self.assertEqual(decode_durable_tax_pack(receipt, self.ids), self.pack)
+        self.assertEqual(receipt.inventory, {sha256(form.data).hexdigest(): len(form.data) for form in self.forms})
+        self.assertNotIn(b"4567890", bytes(receipt.pack_ciphertext))
+        self.assertNotEqual(self.tax_receipt().pack_ciphertext, receipt.pack_ciphertext)
+        for field, invalid in (
+            ("id", uuid4()), ("scope_id", uuid4()), ("application_id", uuid4()),
+            ("pack_sha256", "0" * 64), ("inventory", {next(iter(receipt.inventory)): 1}),
+            ("pack_ciphertext", bytes(receipt.pack_ciphertext)[:-1]),
+        ):
+            with self.subTest(field=field), patch.object(receipt, field, invalid), self.assertRaises(Http404):
+                decode_durable_tax_pack(receipt, self.ids)
+        with self.settings(JIREH_SYNTHETIC_QUESTIONNAIRE_KEY=b"z" * 32), self.assertRaises(Http404):
+            decode_durable_tax_pack(receipt, self.ids)
+        for field in ("school_id", "household_id", "academic_year_id", "application_id"):
+            with self.subTest(field=field), self.assertRaises(Http404):
+                self.tax_receipt(pack=replace(self.pack, **{field: uuid4()}))
+
+    def test_live_inventory_requires_every_verified_form_and_terminal_revocation(self):
+        from jireh.schools.workspace_documents import workspace_document_read
+        from .synthetic_application_review import FictionalReviewError, confirm_fictional_application_review
+        from django.http import Http404
+
+        form = self.forms[0]
+        with self.durable_intake():
+            self.assertEqual(self.sample(form).status_code, 404)
+            self.assertEqual(self.upload(form.data).status_code, 400)
+        receipt = self.tax_receipt()
+        receipt.save()
+        review_scope = dict(self.scope, key=self.config.questionnaire_key)
+        with self.durable_intake():
+            review = read_fictional_application_review(**review_scope)
+            with self.assertRaisesRegex(FictionalReviewError, "review_incomplete"):
+                confirm_fictional_application_review(**review_scope, expected_digest=review["digest"], reviewed=True)
+            with patch("jireh.financial_aid.clamav_instream.ClamdInstreamScanner.scan", return_value=False):
+                self.assertEqual(self.upload(form.data).status_code, 409)
+            with patch("jireh.financial_aid.clamav_instream.socket.create_connection", side_effect=OSError):
+                self.assertEqual(self.upload(form.data).status_code, 503)
+            self.assertFalse(FinancialDocument.objects.filter(application=self.draft, category=CATEGORY).exists())
+            with patch("jireh.financial_aid.clamav_instream.ClamdInstreamScanner.scan", return_value=True) as scan:
+                self.upload_all_tax_forms()
+            self.assertEqual(scan.call_count, len(self.forms))
+            document = FinancialDocument.objects.filter(application=self.draft, category=CATEGORY).first()
+            request = RequestFactory().get("/")
+            request.user = self.scope["user"]
+            self.assertEqual(workspace_document_read(request, *self.ids, document.pk).status_code, 200)
+            receipt.revoked_at = timezone.now()
+            receipt.save()
+            self.assertEqual(self.sample(form).status_code, 404)
+            self.assertEqual(self.upload(form.data).status_code, 400)
+            self.assertEqual(workspace_document_read(request, *self.ids, document.pk).status_code, 404)
+            with self.assertRaises(Http404):
+                read_fictional_application_review(**review_scope)
+        receipt.revoked_at = None
+        with self.assertRaises(ValidationError):
+            receipt.save()
+        with self.assertRaises(ValidationError):
+            receipt.delete()
+
+
+@skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL runtime login required")
+@override_settings(**fixtures._FINAL_SETTINGS)
+class DurableTaxAdmissionPostgresTests(DurableDocumentLoginMixin, DurableTaxAdmissionFixture, TransactionTestCase):
+    def test_actual_login_enforces_document_and_submission_inventory(self):
+        from psycopg.errors import CheckViolation, InsufficientPrivilege
+        from .models import SyntheticQuestionnaireDraft, SyntheticTaxPackAdmission
+
+        form = self.forms[0]
+        base = dict(school_id=self.ids[0], household_id=self.ids[1], application_id=self.draft.pk,
+            created_by_id=self.scope["user"].pk, version=99, category=CATEGORY,
+            detected_media_type="application/pdf", byte_count=len(form.data), sha256=sha256(form.data).hexdigest())
+
+        def deny_document(**changes):
+            with self.assertRaisesRegex(IntegrityError, "Tax document admission unavailable"), transaction.atomic():
+                FinancialDocument.objects.bulk_create([FinancialDocument(**(base | changes))])
+
+        receipt = self.tax_receipt()
+        with self.actual_durable_login():
+            deny_document()
+            with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                SyntheticTaxPackAdmission.objects.bulk_create([receipt])
+            self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
+        receipt.save()
+        with self.actual_durable_login():
+            self.assertEqual(bytes(SyntheticTaxPackAdmission.objects.get(pk=receipt.pk).pack_ciphertext),
+                             bytes(receipt.pack_ciphertext))
+            deny_document(sha256="b" * 64)
+            deny_document(byte_count=len(form.data) + 1)
+            deny_document(detected_media_type="application/octet-stream")
+            with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                SyntheticTaxPackAdmission.objects.filter(pk=receipt.pk).update(revoked_at=timezone.now())
+            self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
+            questionnaire = SyntheticQuestionnaireDraft.objects.get(application=self.draft)
+            with self.assertRaises(IntegrityError) as denied, transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT public.jireh_restricted_submit_v1(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                    [uuid4(), uuid4(), self.scope["user"].pk, self.draft.pk, self.consent.pk, uuid4(),
+                     questionnaire.pk, questionnaire.revision, self.digest, None, b"x" * 29],
+                )
+            self.assertIsInstance(denied.exception.__cause__, CheckViolation)
+            self.assertIn("Durable tax pack inventory unavailable", str(denied.exception))
+            with patch("jireh.financial_aid.clamav_instream.ClamdInstreamScanner.scan", return_value=True):
+                self.upload_all_tax_forms()
+            deny_document()
+
+    def test_complete_verified_inventory_submits_through_actual_durable_login(self):
+        from .document_lifecycle import DocumentLifecycleError
+
+        self.tax_receipt().save()
+        with self.actual_durable_login(), patch(
+            "jireh.financial_aid.clamav_instream.ClamdInstreamScanner.scan", return_value=True,
+        ):
+            self.upload_all_tax_forms()
+            self.confirm()
+            self.attempt = self.prepare()
+        self.event()
+        document = FinancialDocument.objects.filter(application=self.draft, category=CATEGORY).first()
+        key = str(document.object_key)
+        original = self.backend.get(key)
+        self.backend.delete(key)
+        self.backend.put(key, original + b"x")
+        with self.actual_durable_login(), self.assertRaises(DocumentLifecycleError):
+            self.submit()
+        self.assert_draft_without_submission()
+        self.backend.delete(key)
+        self.backend.put(key, original)
+        with self.actual_durable_login():
+            snapshot = self.submit()
+            self.assertEqual(self.submit(action_id=snapshot.action_id).pk, snapshot.pk)
+        ids = FinancialDocument.objects.filter(application=self.draft).values_list("pk", flat=True)
+        self.assertCountEqual(snapshot.document_ids, map(str, ids))
+
+    def test_concurrent_customer_insert_waits_for_terminal_revocation(self):
+        from psycopg.errors import CheckViolation, LockNotAvailable
+
+        receipt = self.tax_receipt()
+        receipt.save()
+        form = self.forms[0]
+        document = FinancialDocument(school_id=self.ids[0], household_id=self.ids[1], application_id=self.draft.pk,
+            created_by_id=self.scope["user"].pk, version=99, category=CATEGORY,
+            detected_media_type="application/pdf", byte_count=len(form.data), sha256=sha256(form.data).hexdigest())
+        fields = FinancialDocument._meta.concrete_fields
+        columns = ", ".join(field.column for field in fields)
+        values = ["%s"] * len(fields)
+        insert = f"INSERT INTO public.financial_aid_financialdocument ({columns}) VALUES ({', '.join(values)})"
+        document.created_at = document.updated_at = timezone.now()
+        parameters = [getattr(document, field.attname) for field in fields]
+
+        with self.customer_connection() as customer, customer.cursor() as cursor:
+            with transaction.atomic():
+                receipt.revoked_at = timezone.now()
+                receipt.save()
+                with self.assertRaises(LockNotAvailable), customer.transaction():
+                    cursor.execute("SET LOCAL lock_timeout = '500ms'")
+                    cursor.execute(insert, parameters)
+            with self.assertRaises(CheckViolation), customer.transaction():
+                cursor.execute(insert, parameters)
+        self.assertFalse(FinancialDocument.objects.filter(pk=document.pk).exists())
+
+    def test_database_protects_history_and_limits_journal_and_operator_columns(self):
+        from importlib import import_module
+        from django.apps import apps
+        from psycopg import sql
+        from psycopg.errors import InsufficientPrivilege
+        from .models import SyntheticTaxPackAdmission
+
+        receipt = self.tax_receipt()
+        receipt.save()
+        rows = SyntheticTaxPackAdmission.objects.filter(pk=receipt.pk)
+        for changes in ({"inventory": {}}, {"scope_id": uuid4()}, {"pack_ciphertext": b"x" * 29}):
+            with self.subTest(changes=changes), self.assertRaises(IntegrityError), transaction.atomic():
+                rows.update(**changes)
+        rows.update(revoked_at=timezone.now())
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            rows.update(revoked_at=None)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            rows.delete()
+
+        migration = import_module("jireh.financial_aid.migrations.0038_durable_tax_pack")
+        with (self.assertRaisesRegex(RuntimeError, "Retain durable tax pack admission history"),
+              connection.schema_editor() as editor):
+            migration.remove_guard(apps, editor)
+
+        table = "public.financial_aid_synthetictaxpackadmission"
+        for role in (self.customer_role, self.journal_role, self.operator_role):
+            with self.subTest(role=role), transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(role)))
+                if role == self.journal_role:
+                    cursor.execute("SELECT inventory FROM " + table)
+                    self.assertEqual(json.loads(cursor.fetchone()[0]), receipt.inventory)
+                if role != self.customer_role:
+                    with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                        cursor.execute("SELECT pack_ciphertext FROM " + table)
+                    self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
+                for statement in ("INSERT INTO " + table + " DEFAULT VALUES",
+                                  "UPDATE " + table + " SET revoked_at=NULL", "DELETE FROM " + table):
+                    with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                        cursor.execute(statement)
+                    self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)

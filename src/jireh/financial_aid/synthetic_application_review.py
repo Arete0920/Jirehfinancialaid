@@ -9,6 +9,7 @@ from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 
+from jireh.runtime.customer_financial_policy import durable_scope_mode
 from jireh.runtime.restricted_fixtures import (
     SUPPORTING_DOCUMENT_CATEGORY, supporting_document_authorizations, supporting_document_matches,
 )
@@ -29,6 +30,7 @@ from .questionnaire_validation import QuestionnaireValidationError
 from .synthetic_questionnaire_storage import _guard, _locked_draft, _decode_snapshot, detailed_submission_basis
 from .synthetic_tax_wage_documents import CATEGORY as TAX_WAGE_CATEGORY
 from .synthetic_tax_wage_documents import restricted_tax_document_digests, scoped_tax_wage_fixture_matches
+from .tax_wage_reconciliation import TaxWageReconciliationError
 
 _SECTIONS = ("income", "assets", "liabilities", "expenses")
 
@@ -117,7 +119,11 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         reasons.append("Select at least one child for this rehearsal.")
     if "financial_profile" not in answers and any(not section["rows"] for section in sections):
         reasons.append("Save at least one fictional row in each of the four financial sections.")
-    expected_tax = restricted_tax_document_digests(draft)
+    try:
+        expected_tax = restricted_tax_document_digests(draft)
+    except TaxWageReconciliationError:
+        expected_tax = None
+        reasons.append("The registered fictional tax pack is unavailable.")
     if expected_tax is not None:
         if sorted(row.sha256 for row in active if row.category == TAX_WAGE_CATEGORY) != expected_tax:
             reasons.append("Save every fictional tax PDF listed for this application.")
@@ -134,6 +140,8 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         [str(row.pk) for row in selections],
         [[str(row.pk), row.version, row.state] for row in docs],
     ]
+    if durable_scope_mode() and expected_tax is not None:
+        identity.append(["durable-tax-inventory-v1", expected_tax])
     # A return to an earlier roster must not resurrect a confirmed review.
     removals = [[str(row.pk), row.removed_at.isoformat()] for row in history if row.removed_at is not None]
     if removals:
