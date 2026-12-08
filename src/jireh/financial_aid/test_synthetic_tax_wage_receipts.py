@@ -72,6 +72,28 @@ class SyntheticTaxWageReceiptTests(TaxWageDocumentFixture, TestCase):
         self.assertNotEqual(first.policy_id, second.policy_id)
         self.assertEqual(SyntheticTaxWageReview.objects.count(), 2)
 
+    def test_corrected_receipt_preserves_history_and_requires_fresh_confirmation(self):
+        first = self.record_review()
+        original_row = SyntheticTaxWageReview.objects.get(pk=first.receipt_id)
+        self.amend()
+        current = self.read_case(source_version=2)
+        with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_source_changed$"):
+            self.read_receipt(first)
+        with self.assertRaises(Http404):
+            self.read_receipt(first, source_version=2)
+        with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_review_changed$"):
+            record_submitted_tax_wage_review(**self.director_scope, source_version=2,
+                action_id=uuid4(), expected_review_digest=original_row.confirmation_digest, confirmed=True)
+        second = record_submitted_tax_wage_review(**self.director_scope, source_version=2,
+            action_id=uuid4(), expected_review_digest=current.review_digest, confirmed=True)
+        self.assertNotEqual(first.receipt_id, second.receipt_id)
+        self.assertEqual(self.read_receipt(second, source_version=2), second)
+        original_row.refresh_from_db()
+        self.assertEqual(original_row.source_version, 1)
+        self.assertEqual(SyntheticTaxWageReview.objects.get(pk=second.receipt_id).source_version, 2)
+        self.assertEqual(SyntheticTaxWageReview.objects.count(), 2)
+        self.assertFalse(second.comparison.authorizes_assessment)
+
     def test_other_school_family_and_disabled_workflow_cannot_read_receipt(self):
         first = self.record_review()
         for user in (self.fixture["parent"], self.fixture["director_b"]):

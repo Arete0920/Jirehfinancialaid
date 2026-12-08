@@ -22,7 +22,7 @@ class PackagedSqlSourceTests(unittest.TestCase):
         return next(routine.body for routine in restricted_sql.routines()
                     if routine.name == "jireh_restricted_" + name + "_v1")
 
-    def test_tax_journal_pins_original_guard_and_requires_current_grant_epoch(self):
+    def test_tax_journal_pins_current_guard_and_requires_current_grant_epoch(self):
         manifest = restricted_sql.manifest()
         guard = manifest["guard_source_provenance"]["public.jireh_tax_wage_review_guard()"]
         path = Path(__file__).resolve().parents[1] / guard["source_file"]
@@ -41,6 +41,15 @@ class PackagedSqlSourceTests(unittest.TestCase):
         for operation in ("tax_review_read", "tax_review_append"):
             self.assertIn("GREATEST(v_grant_epoch, max(created_at))", self.operation_body(operation))
             self.assertIn("FROM public.schools_granttransitionevent", self.operation_body(operation))
+            body = self.operation_body(operation)
+            self.assertIn("v_source_version := public.jireh_amendment_scope(v_final.id,true)", body)
+            self.assertIn("d.applied_version=v_source_version", body)
+            self.assertIn("r.review_digest=p.review_digest", body)
+            self.assertIn("v_source_documents ? id::text", body)
+        self.assertIn("source_version=v_source_version", self.operation_body("tax_review_read"))
+        self.assertIn("p_reviewed_at<v_source_created", self.operation_body("tax_review_append"))
+        self.assertIn("NEW.reviewed_at<source_created", routine.body)
+
 
     def test_every_pin_covers_exact_emitted_body_names_properties_and_result(self):
         pins = restricted_sql.routine_pins()

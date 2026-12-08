@@ -402,9 +402,27 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
     if type(pack) is FictionalTaxIncomePack and any(unit.amendment_pending for unit in pack.units):
         _deny("tax_amendment_review_required")
     state = _effective(original, _key())
-    # Corrections and withdrawals require a distinct tax evidence review;
-    # never reuse the old comparison for a successor source.
-    if type(source_version) is not int or source_version != 1 or state["version"] != 1 or state["withdrawn"]:
+    # Only the current approved source may be reviewed. None is reserved for
+    # server-selected current-version routes, never a browser-supplied version.
+    if source_version is None:
+        source_version = state["version"]
+    if (type(source_version) is not int or source_version < 1
+            or source_version != state["version"] or state["withdrawn"]):
+        _deny("tax_wage_source_changed")
+    proposal, decision = state["source_proposal"], state["decision"]
+    if source_version == 1:
+        if proposal is not None or decision is not None:
+            _deny("tax_wage_source_changed")
+    elif (proposal is None or decision is None or decision.applied_version != source_version
+            or decision.submission_id != original.pk or decision.outcome != "APPROVED"
+            or decision.request.purpose != "CORRECTION_REQUEST"
+            or decision.request.submission_id != original.pk
+            or decision.request.withdrawn_at is not None
+            or decision.request.proposal_id != proposal.pk
+            or proposal.submission_id != original.pk or proposal.base_version != source_version - 1
+            or decision.request.base_version != proposal.base_version
+            or not compare_digest(decision.request.review_digest, proposal.review_digest)
+            or decision.request.actor_user_id == reviewer.pk):
         _deny("tax_wage_source_changed")
     _require_members(app, state["answers"], pack, user=reviewer)
     head = _policy_head(school_id, academic_year_id)
@@ -413,9 +431,16 @@ def _review_case(*, user, school_id, academic_year_id, application_id, source_ve
     policy = _policy(head.pk, school_id, academic_year_id)
     # Tax year is the fixed fixture period, not the questionnaire's reporting
     # year. No current-income or policy-eligibility inference is made here.
-    source_sha = sha256(canonical([original.review_digest,
-        sha256(bytes(original.questionnaire_ciphertext)).hexdigest(),
-        sha256(bytes(original.evidence_ciphertext)).hexdigest()])).hexdigest()
+    if source_version == 1:
+        # Preserve the existing original-source receipt identity byte-for-byte.
+        source_sha = sha256(canonical([original.review_digest,
+            sha256(bytes(original.questionnaire_ciphertext)).hexdigest(),
+            sha256(bytes(original.evidence_ciphertext)).hexdigest()])).hexdigest()
+    else:
+        source_sha = sha256(canonical(["fictional-tax-wage-corrected-source-v1",
+            str(original.pk), source_version, str(decision.pk), str(proposal.pk), proposal.review_digest,
+            sha256(bytes(proposal.answers_ciphertext)).hexdigest(),
+            sha256(bytes(proposal.evidence_ciphertext)).hexdigest()])).hexdigest()
     scope = TaxWageScope(school_id, app.household_id, academic_year_id, app.pk, original.pk,
                          source_version, source_sha, policy.policy_sha256, TAX_YEAR, pack.filing_member_ids)
     forms = _admit_documents(app, state, pack, scope)

@@ -90,6 +90,28 @@ class SyntheticTaxWageDocumentTests(TaxWageDocumentFixture, TestCase):
         with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_source_changed$"):
             self.read_case(source_version=2)
 
+    def test_approved_correction_requires_fresh_exact_source_confirmation(self):
+        original = self.read_case()
+        decision = self.amend()
+        self.assertEqual(decision.applied_version, 2)
+        current = self.read_case(source_version=2)
+        self.assertEqual(current, self.read_case(source_version=None))
+        self.assertEqual(current.scope.source_version, 2)
+        self.assertEqual(current.scope.submission_id, original.scope.submission_id)
+        self.assertNotEqual(current.scope.submission_sha256, original.scope.submission_sha256)
+        self.assertNotEqual(current.review_digest, original.review_digest)
+        self.assertEqual([form.source.document_id for form in current.forms],
+                         [form.source.document_id for form in original.forms])
+        with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_source_changed$"):
+            self.read_case()
+        with self.assertRaisesRegex(TaxWageReconciliationError, "^tax_wage_review_changed$"):
+            compare_submitted_tax_wages(**self.director_scope, source_version=2,
+                expected_review_digest=original.review_digest, confirmed=True)
+        result = compare_submitted_tax_wages(**self.director_scope, source_version=2,
+            expected_review_digest=current.review_digest, confirmed=True)
+        self.assertEqual(result.status, "MATCH")
+        self.assertFalse(result.authorizes_assessment)
+
     def test_confirmation_and_case_digest_checked(self):
         for change in ({"confirmed": False}, {"expected_review_digest": "0" * 64},
                        {"expected_review_digest": "\u00e9" * 64}, {"expected_review_digest": None}):

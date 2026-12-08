@@ -1380,7 +1380,7 @@ class SyntheticTaxWageReview(_SyntheticSubmittedAidRecord):
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=Q(source_version=1, tax_year=2025),
+            models.CheckConstraint(condition=Q(source_version__gte=1, tax_year=2025),
                                    name="jireh_tax_wage_review_source"),
         ]
 
