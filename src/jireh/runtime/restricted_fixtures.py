@@ -393,7 +393,12 @@ def fixture_settings(config):
 
     if not apps.models_ready:
         raise RuntimeConfigurationError("Restricted typed fixtures require loaded Django models")
-    loaded = _typed_manifest(config.fixture_manifest, config.fixture_scopes)
+    if config.durable_scope:
+        if config.fixture_scopes or config.fixture_manifest is not None:
+            raise RuntimeConfigurationError("Durable customer mode cannot load startup fixtures")
+        loaded = _LoadedFixtures((), None, False, None, (), False, False, False)
+    else:
+        loaded = _typed_manifest(config.fixture_manifest, config.fixture_scopes)
     # Always return a fresh registry: mutating live settings cannot alter the
     # immutable expected profile retained by the configuration guard.
     return {

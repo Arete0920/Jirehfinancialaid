@@ -22,7 +22,9 @@ from django.db.models import OuterRef, Q, Subquery
 from django.http import Http404
 from django.utils import timezone
 
-from jireh.runtime.customer_financial_policy import financial_school_allowed, financial_scope_allowed
+from jireh.runtime.customer_financial_policy import (
+    durable_scope_mode, financial_school_allowed, financial_scope_allowed, restrict_durable_financial_applications,
+)
 from jireh.schools.models import AcademicYear, HouseholdAccess, School, SchoolStaffAccess
 from jireh.schools.workspace_contributor_exception import contributor_review_pending
 
@@ -1647,7 +1649,16 @@ def read_school_aid_totals(*, user, school_id, academic_year_id):
     _actor(user, school_id)
     _year(school_id, academic_year_id)
     policy = _policy_head(school_id, academic_year_id)
-    rows = list(_latest(school_id, academic_year_id))
+    latest = _latest(school_id, academic_year_id)
+    if durable_scope_mode():
+        admitted = restrict_durable_financial_applications(AidApplication.objects.all(),
+            school_id=school_id, academic_year_id=academic_year_id)
+        # Budget checks must continue to include every commitment, including
+        # revoked scopes. Do not expose or misstate a partially admitted total.
+        if latest.exclude(submission__application_id__in=admitted.values("pk")).exists():
+            raise Http404()
+        latest = latest.filter(submission__application_id__in=admitted.values("pk"))
+    rows = list(latest)
     key, checked = _key(), set()
     for row in rows:
         _read_reason(row, key)

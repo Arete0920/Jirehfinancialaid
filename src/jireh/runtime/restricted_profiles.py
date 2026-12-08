@@ -31,6 +31,7 @@ def profile_settings(config):
     values = {name: False for name in (*_CUSTOMER, *_OPERATOR, *_FORBIDDEN)}
     values.update({
         "JIREH_RESTRICTED_CONFIG": config,
+        "JIREH_DURABLE_SYNTHETIC_SCOPE": config.durable_scope,
         "ROOT_URLCONF": URLCONFS[config.surface],
         "WSGI_APPLICATION": "jireh.runtime.restricted_wsgi.application" if config.surface == "customer"
                             else "jireh.runtime.restricted_operator_wsgi.application",

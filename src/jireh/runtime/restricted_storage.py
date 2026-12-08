@@ -54,12 +54,22 @@ def check_customer_dependencies(config):
     backend = build_restricted_document_backend(config)
     if backend.inspect(b"Jireh fictional readiness check\n")[1] is not True:
         raise PrivateDocumentStorageError("restricted_scanner_unavailable")
-    if not config.fixture_scopes:
-        raise PrivateDocumentStorageError("restricted_scope_unavailable")
-    # Until a scoped record exists only configuration, root and scanner are proven.
     # Never create a health object, or read another household to verify a key.
-    scope = reduce(or_, (Q(application__school_id=school, application__household_id=household,
-                          application__academic_year_id=year) for school, household, year in config.fixture_scopes))
+    if config.durable_scope:
+        from django.db.models import Exists, OuterRef
+        from .customer_financial_policy import live_durable_scope_records
+
+        records = live_durable_scope_records()
+        if not records.exists():
+            raise PrivateDocumentStorageError("restricted_scope_unavailable")
+        scope = Exists(records.filter(school_id=OuterRef("application__school_id"),
+            household_id=OuterRef("application__household_id"),
+            academic_year_id=OuterRef("application__academic_year_id")))
+    elif not config.fixture_scopes:
+        raise PrivateDocumentStorageError("restricted_scope_unavailable")
+    else:
+        scope = reduce(or_, (Q(application__school_id=school, application__household_id=household,
+                              application__academic_year_id=year) for school, household, year in config.fixture_scopes))
     document = FinancialDocument.objects.filter(scope, state=FinancialDocument.STATE_ACTIVE).order_by("pk").values(
         "object_key", "byte_count", "sha256").first()
     if document is not None:

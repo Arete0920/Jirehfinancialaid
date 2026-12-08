@@ -25,6 +25,10 @@ def nonprivileged_family_account(user):
 
 
 def family_session_eligible(user):
+    from .customer_financial_policy import durable_scope_mode, durable_family_admissions
+
+    if durable_scope_mode():
+        return nonprivileged_family_account(user) and durable_family_admissions(user.pk).exists()
     return (
         nonprivileged_family_account(user)
         and HouseholdAccess.objects.filter(

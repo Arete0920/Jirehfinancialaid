@@ -11,7 +11,8 @@ from django.conf import settings
 from django.http import JsonResponse
 from django.utils.cache import add_never_cache_headers
 
-from .restricted_config import RestrictedRuntimeConfig, SETTINGS_MODULES
+from .restricted_config import DURABLE_CUSTOMER_MODE, FIXTURE_MODE, RestrictedRuntimeConfig, SETTINGS_MODULES
+from .restricted_transition_contract import DURABLE_CUSTOMER_ROLE_PREFIX
 from .restricted_profiles import profile_settings
 
 
@@ -39,7 +40,14 @@ def restricted_profile_configured(surface):
             or module is None or os.environ.get("DJANGO_SETTINGS_MODULE") != module
             or settings.SETTINGS_MODULE != module
             or os.environ.get("JIREH_ENABLE_RUNTIME") != "1"
-            or os.environ.get("JIREH_RESTRICTED_ACCEPTANCE") != "FICTIONAL-DATA-ONLY"
+            or type(config.durable_scope) is not bool
+            or (config.durable_scope and (surface != "customer" or config.fixture_scopes
+                or config.fixture_manifest is not None
+                or any(name in os.environ for name in (
+                    "JIREH_RESTRICTED_FIXTURE_SCOPES", "JIREH_RESTRICTED_FIXTURES_FILE"))))
+            or config.durable_scope != config.runtime.db_user.startswith(DURABLE_CUSTOMER_ROLE_PREFIX)
+            or os.environ.get("JIREH_RESTRICTED_ACCEPTANCE") != (
+                DURABLE_CUSTOMER_MODE if config.durable_scope else FIXTURE_MODE)
             or any(os.environ.get(name) for name in (
                 "JIREH_POSTGRES_CI_ONLY", "JIREH_POSTGRES_CI_PASSWORD",
                 "JIREH_LOCAL_DEMO_ONLY", "JIREH_LOCAL_DEMO_DB"))):
