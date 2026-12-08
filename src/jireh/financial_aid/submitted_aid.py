@@ -218,8 +218,10 @@ def _restricted_residence_row(transitions, original, state, user):
         decoded = {name: (field.target_field if field.is_relation else field).to_python(values[name])
                    for name, field in fields.items()}
         row = SyntheticResidenceReview(**decoded)
+        amendment = state["decision"]
         if (row.submission_id != original.pk or row.source_version != state["version"]
-                or row.amendment_id is not None or row.created_at is None or row.updated_at is None
+                or row.amendment_id != (amendment.pk if amendment is not None else None)
+                or row.created_at is None or row.updated_at is None
                 or timezone.is_naive(row.created_at) or timezone.is_naive(row.updated_at)
                 or row.updated_at < row.created_at):
             raise ValueError()
@@ -254,7 +256,9 @@ def _residence_runtime_allowed(source_version):
 
     if not restricted_profile_requested():
         return _geographic_award_runtime_allowed()
-    return source_version == 1 and _restricted_client() is not None
+    # The journal admits only the current approved, non-withdrawn source.
+    # Admission of residence evidence does not admit a corrected assessment or award.
+    return type(source_version) is int and source_version >= 1 and _restricted_client() is not None
 
 
 def _reviewable_residence_source(user, school_id, year_id, application_id, source_version, key):
