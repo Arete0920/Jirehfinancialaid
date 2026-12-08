@@ -271,7 +271,8 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         from .submitted_aid import _geographic_award_runtime_allowed, _require_geographic_award_runtime
         from .submitted_aid_policy import GEOGRAPHIC_POLICY_SCHEMA
 
-        # Only the separately admitted original reference-tax policy is eligible.
+        # Only the separately admitted reference-tax policy is eligible; live
+        # source and receipt authority are independently verified by the journal.
         payload = {"schema": GEOGRAPHIC_POLICY_SCHEMA, "geographic": {"terms": {
             "version": "fictional-geographic-reference-tax-2025-line22-v1"}}}
         assessment = SimpleNamespace(source_version=1, policy=SimpleNamespace(policy_payload=payload))
@@ -282,8 +283,10 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
             with self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=True):
                 self.assertTrue(_geographic_award_runtime_allowed())
                 _require_geographic_award_runtime(assessment)
-                with self.assertRaises(Http404):
-                    _require_geographic_award_runtime(SimpleNamespace(source_version=2, policy=assessment.policy))
+                _require_geographic_award_runtime(SimpleNamespace(source_version=2, policy=assessment.policy))
+                for invalid in (0, -1, True, "2", None):
+                    with self.assertRaises(Http404):
+                        _require_geographic_award_runtime(SimpleNamespace(source_version=invalid, policy=assessment.policy))
                 with self.assertRaises(Http404):
                     _require_geographic_award_runtime(SimpleNamespace(source_version=1,
                         policy=SimpleNamespace(policy_payload={"schema": GEOGRAPHIC_POLICY_SCHEMA})))
@@ -3262,7 +3265,7 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
             family_scope = dict(user=submitted.actor_user, school_id=director_scope["school_id"],
                 household_id=submitted.application.household_id, academic_year_id=director_scope["academic_year_id"])
             with self.actual_customer(key):
-                record_submitted_residence_review(**director_scope, action_id=uuid4(), source_version=1,
+                first_residence = record_submitted_residence_review(**director_scope, action_id=uuid4(), source_version=1,
                     source_digest=submitted.review_digest, document_id=residence_document.pk, confirmed=True)
                 case = read_submitted_tax_wage_case(**director_scope, source_version=1)
                 receipt = record_submitted_tax_wage_review(**director_scope, source_version=1, action_id=uuid4(),
@@ -3366,6 +3369,93 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
                 self.assertEqual(SyntheticSubmittedAssessment.objects.filter(submission=submitted).count(), 1)
                 self.assertEqual(SyntheticStudentAidDecision.objects.filter(submission=submitted).count(), 1)
                 self.assertEqual(SyntheticStudentAidDecisionAudit.objects.filter(decision__submission=submitted).count(), 1)
+
+                # A reviewed wage correction invalidates original evidence
+                # receipts and the award's current assessment.
+                from .submitted_aid import _effective, prepare_submitted_geographic_tax_basis
+                from .submitted_geographic_policy import geographic_monetary_source_digest
+                from .tax_wage_reconciliation import TaxWageReconciliationError
+                from jireh.runtime import restricted_transition_client as transitions
+
+                self.fixture["director_a"].user_permissions.add(Permission.objects.get(
+                    content_type__app_label="financial_aid", content_type__model="syntheticamendmentdecision",
+                    codename="review_synthetic_submission_amendment"))
+                with self.actual_customer(key), self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=True):
+                    proposal, amendment = SubmittedAidTests._exercise_restricted_detailed_correction(
+                        self, director_scope, submitted, residence_document, key)
+                    self.assertEqual(amendment.applied_version, 2)
+                    self.assertFalse(read_submitted_assessment(**director_scope, assessment_id=saved.pk)["current"])
+                    self.assertEqual(read_family_aid_decisions(**family_scope)["approved_total_cents"], 40000)
+                    with self.assertRaises(SubmittedAidError):
+                        record_student_bucket_decision(**(award_args | {"action_id": uuid4(), "expected_revision": 1}))
+                    with self.assertRaises(SubmittedAidError):
+                        preview_submitted_geographic_assessment(**args)
+                    with self.assertRaises(TaxWageReconciliationError):
+                        read_submitted_tax_wage_case(**director_scope, source_version=1)
+                    current_residence = record_submitted_residence_review(**director_scope, action_id=uuid4(),
+                        source_version=2, source_digest=proposal.review_digest,
+                        document_id=residence_document.pk, confirmed=True)
+                    current_case = read_submitted_tax_wage_case(**director_scope, source_version=2)
+                    with self.assertRaises(TaxWageReconciliationError):
+                        record_submitted_tax_wage_review(**director_scope, source_version=2, action_id=uuid4(),
+                            expected_review_digest=case.review_digest, confirmed=True)
+                    current_tax = record_submitted_tax_wage_review(**director_scope, source_version=2, action_id=uuid4(),
+                        expected_review_digest=current_case.review_digest, confirmed=True)
+                    self.assertNotEqual(current_tax.receipt_id, receipt.receipt_id)
+                    basis_args = dict(director_scope, source_version=2, policy_id=policy.pk,
+                                      receipt_id=current_tax.receipt_id)
+                    with self.assertRaises((SubmittedAidError, Http404)):
+                        prepare_submitted_geographic_tax_basis(**(basis_args | {"receipt_id": receipt.receipt_id}))
+                    basis = prepare_submitted_geographic_tax_basis(**basis_args)
+                    self.assertEqual((basis.income_cents, basis.taxes[0].annual_cents), (8600100, 240000))
+                # The approved 10% marginal contribution: +100 cents income
+                # gives +10 cents contribution and -10 cents unmet tuition.
+                now = timezone.now()
+                state = _effective(submitted, key)
+                fixture = replace(self.aid_fixture, fixture_id=uuid4(), fixture_revision=2, source_version=2,
+                    context_source_id=uuid4(), context_source_revision=2, context_observed_at=now,
+                    context_verified_at=now, students=tuple(replace(student, allocated_need_cents=983195,
+                        buckets=tuple(replace(row, source_id=uuid4(), source_revision=2, bound_submission_version=2,
+                            observed_at=now, verified_at=now) for row in student.buckets))
+                        for student in self.aid_fixture.students))
+                source_sha = geographic_monetary_source_digest(payload=policy.policy_payload, fixture=fixture,
+                    evidence=state, plan=policy.plan.as_plan(), basis=basis,
+                    residence_review_sha256=current_residence.evidence_authenticator)
+                fixture = replace(fixture, students=tuple(replace(student, buckets=tuple(
+                    replace(row, source_sha256=source_sha, document_ids=basis.document_ids)
+                    if row.bucket == "need" else row for row in student.buckets)) for student in fixture.students))
+                self.use_fixture(fixture)
+                corrected_args = args | {"expected_source_version": 2, "fixture_id": fixture.fixture_id,
+                    "expected_fixture_revision": fixture.fixture_revision, "expected_fixture_digest": fixture_digest(fixture),
+                    "monetary_basis": basis}
+                with self.actual_customer(key), self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=True):
+                    need = preview_submitted_geographic_need(**corrected_args)
+                    self.assertEqual(need.unmet_tuition_cents, 1966390)
+                    self.assertTrue(preview_submitted_geographic_assessment(**corrected_args).result["ready"])
+                    self.assertTrue(read_director_aid_decisions(**director_scope)["can_assess"])
+                    corrected = record_submitted_assessment(**corrected_args, action_id=uuid4())
+                    self.assertEqual((corrected.source_version, corrected.source_decision_id), (2, amendment.pk))
+                    self.assertTrue(read_submitted_assessment(**director_scope, assessment_id=corrected.pk)["current"])
+                    journal_args = dict(assessment_id=corrected.pk, action_id=corrected.action_id,
+                        actor_id=corrected.actor_user_id, submission_id=submitted.pk, expected_source_version=2,
+                        policy_id=corrected.policy_id, fixture_id=corrected.fixture_id,
+                        fixture_revision=corrected.fixture_revision, assessed_at=corrected.assessed_at,
+                        valid_until=corrected.valid_until, evidence_ciphertext=bytes(corrected.evidence_ciphertext),
+                        result_payload=corrected.result_payload, residence_receipt_id=current_residence.pk,
+                        tax_receipt_id=current_tax.receipt_id, tax_confirmation_digest=current_case.review_digest)
+                    for invalid in ({"residence_receipt_id": first_residence.pk}, {"tax_receipt_id": receipt.receipt_id},
+                                    {"tax_confirmation_digest": case.review_digest}, {"expected_source_version": 1}):
+                        with self.subTest(invalid=invalid), self.assertRaises(IntegrityError), transaction.atomic():
+                            transitions.geographic_assessment_append(**(journal_args | invalid))
+                    adjustment = record_student_bucket_decision(**(award_args | {"action_id": uuid4(),
+                        "assessment_id": corrected.pk, "expected_revision": 1, "amount_cents": 50000}))
+                    self.assertEqual(adjustment.supersedes_id, award.pk)
+                    self.assertEqual(adjustment.audit.metadata["school_allocated_cents"], 50000)
+                    self.assertEqual(read_family_aid_decisions(**family_scope)["approved_total_cents"], 50000)
+                self.assertEqual(SyntheticResidenceReview.objects.filter(submission=submitted).count(), 2)
+                self.assertEqual(SyntheticTaxWageReview.objects.filter(submission=submitted).count(), 2)
+                self.assertEqual(SyntheticSubmittedAssessment.objects.filter(submission=submitted).count(), 2)
+                self.assertEqual(SyntheticStudentAidDecisionAudit.objects.filter(decision__submission=submitted).count(), 2)
 
             SubmittedAidTests._exercise_reference_tax_assessment(self, director_scope, family_scope, submitted,
                 policy, key, receipt, preview_check=preview_and_record)

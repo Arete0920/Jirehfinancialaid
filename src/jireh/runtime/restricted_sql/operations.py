@@ -903,11 +903,14 @@ _GEOGRAPHIC_ASSESSMENT_SCOPE = r"""
        OR p_valid_until > ((v_policy.policy_payload->'geographic'->'terms'->>'effective_until')::date::timestamp
                             AT TIME ZONE 'UTC')
        OR NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticresidencereview r
-           WHERE r.id=p_residence_receipt_id AND r.created_at<=p_assessed_at
-             AND r.effective_on<=(p_assessed_at AT TIME ZONE 'UTC')::date)
+           WHERE r.id=p_residence_receipt_id AND r.submission_id=v_final.id
+             AND r.source_version=v_source_version AND r.amendment_id IS NOT DISTINCT FROM v_source_decision
+             AND r.created_at<=p_assessed_at AND r.effective_on<=(p_assessed_at AT TIME ZONE 'UTC')::date)
        OR NOT EXISTS (SELECT 1 FROM public.financial_aid_synthetictaxwagereview r
-           WHERE r.id=p_tax_receipt_id AND r.reviewed_at<=p_assessed_at)
-       OR public.jireh_restricted_residence_review_read_v1(p_actor_id,v_final.id,1)
+           WHERE r.id=p_tax_receipt_id AND r.submission_id=v_final.id AND r.policy_id=v_policy.id
+             AND r.source_version=v_source_version AND r.reviewer_id=p_actor_id
+             AND r.reviewer_grant_id=v_grant AND r.reviewed_at<=p_assessed_at)
+       OR public.jireh_restricted_residence_review_read_v1(p_actor_id,v_final.id,v_source_version)
           ->'receipt'->>'id' IS DISTINCT FROM p_residence_receipt_id::text
        OR public.jireh_restricted_tax_review_read_v1(p_actor_id,v_final.id,v_policy.id,p_tax_confirmation_digest)
           ->'receipt'->>'id' IS DISTINCT FROM p_tax_receipt_id::text THEN
@@ -922,7 +925,7 @@ OPERATIONS.append(operation("geographic_assessment_append", (*_ASSESSMENT_ARGUME
         "v_policy.policy_payload->>'schema' IS DISTINCT FROM 'synthetic-submitted-aid-policy-v4'\n"
         "       OR v_policy.policy_payload->'geographic'->'terms'->>'version' "
         "IS DISTINCT FROM 'fictional-geographic-reference-tax-2025-line22-v1'\n"
-        "       OR v_source_version IS DISTINCT FROM 1").replace(_ASSESSMENT_EVIDENCE_SHA,
+        "       OR v_source_version IS NULL OR v_source_version<1").replace(_ASSESSMENT_EVIDENCE_SHA,
         _GEOGRAPHIC_ASSESSMENT_SCOPE + _ASSESSMENT_EVIDENCE_SHA)))
 
 OPERATIONS.append(operation("student_decide", (
@@ -1023,7 +1026,7 @@ END;
 
 # Keep the established student_decide contract legacy-only. Geographic decisions
 # reuse its exact slot, retry, amount and audit machinery with an independently
-# checked original-source, reference-tax evidence boundary.
+# checked current-source, reference-tax evidence boundary.
 _STUDENT_DECISION = OPERATIONS[-1]
 if _STUDENT_DECISION.name != "jireh_restricted_student_decide_v1":
     raise ValueError("Restricted student decision source unavailable")
@@ -1031,13 +1034,14 @@ if _STUDENT_DECISION.name != "jireh_restricted_student_decide_v1":
 _GEOGRAPHIC_DECISION_POLICY = """v_policy.policy_payload->>'schema' IN ('synthetic-submitted-aid-policy-v3','synthetic-submitted-aid-policy-v4')"""
 _GEOGRAPHIC_DECISION_SCOPE = r"""
     IF v_release IS DISTINCT FROM true THEN
-        IF v_base IS DISTINCT FROM 1
+        IF v_base IS DISTINCT FROM v_assessment.source_version
            OR p_residence_authenticator IS NULL OR p_residence_authenticator !~ '^[0-9a-f]{64}$'
            OR p_tax_receipt_id IS NULL OR p_tax_confirmation_digest IS NULL
            OR NOT public.jireh_sub_aid_authority(v_assessment.actor_user_id,v_assessment.actor_grant_id,
                                                 v_app.school_id,'assess_synthetic_submitted_aid')
            OR NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticresidencereview r
-                WHERE r.submission_id=v_final.id AND r.source_version=1
+                WHERE r.submission_id=v_final.id AND r.source_version=v_assessment.source_version
+                  AND r.amendment_id IS NOT DISTINCT FROM v_assessment.source_decision_id
                   AND r.evidence_authenticator=p_residence_authenticator
                   AND r.created_at<=v_assessment.assessed_at
                   AND r.effective_on<=(v_assessment.assessed_at AT TIME ZONE 'UTC')::date
@@ -1047,8 +1051,10 @@ _GEOGRAPHIC_DECISION_SCOPE = r"""
                   AND public.jireh_sub_aid_authority(r.reviewer_id,r.reviewer_grant_id,v_app.school_id,
                                                      'assess_synthetic_submitted_aid'))
            OR NOT EXISTS (SELECT 1 FROM public.financial_aid_synthetictaxwagereview r
-                WHERE r.id=p_tax_receipt_id AND r.reviewed_at<=v_assessment.assessed_at)
-           OR public.jireh_restricted_residence_review_read_v1(v_assessment.actor_user_id,v_final.id,1)
+                WHERE r.id=p_tax_receipt_id AND r.submission_id=v_final.id AND r.policy_id=v_policy.id
+                  AND r.source_version=v_assessment.source_version AND r.reviewer_id=v_assessment.actor_user_id
+                  AND r.reviewer_grant_id=v_assessment.actor_grant_id AND r.reviewed_at<=v_assessment.assessed_at)
+           OR public.jireh_restricted_residence_review_read_v1(v_assessment.actor_user_id,v_final.id,v_assessment.source_version)
                 ->'receipt'->>'evidence_authenticator' IS DISTINCT FROM p_residence_authenticator
            OR public.jireh_restricted_tax_review_read_v1(v_assessment.actor_user_id,v_final.id,v_policy.id,
                 p_tax_confirmation_digest)->'receipt'->>'id' IS DISTINCT FROM p_tax_receipt_id::text THEN
@@ -1065,7 +1071,7 @@ def _geographic_decision_body():
          "v_policy.policy_payload->>'schema' IS DISTINCT FROM 'synthetic-submitted-aid-policy-v4'\n"
          "       OR v_policy.policy_payload->'geographic'->'terms'->>'version' "
          "IS DISTINCT FROM 'fictional-geographic-reference-tax-2025-line22-v1'\n"
-         "       OR v_assessment.source_version IS DISTINCT FROM 1\n"
+         "       OR v_assessment.source_version IS NULL OR v_assessment.source_version<1\n"
          "       OR v_assessment.result_payload->>'schema' IS DISTINCT FROM 'synthetic-submitted-assessment-v4'"),
         ("        RETURN v_retry.id;", "        SELECT audit.metadata->'release'='true'::jsonb INTO v_release\n"
          "          FROM public.financial_aid_syntheticstudentaiddecisionaudit audit WHERE audit.decision_id=v_retry.id;\n"
