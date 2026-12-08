@@ -26,6 +26,7 @@ from jireh.schools.models import (
     FictionalContributorDecision, FictionalContributorException, Household, HouseholdAccess, Student,
 )
 from jireh.schools.services import link_student_to_household
+from jireh.runtime.customer_financial_policy import financial_school_allowed, financial_scope_allowed
 from .annual_school_plan import FICTIONAL_15145_PLAN
 from .school_plan_revisions import record_fictional_school_plan
 from . import test_customer_portal as portal
@@ -704,6 +705,48 @@ class CustomerFinancialPortalTests(TransactionTestCase):
         self.assertEqual(self.form("prepayment_handoff", handoff).status_code, 302)
         self.assertEqual(SyntheticPrepaymentHandoff.objects.count(), 1)
         self.assertFalse(SyntheticAidSubmission.objects.exists())
+
+    def test_financial_admission_uses_current_durable_tenant_identity(self):
+        self.assertTrue(financial_scope_allowed(*self.scope))
+        self.assertTrue(financial_school_allowed(self.school.pk, self.year.pk))
+        self.assertTrue(financial_school_allowed(self.school.pk))
+        self.assertFalse(financial_school_allowed(self.other_school.pk))
+        self.assertFalse(financial_school_allowed(self.school.pk, self.other_year.pk))
+        other = Household.objects.create(school=self.school, name="Unadmitted fictional family")
+        HouseholdAccess.objects.create(user=self.parent, household=other)
+        other_scope = (self.school.pk, other.pk, self.year.pk)
+        self.assertFalse(financial_scope_allowed(*other_scope))
+        with self.settings(JIREH_FINANCIAL_FIXTURE_SCOPES=(self.scope, other_scope)):
+            self.assertTrue(financial_scope_allowed(*other_scope))
+            Household.objects.filter(pk=self.household.pk).update(is_active=False)
+            self.assertFalse(financial_scope_allowed(*self.scope))
+            self.assertTrue(financial_school_allowed(self.school.pk, self.year.pk))
+        self.assertFalse(financial_school_allowed(self.school.pk, self.year.pk))
+        self.assertEqual(self.get(self.client, self.url("questionnaire")).status_code, 404)
+        Household.objects.filter(pk=self.household.pk).update(is_active=True)
+        self.assertTrue(financial_scope_allowed(*self.scope))
+        self.school.is_active = False
+        self.school.save(update_fields=["is_active", "updated_at"])
+        self.assertFalse(financial_scope_allowed(*self.scope))
+        self.assertFalse(financial_school_allowed(self.school.pk))
+
+    def test_configured_stale_and_cross_school_financial_scopes_fail_closed(self):
+        invalid = (
+            (self.school.pk, uuid4(), self.year.pk),
+            (self.school.pk, self.other_household.pk, self.year.pk),
+            (self.school.pk, self.household.pk, self.other_year.pk),
+            (self.school.pk, self.household.pk, uuid4()),
+        )
+        for scope in invalid:
+            with self.subTest(scope=scope), self.settings(JIREH_FINANCIAL_FIXTURE_SCOPES=(scope,)):
+                self.assertFalse(financial_scope_allowed(*scope))
+                self.assertFalse(financial_school_allowed(scope[0]))
+                self.assertFalse(financial_school_allowed(scope[0], scope[2]))
+        self.assertFalse(financial_scope_allowed(str(self.school.pk), self.household.pk, self.year.pk))
+        self.assertFalse(financial_school_allowed(self.school.pk, "invalid"))
+        with self.settings(JIREH_CUSTOMER_FINANCIAL_ACCEPTANCE=False):
+            self.assertFalse(financial_scope_allowed(*self.scope))
+            self.assertFalse(financial_school_allowed(self.school.pk))
 
     def test_exact_scope_roles_revocation_and_profile_boundaries(self):
         for name in ("questionnaire", "documents", "review"):

@@ -22,7 +22,7 @@ from django.db.models import OuterRef, Q, Subquery
 from django.http import Http404
 from django.utils import timezone
 
-from jireh.runtime.customer_financial_policy import financial_scope_allowed
+from jireh.runtime.customer_financial_policy import financial_school_allowed, financial_scope_allowed
 from jireh.schools.models import AcademicYear, HouseholdAccess, School, SchoolStaffAccess
 from jireh.schools.workspace_contributor_exception import contributor_review_pending
 
@@ -142,9 +142,7 @@ def _actor(user, school_id, permission=None):
 
 
 def _year(school_id, year_id):
-    scopes = getattr(settings, "JIREH_FINANCIAL_FIXTURE_SCOPES", ())
-    if type(scopes) is not tuple or not any(type(scope) is tuple and len(scope) == 3
-            and scope[0] == school_id and scope[2] == year_id and financial_scope_allowed(*scope) for scope in scopes):
+    if not financial_school_allowed(school_id, year_id):
         raise Http404()
     year = AcademicYear.objects.select_for_update().filter(pk=year_id, school_id=school_id).first()
     if year is None:
