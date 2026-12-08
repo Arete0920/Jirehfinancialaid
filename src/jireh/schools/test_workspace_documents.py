@@ -1,9 +1,9 @@
 """Disposable HTTPS acceptance for actual selected fictional PDF bytes."""
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
-from django.test import Client, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
 from jireh.financial_aid.models import AidApplication, FinancialDocument, FinancialDocumentEvent
@@ -15,6 +15,51 @@ from .demo_seed import seed_synthetic_browser_demo
 from .grant_admin import revoke_household_access
 from .models import Household, HouseholdAccess, Student
 from .services import link_student_to_household
+from .workspace_documents import _selected_bytes
+
+
+class BoundedDocumentBodyTests(SimpleTestCase):
+    def request(self, length, data, media="application/pdf"):
+        return Mock(META={"CONTENT_LENGTH": length}, content_type=media,
+                    read=Mock(return_value=data))
+
+    def test_trusted_limit_not_fixed_header_width(self):
+        # The helper only bounds bytes. It does not certify PDF contents or
+        # authorize a document or change the fictional endpoint's 4 KiB policy.
+        data = b"%PDF-1.4\n" + b"x" * 10000 + b"\n%%EOF\n"
+        request = self.request(str(len(data)), data)
+        self.assertEqual(_selected_bytes(request, maximum_bytes=len(data)), data)
+        request.read.assert_called_once_with(len(data) + 1)
+        request = self.request(str(len(data)), data)
+        with self.assertRaisesRegex(ValueError, "invalid_body"):
+            _selected_bytes(request, maximum_bytes=4096)
+        request.read.assert_not_called()
+
+    def test_invalid_policy_or_length_refused_before_read(self):
+        for limit in (None, True, 0, -1, 20 * 1024 * 1024 + 1, "4096"):
+            with self.subTest(limit=limit):
+                request = self.request("4", b"test")
+                with self.assertRaisesRegex(ValueError, "invalid_body"):
+                    _selected_bytes(request, maximum_bytes=limit)
+                request.read.assert_not_called()
+        for length in (None, 4, "", "0", "-1", "4.0", " 4", "４", "4097", "9" * 1000):
+            with self.subTest(length=length):
+                request = self.request(length, b"test")
+                with self.assertRaisesRegex(ValueError, "invalid_body"):
+                    _selected_bytes(request, maximum_bytes=4096)
+                request.read.assert_not_called()
+        request = self.request("4", b"test", media="text/plain")
+        with self.assertRaisesRegex(ValueError, "invalid_body"):
+            _selected_bytes(request, maximum_bytes=4096)
+        request.read.assert_not_called()
+
+    def test_short_overlong_or_nonbyte_body_refused(self):
+        for data in (b"abc", b"abcde", "abcd", bytearray(b"abcd")):
+            with self.subTest(data=data):
+                request = self.request("4", data)
+                with self.assertRaisesRegex(ValueError, "invalid_body"):
+                    _selected_bytes(request, maximum_bytes=4096)
+                request.read.assert_called_once_with(5)
 
 
 @override_settings(
