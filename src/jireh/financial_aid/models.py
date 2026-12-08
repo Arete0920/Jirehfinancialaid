@@ -426,6 +426,14 @@ class SyntheticAidOffer(UUIDStampedModel):
         raise ValidationError("Synthetic offered aid cannot be deleted.")
 
 
+def _live_synthetic_admission(scope_id):
+    return SyntheticFinancialScopeAdmission.objects.filter(
+        pk=scope_id, revoked_at__isnull=True, school__is_active=True,
+        household__is_active=True, household__school_id=models.F("school_id"),
+        academic_year__school_id=models.F("school_id"),
+    ).values("school_id", "household_id", "academic_year_id").first()
+
+
 class SyntheticSupportingDocumentAdmission(GrantImmutableBinding, UUIDStampedModel):
     """Trusted, independently issued fictional supporting-PDF authorization.
 
@@ -464,11 +472,7 @@ class SyntheticSupportingDocumentAdmission(GrantImmutableBinding, UUIDStampedMod
         if self._state.adding:
             if self.revoked_at is not None:
                 raise ValidationError("An admission receipt must start unrevoked.")
-            admission = SyntheticFinancialScopeAdmission.objects.filter(
-                pk=self.scope_id, revoked_at__isnull=True, school__is_active=True,
-                household__is_active=True, household__school_id=models.F("school_id"),
-                academic_year__school_id=models.F("school_id"),
-            ).values("school_id", "household_id", "academic_year_id").first()
+            admission = _live_synthetic_admission(self.scope_id)
             if admission is None or not AidApplication.objects.filter(
                     pk=self.application_id, status=AidApplication.STATUS_DRAFT, **admission).exists():
                 raise ValidationError("Supporting document authorization scope unavailable.")
@@ -1620,11 +1624,7 @@ class SyntheticContributorGrant(GrantImmutableBinding, UUIDStampedModel):
             return
         if self.revoked_at is not None or self.expires_at <= timezone.now():
             raise ValidationError("Contributor grant must start current and unrevoked.")
-        admission = SyntheticFinancialScopeAdmission.objects.filter(
-            pk=self.scope_id, revoked_at__isnull=True, school__is_active=True,
-            household__is_active=True, household__school_id=models.F("school_id"),
-            academic_year__school_id=models.F("school_id"),
-        ).values("school_id", "household_id", "academic_year_id").first()
+        admission = _live_synthetic_admission(self.scope_id)
         actor = get_user_model().objects.filter(pk=self.user_id).first()
         if (admission is None or actor is None or not nonprivileged_family_account(actor)
                 or HouseholdAccess.objects.filter(user_id=self.user_id,

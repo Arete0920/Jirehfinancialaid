@@ -1362,6 +1362,13 @@ OPERATIONS.append(operation("tax_review_append", (
 END;
 """))
 
+_DURABLE_CURRENT_CONTRIBUTOR_SCOPE = r"""EXISTS (SELECT 1 FROM public.schools_syntheticfinancialscopeadmission admission
+        WHERE admission.school_id=v_app.school_id AND admission.household_id=v_app.household_id
+          AND admission.academic_year_id=v_app.academic_year_id AND admission.revoked_at IS NULL)"""
+_DURABLE_CONTRIBUTOR_EVIDENCE_MATCH = r"""g.application_id=e.application_id AND g.id=e.grant_id
+              AND g.user_id=e.actor_user_id AND g.member_id=e.member_id
+              AND g.questionnaire_revision=e.questionnaire_revision AND g.binding_sha256=e.grant_sha256"""
+
 _PRIVATE_REVIEW_ARGUMENTS = (("p_actor_id", "integer"), ("p_application_id", "uuid"))
 _PRIVATE_REVIEW_SCOPE = r"""
     SELECT * INTO v_app FROM public.financial_aid_aidapplication WHERE id=p_application_id;
@@ -1388,13 +1395,9 @@ _PRIVATE_EVIDENCE_CURRENT = r"""
 """
 _PRIVATE_EVIDENCE_CURRENT += r"""
     AND (NOT (pg_catalog.left(SESSION_USER::text,23)='jireh_durable_customer_') OR (
-        EXISTS (SELECT 1 FROM public.schools_syntheticfinancialscopeadmission admission
-        WHERE admission.school_id=v_app.school_id AND admission.household_id=v_app.household_id
-          AND admission.academic_year_id=v_app.academic_year_id AND admission.revoked_at IS NULL)
+        """ + _DURABLE_CURRENT_CONTRIBUTOR_SCOPE + r"""
         AND EXISTS (SELECT 1 FROM public.financial_aid_syntheticcontributorgrant g
-            WHERE g.application_id=e.application_id AND g.id=e.grant_id
-              AND g.user_id=e.actor_user_id AND g.member_id=e.member_id
-              AND g.questionnaire_revision=e.questionnaire_revision AND g.binding_sha256=e.grant_sha256
+            WHERE """ + _DURABLE_CONTRIBUTOR_EVIDENCE_MATCH + r"""
               AND g.revoked_at IS NULL AND g.expires_at>pg_catalog.clock_timestamp())))
 """
 _PRIVATE_REVIEW_MATCH = r"""
@@ -1544,9 +1547,7 @@ _COLLECTION_SCOPE = r"""
 # Validate the migration-owned grant after the existing school-first lock.
 _COLLECTION_SCOPE += r"""
     IF pg_catalog.left(SESSION_USER::text,23)='jireh_durable_customer_'
-       AND (NOT EXISTS (SELECT 1 FROM public.schools_syntheticfinancialscopeadmission admission
-        WHERE admission.school_id=v_app.school_id AND admission.household_id=v_app.household_id
-          AND admission.academic_year_id=v_app.academic_year_id AND admission.revoked_at IS NULL)
+       AND (NOT """ + _DURABLE_CURRENT_CONTRIBUTOR_SCOPE + r"""
             OR NOT EXISTS (
                 SELECT 1 FROM public.financial_aid_syntheticcontributorgrant g
                 WHERE g.application_id=v_app.id AND g.id=p_grant_id
@@ -1638,9 +1639,7 @@ _RECONCILIATION_BASIS = r"""
               AND (NOT (pg_catalog.left(SESSION_USER::text,23)='jireh_durable_customer_') OR (
                   e.questionnaire_revision=v_q.revision
                   AND EXISTS (SELECT 1 FROM public.financial_aid_syntheticcontributorgrant g
-                      WHERE g.application_id=e.application_id AND g.id=e.grant_id
-              AND g.user_id=e.actor_user_id AND g.member_id=e.member_id
-              AND g.questionnaire_revision=e.questionnaire_revision AND g.binding_sha256=e.grant_sha256
+                      WHERE """ + _DURABLE_CONTRIBUTOR_EVIDENCE_MATCH + r"""
               AND g.revoked_at IS NULL AND g.expires_at>pg_catalog.clock_timestamp())))
         ), verified AS (
             SELECT e.id,r.id AS review_id,r.evidence_sha256
@@ -1685,9 +1684,7 @@ _RECONCILIATION_BASIS = r"""
         END IF;
         IF v_count BETWEEN 1 AND 100 AND v_count=v_valid AND v_policies=1
            AND (NOT (pg_catalog.left(SESSION_USER::text,23)='jireh_durable_customer_') OR (
-                EXISTS (SELECT 1 FROM public.schools_syntheticfinancialscopeadmission admission
-        WHERE admission.school_id=v_app.school_id AND admission.household_id=v_app.household_id
-          AND admission.academic_year_id=v_app.academic_year_id AND admission.revoked_at IS NULL)
+                """ + _DURABLE_CURRENT_CONTRIBUTOR_SCOPE + r"""
                 AND v_grant_expiry IS NOT NULL
                 AND v_count=(SELECT count(DISTINCT g.member_id)
                     FROM public.financial_aid_syntheticcontributorgrant g WHERE g.application_id=v_app.id)
@@ -1696,9 +1693,7 @@ _RECONCILIATION_BASIS = r"""
                 AND NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticcontributorevidence e
                     WHERE e.application_id=v_app.id AND NOT EXISTS (
                         SELECT 1 FROM public.financial_aid_syntheticcontributorgrant g
-                        WHERE g.application_id=e.application_id AND g.id=e.grant_id
-              AND g.user_id=e.actor_user_id AND g.member_id=e.member_id
-              AND g.questionnaire_revision=e.questionnaire_revision AND g.binding_sha256=e.grant_sha256))
+                        WHERE """ + _DURABLE_CONTRIBUTOR_EVIDENCE_MATCH + r"""))
            ))
            AND NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticfinalsubmission f
                 WHERE f.application_id=v_app.id AND (f.questionnaire_id IS DISTINCT FROM v_q.id
