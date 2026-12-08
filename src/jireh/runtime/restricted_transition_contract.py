@@ -150,7 +150,7 @@ PROTECTED_TABLES = (*tuple("financial_aid_" + name for name in (
     "fictionalneeddecision", "fictionalincomeevidencereview", "syntheticpaymentevent", "syntheticintakewindow",
 )), "schools_fictionalcontributordecision", "schools_granttransitionevent",
     "schools_syntheticfinancialscopeadmission", "financial_aid_syntheticsupportingdocumentadmission",
-    "financial_aid_syntheticcontributorgrant")
+    "financial_aid_syntheticcontributorgrant", "financial_aid_synthetictaxpackadmission")
 
 
 def _trigger(table, routine, *, name=None, trigger_type=31, deferred=False, update_columns=()):
@@ -194,6 +194,10 @@ CORE_TRIGGERS = (
 # binding metadata is inventoried, without claiming a new routine-body pin or
 # rewriting their implementation as part of the transition installer.
 BASELINE_TRIGGER_SOURCES = (
+    (_trigger("financial_aid_synthetictaxpackadmission", "jireh_tax_pack_admission_guard"),
+        "src/jireh/financial_aid/migrations/0038_durable_tax_pack.py"),
+    (_trigger("financial_aid_financialdocument", "jireh_durable_tax_document_guard", trigger_type=7),
+        "src/jireh/financial_aid/migrations/0038_durable_tax_pack.py"),
     (_trigger("financial_aid_syntheticcontributorgrant", "jireh_durable_contributor_grant_guard"),
         "src/jireh/financial_aid/migrations/0037_durable_contributor_grant.py"),
     (_trigger("financial_aid_syntheticsupportingdocumentadmission", "jireh_supporting_document_admission_guard"),

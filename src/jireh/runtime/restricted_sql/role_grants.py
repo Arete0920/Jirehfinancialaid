@@ -67,6 +67,7 @@ _COMMON = {
 }
 
 CUSTOMER = {
+    "financial_aid_synthetictaxpackadmission": TableGrant(purpose="Read encrypted synthetic tax pack; no issuance or revocation."),
     **_COMMON,
     "schools_restrictedcustomersession": _SESSION,
     "schools_syntheticfinancialscopeadmission": TableGrant(purpose="Read migration-owned synthetic scope receipts; no issuance or revocation."),
@@ -156,6 +157,8 @@ OPERATOR = {
 }
 
 JOURNAL_OWNER = {
+    "financial_aid_synthetictaxpackadmission": TableGrant(select=_columns("application_id inventory revoked_at"),
+        purpose="Check exact tax inventory without accessing encrypted contents."),
     "financial_aid_syntheticcontributorgrant": TableGrant(
         select=_columns("id application_id user_id member_id questionnaire_revision expires_at binding_sha256 revoked_at"),
         purpose="Independently verify current contributor grant; no issuance or revocation."),

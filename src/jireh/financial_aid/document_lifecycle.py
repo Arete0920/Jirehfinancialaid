@@ -185,6 +185,11 @@ def create_synthetic_document(
     if durable_scope_mode() and category == SUPPORTING_DOCUMENT_CATEGORY:
         if not supporting_document_matches(data, supporting_document_authorizations(application)):
             raise Http404("Document authorization not found.")
+    if durable_scope_mode():
+        from .synthetic_tax_wage_documents import CATEGORY, _case_pack, _forms
+
+        if category == CATEGORY and not any(data == form.data for form in _forms(_case_pack(application))):
+            raise Http404("Tax document authorization not found.")
     existing = FinancialDocument.objects.for_school(application.school_id).filter(
         application=application, request_key=requested,
     ).first()
