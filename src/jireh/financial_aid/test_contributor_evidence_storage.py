@@ -911,5 +911,9 @@ class DurableContributorJournalDenialTests(RestrictedPostgresLoginMixin, Private
             with self.assertRaises(Http404):
                 read_private_contributor_evidence(**self.access)
             self.assertTrue(independent_contributor_review_required(self.private_draft, user=parent))
-            self.assertIsNone(transitions.private_contributor_reconciliation_current(actor_id=parent.pk,
-                application_id=self.private_draft.pk, registry_sha256=None))
+            # NULL is reserved for the internal SQL gate, not the typed
+            # client. Exercise that exact nested-journal predicate directly.
+            with transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute("SELECT public.jireh_restricted_private_contributor_reconciliation_current_v1(%s,%s,NULL)",
+                               (parent.pk, self.private_draft.pk))
+                self.assertEqual(cursor.fetchone()[0], {"receipt": None})
