@@ -1199,7 +1199,7 @@ _TAX_REVIEW_SCOPE = r"""
         AND school_id=v_app.school_id;
     PERFORM 1 FROM public.schools_academicyear WHERE id=v_app.academic_year_id
       AND school_id=v_app.school_id FOR UPDATE;
-    IF NOT FOUND OR v_grant IS NULL OR public.jireh_amendment_scope(v_final.id,true) IS DISTINCT FROM 1
+    IF NOT FOUND OR v_grant IS NULL
        OR p_confirmation_digest IS NULL OR p_confirmation_digest !~ '^[0-9a-f]{64}$'
        OR public.jireh_restricted_private_contributor_hold_v1(p_actor_id,v_app.id)
        OR EXISTS (SELECT 1 FROM public.schools_fictionalcontributorexception m WHERE m.application_id=v_app.id
@@ -1211,11 +1211,30 @@ _TAX_REVIEW_SCOPE = r"""
             ORDER BY revision DESC LIMIT 1)) THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted tax review unavailable';
     END IF;
+    v_source_version := public.jireh_amendment_scope(v_final.id,true);
+    v_source_documents := v_final.document_ids;
+    v_source_created := v_final.created_at;
+    IF v_source_version>1 THEN
+        SELECT p.document_ids,d.created_at INTO v_source_documents,v_source_created
+        FROM public.financial_aid_syntheticamendmentdecision d
+        JOIN public.financial_aid_syntheticamendmentreceipt r ON r.id=d.request_id
+        JOIN public.financial_aid_syntheticamendmentproposal p ON p.id=r.proposal_id
+        WHERE d.submission_id=v_final.id AND d.outcome='APPROVED'
+            AND d.applied_version=v_source_version AND r.submission_id=v_final.id
+            AND r.purpose='CORRECTION_REQUEST' AND r.withdrawn_at IS NULL
+            AND r.actor_user_id<>p_actor_id AND p.submission_id=v_final.id
+            AND p.base_version=v_source_version-1 AND r.base_version=p.base_version
+            AND r.collection_id=p.collection_id AND r.review_digest=p.review_digest
+            AND p.document_ids=v_final.document_ids AND p.selection_ids=v_final.selection_ids;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted tax review unavailable';
+        END IF;
+    END IF;
     SELECT count(*),count(DISTINCT sha256) INTO v_document_count,v_digest_count
       FROM public.financial_aid_financialdocument WHERE application_id=v_app.id
         AND school_id=v_app.school_id AND household_id=v_app.household_id
         AND category='FICTIONAL_TAX_WAGE' AND state='ACTIVE' AND detected_media_type='application/pdf'
-        AND v_final.document_ids ? id::text;
+        AND v_source_documents ? id::text;
     IF v_document_count NOT BETWEEN 2 AND 16 OR v_document_count<>v_digest_count THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted tax review unavailable';
     END IF;
@@ -1224,6 +1243,7 @@ _TAX_REVIEW_DECLARATIONS = """
 DECLARE v_final public.financial_aid_syntheticfinalsubmission; v_app public.financial_aid_aidapplication;
     v_review public.financial_aid_synthetictaxwagereview; v_grant uuid; v_grant_epoch timestamptz;
     v_document_count integer; v_digest_count integer; v_now timestamptz;
+    v_source_version integer; v_source_documents jsonb; v_source_created timestamptz;
 BEGIN
 """
 
@@ -1232,8 +1252,9 @@ OPERATIONS.append(operation("tax_review_read", (
     ("p_confirmation_digest", "text")), _TAX_REVIEW_DECLARATIONS + _TAX_REVIEW_SCOPE + r"""
     SELECT * INTO v_review FROM public.financial_aid_synthetictaxwagereview
       WHERE submission_id=v_final.id AND reviewer_id=p_actor_id AND reviewer_grant_id=v_grant
-        AND policy_id=p_policy_id AND source_version=1 AND tax_year=2025
-        AND confirmation_digest=p_confirmation_digest AND reviewed_at>=v_grant_epoch;
+        AND policy_id=p_policy_id AND source_version=v_source_version AND tax_year=2025
+        AND confirmation_digest=p_confirmation_digest AND reviewed_at>=v_grant_epoch
+        AND reviewed_at>=v_source_created;
     IF NOT FOUND THEN RETURN pg_catalog.jsonb_build_object('receipt',NULL); END IF;
     RETURN pg_catalog.jsonb_build_object('receipt',pg_catalog.jsonb_build_object(
         'id',v_review.id,'action_id',v_review.action_id,'submission_id',v_review.submission_id,
@@ -1253,7 +1274,7 @@ OPERATIONS.append(operation("tax_review_append", (
     IF p_review_id IS NULL OR p_review_id='00000000-0000-0000-0000-000000000000'::uuid
        OR p_action_id IS NULL OR p_action_id='00000000-0000-0000-0000-000000000000'::uuid
        OR p_reviewed_at IS NULL OR NOT pg_catalog.isfinite(p_reviewed_at)
-       OR p_reviewed_at<v_final.created_at OR p_reviewed_at<v_grant_epoch OR p_reviewed_at>v_now
+       OR p_reviewed_at<v_source_created OR p_reviewed_at<v_grant_epoch OR p_reviewed_at>v_now
        OR p_review_ciphertext IS NULL OR octet_length(p_review_ciphertext) NOT BETWEEN 29 AND 32796 THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted tax review unavailable';
     END IF;
@@ -1262,7 +1283,7 @@ OPERATIONS.append(operation("tax_review_append", (
         IF ROW(v_review.id,v_review.submission_id,v_review.policy_id,v_review.reviewer_id,v_review.reviewer_grant_id,
                v_review.source_version,v_review.tax_year,v_review.confirmation_digest,v_review.reviewed_at,v_review.review_ciphertext)
            IS DISTINCT FROM ROW(p_review_id,v_final.id,p_policy_id,p_actor_id,v_grant,
-               1,2025::smallint,p_confirmation_digest::varchar,p_reviewed_at,p_review_ciphertext) THEN
+               v_source_version,2025::smallint,p_confirmation_digest::varchar,p_reviewed_at,p_review_ciphertext) THEN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted tax review action conflict';
         END IF;
         RETURN v_review.id;
@@ -1275,7 +1296,7 @@ OPERATIONS.append(operation("tax_review_append", (
       (id,created_at,updated_at,action_id,submission_id,policy_id,reviewer_id,reviewer_grant_id,
        source_version,tax_year,confirmation_digest,reviewed_at,review_ciphertext)
       VALUES(p_review_id,v_now,v_now,p_action_id,v_final.id,p_policy_id,p_actor_id,v_grant,
-       1,2025,p_confirmation_digest,p_reviewed_at,p_review_ciphertext);
+       v_source_version,2025,p_confirmation_digest,p_reviewed_at,p_review_ciphertext);
     RETURN p_review_id;
 END;
 """))

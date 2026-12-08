@@ -106,7 +106,7 @@ def workspace_tax_review(request, school_id, academic_year_id, application_id):
         raise Http404()
     if request.GET:
         return HttpResponse("Query parameters are not accepted.", status=400)
-    scope = _scope(request, school_id, academic_year_id, application_id) | {"source_version": 1}
+    scope = _scope(request, school_id, academic_year_id, application_id) | {"source_version": None}
     case = receipt = None
     message = None
     status = 200
@@ -148,7 +148,7 @@ def workspace_tax_document(request, school_id, academic_year_id, application_id,
     try:
         data = read_submitted_tax_document(
             **_scope(request, school_id, academic_year_id, application_id),
-            source_version=1, document_id=document_id)
+            source_version=None, document_id=document_id)
     except (TaxWageReconciliationError, *_CASE_READ_ERRORS):
         raise Http404() from None
     response = HttpResponse(data, content_type="application/pdf")
