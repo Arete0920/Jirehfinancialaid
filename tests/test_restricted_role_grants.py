@@ -76,10 +76,15 @@ class RoleGrantsTests(unittest.TestCase):
         grant = CUSTOMER[table]
         self.assertEqual((grant.select, grant.insert, grant.update, grant.delete), (True, (), (), False))
         self.assertNotIn(table, OPERATOR)
-        self.assertNotIn(table, JOURNAL_OWNER)
+        journal = JOURNAL_OWNER[table]
+        self.assertEqual(journal.select, ("school_id", "household_id", "academic_year_id", "revoked_at"))
+        self.assertEqual((journal.insert, journal.update, journal.delete), ((), (), False))
         statements = acl_statements(**ROLES)
         grants = [sql for sql in statements if sql.startswith("GRANT") and f'ON TABLE "public"."{table}"' in sql]
-        self.assertEqual(grants, [f'GRANT SELECT ON TABLE "public"."{table}" TO "fixture_customer";'])
+        self.assertEqual(grants, [
+            f'GRANT SELECT ON TABLE "public"."{table}" TO "fixture_customer";',
+            f'GRANT SELECT ("school_id", "household_id", "academic_year_id", "revoked_at") ON TABLE "public"."{table}" TO "fixture_journal";',
+        ])
 
     def test_customer_protected_tables_are_select_only(self):
         for table in PROTECTED_TABLES:

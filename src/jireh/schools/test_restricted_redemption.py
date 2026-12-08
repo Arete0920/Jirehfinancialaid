@@ -18,7 +18,7 @@ from django.utils import timezone
 from jireh.runtime import restricted_sql
 from jireh.runtime.restricted_sql.role_grants import acl_statements
 from jireh.runtime.restricted_transition_audit import HTTP_PRIVATE_TABLES, _ROLE_SQL, _TABLE_SQL
-from jireh.runtime.restricted_transition_contract import CORE_OPERATIONS
+from jireh.runtime.restricted_transition_contract import CORE_OPERATIONS, DURABLE_CUSTOMER_ROLE_PREFIX
 
 from .attempt_budget import charge_redemption_attempt
 from .invitations import issue_household_invitation, revoke_household_invitation
@@ -33,6 +33,8 @@ from .redemption import issue_mailbox_challenge
 class RestrictedPostgresLoginMixin:
     """Install and restore the reviewed SQL and ACLs in the disposable PostgreSQL database."""
 
+    customer_role_prefix = "jireh_redeem_customer_"
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -43,7 +45,7 @@ class RestrictedPostgresLoginMixin:
         from psycopg import sql
 
         suffix = uuid4().hex
-        cls.customer_role = "jireh_redeem_customer_" + suffix
+        cls.customer_role = cls.customer_role_prefix + suffix
         cls.operator_role = "jireh_redeem_operator_" + suffix
         cls.journal_role = "jireh_redeem_journal_" + suffix
         cls.customer_password = secrets.token_urlsafe(32)
@@ -203,9 +205,11 @@ class RestrictedRedemptionPostgresTests(RestrictedPostgresLoginMixin, Transactio
         with connection.cursor() as cursor:
             for role in (self.operator_role, self.journal_role):
                 cursor.execute("SELECT has_table_privilege(%s,%s,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'), "
-                               "has_any_column_privilege(%s,%s,'SELECT,INSERT,UPDATE,REFERENCES')",
-                               (role, table, role, table))
-                self.assertEqual(cursor.fetchone(), (False, False))
+                               "has_any_column_privilege(%s,%s,'SELECT'), "
+                               "has_any_column_privilege(%s,%s,'INSERT,UPDATE,REFERENCES'), "
+                               "has_column_privilege(%s,%s,'evidence_sha256','SELECT')",
+                               (role, table, role, table, role, table, role, table))
+                self.assertEqual(cursor.fetchone(), (False, role == self.journal_role, False, False))
         receipt.refresh_from_db()
         self.assertIsNone(receipt.revoked_at)
         self.assertEqual(receipt.evidence_sha256, "a" * 64)
@@ -666,3 +670,85 @@ class RestrictedRedemptionPostgresTests(RestrictedPostgresLoginMixin, Transactio
                             cursor.execute(revoke)
                     self.assertFalse(customer.execute(_ROLE_SQL, parameters).fetchone()[0]
                                      ["authority_write_reachable"])
+
+
+@skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL runtime login required")
+class DurableRestrictedScopePostgresTests(RestrictedPostgresLoginMixin, TransactionTestCase):
+    customer_role_prefix = DURABLE_CUSTOMER_ROLE_PREFIX
+
+    def test_all_protected_journals_fail_closed_before_unscoped_transition(self):
+        from psycopg import sql
+        from psycopg.errors import CheckViolation
+        from jireh.runtime.restricted_sql.operations import OPERATIONS
+
+        for routine in OPERATIONS:
+            statement = sql.SQL("SELECT {}({})").format(
+                sql.Identifier("public", routine.name),
+                sql.SQL(",").join(sql.SQL("%s::{}").format(sql.SQL(kind))
+                                 for _, kind in routine.arguments),
+            )
+            with self.subTest(operation=routine.name):
+                with self.assertRaises(CheckViolation) as denied, self.customer_connection() as customer:
+                    customer.execute(statement, (None,) * len(routine.arguments))
+                self.assertEqual(denied.exception.diag.message_primary, "Durable financial scope unavailable")
+
+    def test_actual_durable_login_requires_current_exact_household_year_receipt(self):
+        from datetime import date
+        from psycopg.errors import CheckViolation, InsufficientPrivilege
+        from jireh.financial_aid.models import AidApplication
+        from .models import AcademicYear, SyntheticFinancialScopeAdmission
+
+        school = School.objects.create(code="durable-scope", name="Fictional durable school")
+        other_school = School.objects.create(code="durable-other", name="Fictional other school")
+        household = Household.objects.create(school=school, name="Admitted family")
+        sibling = Household.objects.create(school=school, name="Unadmitted family")
+        foreign = Household.objects.create(school=other_school, name="Other school family")
+        year = AcademicYear.objects.create(school=school, name="2026-27",
+            start_date=date(2026, 7, 1), end_date=date(2027, 6, 30))
+        later = AcademicYear.objects.create(school=school, name="2027-28",
+            start_date=date(2027, 7, 1), end_date=date(2028, 6, 30))
+        other_year = AcademicYear.objects.create(school=other_school, name="2026-27",
+            start_date=date(2026, 7, 1), end_date=date(2027, 6, 30))
+        actor = get_user_model().objects.create_user(username="durable-scope-family")
+        director = get_user_model().objects.create_user(username="durable-scope-director")
+        for family in (household, sibling, foreign):
+            HouseholdAccess.objects.create(household=family, user=actor)
+        for institution in (school, other_school):
+            SchoolStaffAccess.objects.create(school=institution, user=director,
+                                            role=SchoolStaffAccess.ROLE_AID_DIRECTOR)
+
+        def application(institution, family, period):
+            return AidApplication.objects.create(school=institution, household=family,
+                academic_year=period, created_by=actor)
+
+        admitted = application(school, household, year)
+        unadmitted = (application(school, sibling, year), application(school, household, later),
+                      application(other_school, foreign, other_year))
+        statement = "SELECT public.jireh_restricted_private_contributor_hold_v1(%s,%s)"
+
+        def denied(app, user):
+            with self.assertRaises(CheckViolation) as caught, self.customer_connection() as customer:
+                customer.execute(statement, (user.pk, app.pk))
+            self.assertEqual(caught.exception.diag.message_primary, "Durable financial scope unavailable")
+
+        denied(admitted, actor)
+        receipt = SyntheticFinancialScopeAdmission.objects.create(
+            school=school, household=household, academic_year=year, evidence_sha256="a" * 64)
+        with self.customer_connection() as customer:
+            self.assertEqual(customer.execute("SELECT SESSION_USER").fetchone(), (self.customer_role,))
+            for user in (actor, director):
+                self.assertEqual(customer.execute(statement, (user.pk, admitted.pk)).fetchone(), (False,))
+        for app in unadmitted:
+            for user in (actor, director):
+                denied(app, user)
+        for model, pk in ((School, school.pk), (Household, household.pk)):
+            model.objects.filter(pk=pk).update(is_active=False)
+            denied(admitted, actor)
+            model.objects.filter(pk=pk).update(is_active=True)
+        with self.assertRaises(InsufficientPrivilege), self.customer_connection() as customer:
+            customer.execute("UPDATE public.schools_syntheticfinancialscopeadmission "
+                             "SET revoked_at=clock_timestamp() WHERE id=%s", (receipt.pk,))
+        receipt.revoked_at = timezone.now()
+        receipt.save()
+        for user in (actor, director):
+            denied(admitted, user)

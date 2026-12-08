@@ -10,6 +10,8 @@ from hashlib import sha256
 
 
 CONTRACT_VERSION = "jireh-restricted-transitions-v1"
+# Reserved for a distinct nonfixture customer database LOGIN, not a caller flag.
+DURABLE_CUSTOMER_ROLE_PREFIX = "jireh_durable_customer_"
 SCHEMA = "public"
 TIMESTAMP = "timestamp with time zone"
 SEARCH_PATH = ("pg_catalog", SCHEMA, "pg_temp")

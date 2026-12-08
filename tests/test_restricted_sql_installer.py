@@ -18,6 +18,20 @@ from jireh.runtime.restricted_transition_contract import (
 
 
 class PackagedSqlSourceTests(unittest.TestCase):
+    def test_every_restricted_operation_has_a_durable_scope_boundary(self):
+        from jireh.runtime.restricted_sql.operations import OPERATIONS
+        from jireh.runtime.restricted_transition_contract import DURABLE_CUSTOMER_ROLE_PREFIX
+
+        for routine in OPERATIONS:
+            with self.subTest(operation=routine.name):
+                entry = routine.body.partition("\nBEGIN\n")[2]
+                self.assertTrue(entry.lstrip().startswith(
+                    f"IF pg_catalog.left(SESSION_USER::text,{len(DURABLE_CUSTOMER_ROLE_PREFIX)})='{DURABLE_CUSTOMER_ROLE_PREFIX}'"))
+                self.assertIn("admission.revoked_at IS NULL", entry)
+                self.assertIn("Durable financial scope unavailable", entry)
+                self.assertIn("h.school_id=s.id AND h.is_active", entry)
+                self.assertIn("y.school_id=s.id", entry)
+
     def operation_body(self, name):
         return next(routine.body for routine in restricted_sql.routines()
                     if routine.name == "jireh_restricted_" + name + "_v1")

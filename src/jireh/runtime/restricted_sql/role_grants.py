@@ -154,6 +154,9 @@ OPERATOR = {
 }
 
 JOURNAL_OWNER = {
+    "schools_syntheticfinancialscopeadmission": TableGrant(
+        select=_columns("school_id household_id academic_year_id revoked_at"),
+        purpose="Check current durable scope at journal entry; no evidence contents or receipt mutation."),
     "financial_aid_synthetictaxwagereview": _write(
         insert="id created_at updated_at action_id submission_id policy_id reviewer_id reviewer_grant_id source_version tax_year confirmation_digest reviewed_at review_ciphertext",
         purpose="Append authenticated original fictional tax review; immutable private history."),
