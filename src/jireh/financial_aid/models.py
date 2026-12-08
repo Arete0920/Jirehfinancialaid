@@ -13,6 +13,8 @@ from jireh.schools.models import (
     HouseholdStudent,
     School,
     ScopedQuerySet,
+    GrantImmutableBinding,
+    SyntheticFinancialScopeAdmission,
     UUIDStampedModel,
 )
 
@@ -422,6 +424,61 @@ class SyntheticAidOffer(UUIDStampedModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Synthetic offered aid cannot be deleted.")
+
+
+class SyntheticSupportingDocumentAdmission(GrantImmutableBinding, UUIDStampedModel):
+    """Trusted, independently issued fictional supporting-PDF authorization.
+
+    No HTTP endpoint can issue or revoke a receipt. A receipt authorizes
+    exactly one application's digest and byte count, not arbitrary uploads.
+    """
+    IMMUTABLE_FIELDS = ("id", "created_at", "scope_id", "application_id", "sha256", "byte_count")
+    scope = models.ForeignKey(SyntheticFinancialScopeAdmission, on_delete=models.PROTECT, related_name="+")
+    application = models.ForeignKey(AidApplication, on_delete=models.PROTECT, related_name="+")
+    sha256 = models.CharField(max_length=64)
+    byte_count = models.PositiveIntegerField()
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["application", "sha256"], name="jireh_supporting_doc_admission_unique"),
+            models.CheckConstraint(condition=Q(sha256__regex=r"^[0-9a-f]{64}$"),
+                                   name="jireh_supporting_doc_admission_digest"),
+            models.CheckConstraint(condition=Q(byte_count__gte=1, byte_count__lte=10 * 1024 * 1024),
+                                   name="jireh_supporting_doc_admission_size"),
+            models.CheckConstraint(condition=Q(revoked_at__isnull=True) | Q(revoked_at__gte=models.F("created_at")),
+                                   name="jireh_supporting_doc_admission_revocation"),
+        ]
+
+    def clean(self):
+        super().clean()
+        from re import fullmatch
+
+        if not all(isinstance(value, uuid.UUID) and value.int for value in
+                   (self.pk, self.scope_id, self.application_id)):
+            raise ValidationError("Nonzero supporting document scope identities are required.")
+        if type(self.sha256) is not str or not fullmatch(r"[0-9a-f]{64}", self.sha256):
+            raise ValidationError("An exact supporting document SHA-256 is required.")
+        if type(self.byte_count) is not int or not 1 <= self.byte_count <= 10 * 1024 * 1024:
+            raise ValidationError("Supporting document size is outside the approved policy.")
+        if self._state.adding:
+            if self.revoked_at is not None:
+                raise ValidationError("An admission receipt must start unrevoked.")
+            admission = SyntheticFinancialScopeAdmission.objects.filter(
+                pk=self.scope_id, revoked_at__isnull=True, school__is_active=True,
+                household__is_active=True, household__school_id=models.F("school_id"),
+                academic_year__school_id=models.F("school_id"),
+            ).values("school_id", "household_id", "academic_year_id").first()
+            if admission is None or not AidApplication.objects.filter(
+                    pk=self.application_id, status=AidApplication.STATUS_DRAFT, **admission).exists():
+                raise ValidationError("Supporting document authorization scope unavailable.")
+        else:
+            old = type(self).objects.filter(pk=self.pk).values("revoked_at").first()
+            if old is None or (old["revoked_at"] is not None and old["revoked_at"] != self.revoked_at):
+                raise ValidationError("Supporting document revocation cannot be rewritten.")
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Supporting document authorization history is immutable.")
 
 
 class FinancialDocument(UUIDStampedModel):
