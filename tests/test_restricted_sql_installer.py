@@ -101,15 +101,19 @@ class PackagedSqlSourceTests(unittest.TestCase):
 
     def test_geographic_assessment_and_awards_use_scoped_journals(self):
         geographic = self.operation_body("geographic_assessment_append")
-        self.assertIn("v_source_version IS DISTINCT FROM 1", geographic)
+        self.assertIn("v_source_version IS DISTINCT FROM p_expected_source_version", geographic)
+        self.assertIn("r.amendment_id IS NOT DISTINCT FROM v_source_decision", geographic)
+        self.assertIn("r.source_version=v_source_version", geographic)
         self.assertIn("fictional-geographic-reference-tax-2025-line22-v1", geographic)
-        self.assertIn("public.jireh_restricted_residence_review_read_v1(p_actor_id,v_final.id,1)", geographic)
+        self.assertIn("public.jireh_restricted_residence_review_read_v1(p_actor_id,v_final.id,v_source_version)", geographic)
         self.assertIn("public.jireh_restricted_tax_review_read_v1(p_actor_id,v_final.id,v_policy.id,", geographic)
         self.assertIn("IS DISTINCT FROM p_residence_receipt_id::text", geographic)
         self.assertIn("IS DISTINCT FROM p_tax_receipt_id::text", geographic)
         award = self.operation_body("geographic_student_decide")
         self.assertIn("p_residence_authenticator", award)
         self.assertIn("p_tax_confirmation_digest", award)
+        self.assertIn("v_base IS DISTINCT FROM v_assessment.source_version", award)
+        self.assertIn("r.amendment_id IS NOT DISTINCT FROM v_assessment.source_decision_id", award)
         self.assertIn("Restricted geographic award policy unavailable", next(
             row.body for row in restricted_sql.routines() if row.name == "jireh_sub_decision_guard"))
 

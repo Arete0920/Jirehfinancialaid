@@ -646,7 +646,8 @@ def _geographic_policy_admission(original, source, policy, key, at, *, user=None
     from .submitted_geographic_policy import reference_tax_treatment_selected, select_geographic_allowance
 
     app = original.application
-    restricted_reference = source["version"] == 1 and reference_tax_treatment_selected(policy.policy_payload)
+    restricted_reference = (type(source["version"]) is int and source["version"] >= 1
+        and not source["withdrawn"] and reference_tax_treatment_selected(policy.policy_payload))
     if (not detailed_submission_enabled(app, allow_restricted=restricted_reference)
             or getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE", False) is not True):
         fail("geographic_policy_assessment_held")
@@ -784,11 +785,9 @@ def _preview_submitted_geographic_candidate(*, user, school_id, academic_year_id
     if (state["withdrawn"] or state["version"] != expected_source_version
             or head is None or head.pk != policy.pk or policy.policy_payload["schema"] != GEOGRAPHIC_POLICY_SCHEMA):
         fail("source_changed")
-    if restricted_profile_requested() and (
-        state["version"] != 1 or not reference_tax_treatment_selected(policy.policy_payload)
-    ):
-        # Restricted preview requires an original source verifiable against
-        # both scoped journals and a published reference-tax treatment.
+    if restricted_profile_requested() and not reference_tax_treatment_selected(policy.policy_payload):
+        # Restricted preview requires the current approved source verified
+        # against both scoped journals and a published reference-tax treatment.
         raise Http404()
     at = timezone.now()
     _require_current_geographic_tax_basis(user=current, original=original, source=state,
@@ -1019,7 +1018,8 @@ def _require_geographic_award_runtime(assessment=None):
         raise Http404()
     if restricted_profile_requested():
         try:
-            admitted = (assessment is not None and assessment.source_version == 1
+            admitted = (assessment is not None and type(assessment.source_version) is int
+                        and assessment.source_version >= 1
                         and reference_tax_treatment_selected(assessment.policy.policy_payload))
         except (KeyError, TypeError, AttributeError):
             admitted = False
@@ -1541,7 +1541,7 @@ def _case_projection(original, user, key, *, director):
                     reference_tax_assessment = _reference_tax_assessment_offer(original, state, head, user)
                     if reference_tax_assessment is not None:
                         unavailable_reason = None
-        elif restricted_assessment_reader and assessment_authorized and state["version"] == 1:
+        elif restricted_assessment_reader and assessment_authorized:
             reference_tax_assessment = _reference_tax_assessment_offer(original, state, head, user)
             if reference_tax_assessment is not None:
                 unavailable_reason = None
