@@ -65,19 +65,24 @@ def _key(request):
     return value
 
 
-def _selected_bytes(request):
+def _selected_bytes(request, *, maximum_bytes):
+    """Read bounded raw PDF bytes; the caller supplies its trusted policy limit."""
     # Raw PDF bytes avoid multipart parsing, temporary upload files and
     # retention of client-supplied names. Never trust declared MIME alone.
+    # The existing scanner and encrypted backend both cap inputs at 20 MiB.
+    if type(maximum_bytes) is not int or not 1 <= maximum_bytes <= 20 * 1024 * 1024:
+        raise ValueError("invalid_body")
     length = request.META.get("CONTENT_LENGTH", "")
     if request.content_type != "application/pdf":
         raise ValueError("invalid_body")
-    if not length.isascii() or not length.isdecimal() or len(length) > 4:
+    if (type(length) is not str or len(length) > len(str(maximum_bytes))
+            or not length.isascii() or not length.isdecimal()):
         raise ValueError("invalid_body")
     count = int(length)
-    if not 0 < count <= _POLICY.maximum_bytes:
+    if not 0 < count <= maximum_bytes:
         raise ValueError("invalid_body")
     data = request.read(count + 1)
-    if len(data) != count:
+    if type(data) is not bytes or len(data) != count:
         raise ValueError("invalid_body")
     return data
 
@@ -145,7 +150,7 @@ def workspace_document_upload(request, school_id, household_id, academic_year_id
         return _error(exc)
     try:
         key = _key(request)
-        data = _selected_bytes(request)
+        data = _selected_bytes(request, maximum_bytes=_POLICY.maximum_bytes)
     except (ValueError, OSError):
         return JsonResponse({"detail": "Only the exact fictional sample PDFs are accepted."}, status=400)
     try:
