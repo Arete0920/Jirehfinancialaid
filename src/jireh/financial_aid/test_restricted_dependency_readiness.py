@@ -1,5 +1,7 @@
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
+from hashlib import sha256
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import skipUnless
@@ -13,13 +15,17 @@ from django.test import RequestFactory, TestCase, TransactionTestCase, override_
 from jireh.runtime import restricted_admission, restricted_probes
 from jireh.runtime.restricted_config import RestrictedRuntimeConfig
 from jireh.runtime.restricted_storage import build_restricted_document_backend
+from jireh.runtime.restricted_fixtures import (
+    MAX_SUPPORTING_DOCUMENT_BYTES, SUPPORTING_DOCUMENT_CATEGORY, _manifest,
+)
+from jireh.runtime.config import RuntimeConfigurationError
 from jireh.schools.models import HouseholdAccess
 from jireh.schools.test_restricted_redemption import RestrictedPostgresLoginMixin
 from jireh.schools.workspace_documents import workspace_document_sample, workspace_document_upload
 from . import test_final_submission as fixtures
 from .models import FinancialDocument
 from .synthetic_application_review import read_fictional_application_review
-from .synthetic_document_views import _ALLOWED_FIXTURES
+from .synthetic_document_views import _ALLOWED_FIXTURES, _fictional_pdf
 from .synthetic_tax_income import (
     FictionalFilingUnit, FictionalIncomeReturn, FictionalSchedule1, FictionalTaxIncomePack,
 )
@@ -184,6 +190,57 @@ class RestrictedTaxIngestionTests(RestrictedTaxIngestionFixture, TestCase):
             self.assertCountEqual([call.args[0] for call in scan.call_args_list],
                                   [form.data for form in self.forms])
             self.assertEqual(self.upload(_ALLOWED_FIXTURES[1]).status_code, 200)
+
+    def test_manifest_bound_large_supporting_document_roundtrip(self):
+        data = _fictional_pdf(label=b"FICTIONAL SUPPLEMENTAL WORKSHEET", extra_lines=(b"x" * 10000,))
+        digest = sha256(data).hexdigest()
+        self.assertGreater(len(data), 4096)
+        row = dict(zip(("school_id", "household_id", "academic_year_id"), map(str, self.ids)))
+        row.update(application_id=str(self.draft.pk), sha256=digest, byte_count=len(data))
+        manifest = {"schema": "jireh-restricted-fixtures-v1", "submitted_aid": [], "saved_need": None,
+                    "legacy_income_review": False, "supporting_documents": [row]}
+        raw = json.dumps(manifest).encode()
+        _manifest(raw, self.config.fixture_scopes)
+        for invalid in (row | {"byte_count": True}, row | {"byte_count": MAX_SUPPORTING_DOCUMENT_BYTES + 1},
+                        row | {"sha256": "bad"}, row | {"school_id": str(uuid4())}):
+            with self.assertRaises(RuntimeConfigurationError):
+                _manifest(json.dumps(manifest | {"supporting_documents": [invalid]}).encode(), self.config.fixture_scopes)
+        with self.assertRaises(RuntimeConfigurationError):
+            _manifest(json.dumps(manifest | {"supporting_documents": [row, row]}).encode(), self.config.fixture_scopes)
+        with self.restricted_intake():
+            self.assertEqual(self.upload(data).status_code, 400)
+        self.config = replace(self.config, fixture_manifest=raw)
+        key = uuid4()
+        with self.restricted_intake():
+            with patch("jireh.financial_aid.clamav_instream.ClamdInstreamScanner.scan", return_value=False):
+                self.assertEqual(self.upload(data).status_code, 409)
+            with patch("jireh.financial_aid.clamav_instream.socket.create_connection", side_effect=OSError):
+                self.assertEqual(self.upload(data).status_code, 503)
+            self.assertFalse(FinancialDocument.objects.filter(application=self.draft,
+                                                              category=SUPPORTING_DOCUMENT_CATEGORY).exists())
+        with self.restricted_intake(), patch(
+                "jireh.financial_aid.clamav_instream.ClamdInstreamScanner.scan", return_value=True) as scan:
+            self.assertEqual(self.upload(data[:-1] + b"X").status_code, 400)
+            self.assertEqual(self.upload(data, user=self.fixture["director_a"]).status_code, 404)
+            response = self.upload(data, request_key=key)
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(self.upload(data, request_key=key).content, response.content)
+            self.assertEqual(self.upload(data).status_code, 409)
+            doc = FinancialDocument.objects.get(application=self.draft, category=SUPPORTING_DOCUMENT_CATEGORY)
+            self.assertEqual(doc.sha256, digest)
+            self.assertEqual(self.backend.get(str(doc.object_key)), data)
+            scan.assert_called_once_with(data)
+            self.upload_all_tax_forms()
+            review = read_fictional_application_review(**self.scope, key=self.config.questionnaire_key)
+            self.assertFalse(review["reasons"])
+        # Authorization for one annual application must not transfer to another.
+        wrong = manifest | {"supporting_documents": [row | {"application_id": str(uuid4())}]}
+        self.config = replace(self.config, fixture_manifest=json.dumps(wrong).encode())
+        with self.restricted_intake():
+            self.assertEqual(self.upload(data).status_code, 400)
+            from .synthetic_application_review import FictionalReviewError
+            with self.assertRaisesRegex(FictionalReviewError, "review_document_unverified"):
+                read_fictional_application_review(**self.scope, key=self.config.questionnaire_key)
 
     def test_scope_declaration_and_profile_fail_closed(self):
         form = self.forms[0]

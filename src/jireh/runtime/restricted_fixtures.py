@@ -20,6 +20,9 @@ MANIFEST_SCHEMA = "jireh-restricted-fixtures-v1"
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 MAX_FIXTURE_BYTES = 262144
 MAX_FIXTURES = 100
+# Acceptance-only ceiling, matching the existing scanner and storage defaults.
+MAX_SUPPORTING_DOCUMENT_BYTES = 10 * 1024 * 1024
+SUPPORTING_DOCUMENT_CATEGORY = "FICTIONAL_SUPPORTING"
 _ERROR = "JIREH_RESTRICTED_FIXTURES_FILE requires a valid private scoped fictional fixture manifest"
 
 
@@ -158,6 +161,52 @@ def _contributor_grants(rows, scopes):
     return tuple(grants)
 
 
+def _supporting_documents(rows, scopes):
+    """Private, application-bound exact byte authorizations; never client supplied."""
+    if type(rows) is not list or len(rows) > MAX_FIXTURES:
+        _invalid()
+    parsed = []
+    for row in rows:
+        _exact(row, ("school_id", "household_id", "academic_year_id", "application_id", "sha256", "byte_count"))
+        scope = _scope(row, scopes)
+        digest, size = row["sha256"], row["byte_count"]
+        if (type(digest) is not str or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                or type(size) is not int or not 1 <= size <= MAX_SUPPORTING_DOCUMENT_BYTES):
+            _invalid()
+        parsed.append((*scope, _identifier(row["application_id"]), digest, size))
+    if len({row[:5] for row in parsed}) != len(parsed):
+        _invalid()
+    return tuple(parsed)
+
+
+@lru_cache(maxsize=4)
+def _supporting_registry(raw, scopes):
+    value, _, _, _ = _manifest(raw, scopes)
+    return _supporting_documents(value.get("supporting_documents", []), scopes)
+
+
+def supporting_document_authorizations(application):
+    """Return exact digest/size pairs for an admitted restricted application only."""
+    from django.conf import settings
+    from .restricted_admission import restricted_profile_available, restricted_profile_requested
+    from .restricted_config import RestrictedRuntimeConfig
+
+    config = getattr(settings, "JIREH_RESTRICTED_CONFIG", None)
+    if (not restricted_profile_requested() or type(config) is not RestrictedRuntimeConfig
+            or config.surface != "customer" or not config.fixture_manifest
+            or not restricted_profile_available("customer")):
+        return ()
+    scope = (application.school_id, application.household_id,
+             application.academic_year_id, application.pk)
+    return tuple(row[4:] for row in _supporting_registry(config.fixture_manifest, config.fixture_scopes)
+                 if row[:4] == scope)
+
+
+def supporting_document_matches(data, authorizations):
+    return (bool(authorizations) and type(data) is bytes
+            and (sha256(data).hexdigest(), len(data)) in authorizations)
+
+
 def _manifest(raw, scopes):
     try:
         if type(raw) is not bytes or not 0 < len(raw) <= MAX_MANIFEST_BYTES:
@@ -165,7 +214,7 @@ def _manifest(raw, scopes):
         value = json.loads(raw.decode("utf-8"), object_pairs_hook=_object, parse_constant=_constant)
         names = ("schema", "submitted_aid", "saved_need", "legacy_income_review")
         if type(value) is dict:
-            names += tuple(name for name in ("tax_wage", "contributor_grants", "contributor_collection", "geographic_awards", "detailed_corrections") if name in value)
+            names += tuple(name for name in ("tax_wage", "contributor_grants", "contributor_collection", "geographic_awards", "detailed_corrections", "supporting_documents") if name in value)
         _exact(value, names)
         if (value["schema"] != MANIFEST_SCHEMA or type(value["submitted_aid"]) is not list
                 or len(value["submitted_aid"]) > MAX_FIXTURES
@@ -190,6 +239,7 @@ def _manifest(raw, scopes):
                     or re.fullmatch(r"[0-9a-f]{64}", row["sha256"]) is None
                     or not compare_digest(sha256(encoded).hexdigest(), row["sha256"])):
                 _invalid()
+        _supporting_documents(value.get("supporting_documents", []), scopes)
         grants = _contributor_grants(value.get("contributor_grants", []), scopes)
         collection = value.get("contributor_collection", False)
         if type(collection) is not bool or (collection and not grants):

@@ -3,6 +3,7 @@
 Only generated fictional PDFs can be stored. The restricted customer
 profile uses its configured scanner and encrypted store.
 """
+from hashlib import sha256
 from uuid import UUID, uuid4
 
 from django.conf import settings
@@ -14,7 +15,7 @@ from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST, require_http_methods, require_safe
 
 from jireh.financial_aid.document_lifecycle import (
-    DocumentLifecycleError, _authorized_draft, _authorized_document_read, create_synthetic_document,
+    DocumentLifecycleError, SyntheticDocumentPolicy, _authorized_draft, _authorized_document_read, create_synthetic_document,
     delete_synthetic_document, read_synthetic_document,
 )
 from jireh.financial_aid.models import FinancialDocument
@@ -29,6 +30,9 @@ from jireh.financial_aid.synthetic_tax_wage_documents import (
 from jireh.financial_aid.tax_wage_reconciliation import TaxWageReconciliationError
 from .customer_workspace import _page
 from jireh.runtime.customer_financial_policy import financial_scope_allowed
+from jireh.runtime.restricted_fixtures import (
+    SUPPORTING_DOCUMENT_CATEGORY, supporting_document_authorizations, supporting_document_matches,
+)
 
 _ALLOWED_URLCONFS = frozenset((
     "jireh.schools.demo_urls", "jireh.schools.customer_workspace_urls",
@@ -63,6 +67,27 @@ def _key(request):
     if parsed.version != 4 or str(parsed) != value:
         raise ValueError("invalid_key")
     return value
+
+
+def _supporting_limit(authorizations):
+    return max((_POLICY.maximum_bytes, *(size for _, size in authorizations)))
+
+
+@transaction.atomic
+def _save_supporting_document(scope, *, request_key, data):
+    """Serialize duplicate-content checks with the existing school/application lock."""
+    draft = _authorized_draft(**scope, lock=True)
+    admitted = supporting_document_authorizations(draft)
+    if not supporting_document_matches(data, admitted):
+        raise Http404()
+    if FinancialDocument.objects.for_school(draft.school_id).filter(
+            application=draft, category=SUPPORTING_DOCUMENT_CATEGORY, sha256=sha256(data).hexdigest(),
+    ).exclude(request_key=request_key).exists():
+        raise DocumentLifecycleError("document_request_conflict")
+    policy = SyntheticDocumentPolicy("fictional-supporting-v1", (SUPPORTING_DOCUMENT_CATEGORY,),
+                                     ("application/pdf",), _supporting_limit(admitted))
+    return create_synthetic_document(**scope, request_key=request_key, category=SUPPORTING_DOCUMENT_CATEGORY,
+                                     data=data, policy=policy, backend=_backend())
 
 
 def _selected_bytes(request, *, maximum_bytes):
@@ -105,7 +130,9 @@ def workspace_documents(request, school_id, household_id, academic_year_id):
     except (PermissionDenied, Http404, ValueError) as exc:
         return _error(exc)
     tax_samples = ()
+    admitted = ()
     if evidence is None:
+        admitted = supporting_document_authorizations(draft)
         try:
             tax_samples = tuple(restricted_tax_document_samples(**scope))
         except (PermissionDenied, Http404, QuestionnaireValidationError, TaxWageReconciliationError):
@@ -118,7 +145,8 @@ def workspace_documents(request, school_id, household_id, academic_year_id):
         submission_withdrawn=evidence["withdrawn"] if evidence is not None else False,
         residence_sample=synthetic_residence_document_allowed(school_id, household_id, academic_year_id),
         tax_samples=tax_samples,
-        document_request_key=str(uuid4()), document_max_bytes=_POLICY.maximum_bytes,
+        document_request_key=str(uuid4()), document_max_bytes=_supporting_limit(admitted),
+        supporting_samples=bool(admitted),
     )
 
 
@@ -145,12 +173,13 @@ def workspace_document_sample(request, school_id, household_id, academic_year_id
 def workspace_document_upload(request, school_id, household_id, academic_year_id):
     try:
         scope = _scope(request, school_id, household_id, academic_year_id)
-        _authorized_draft(**scope, lock=False)
+        draft = _authorized_draft(**scope, lock=False)
+        admitted = supporting_document_authorizations(draft)
     except (PermissionDenied, Http404, ValueError) as exc:
         return _error(exc)
     try:
         key = _key(request)
-        data = _selected_bytes(request, maximum_bytes=_POLICY.maximum_bytes)
+        data = _selected_bytes(request, maximum_bytes=_supporting_limit(admitted))
     except (ValueError, OSError):
         return JsonResponse({"detail": "Only the exact fictional sample PDFs are accepted."}, status=400)
     try:
@@ -163,6 +192,8 @@ def workspace_document_upload(request, school_id, household_id, academic_year_id
                 **scope, request_key=key, category="FICTIONAL_TAX",
                 data=data, policy=_POLICY, backend=_backend(),
             )
+        elif supporting_document_matches(data, admitted):
+            row = _save_supporting_document(scope, request_key=key, data=data)
         else:
             try:
                 row = upload_restricted_tax_document(**scope, request_key=key, data=data)

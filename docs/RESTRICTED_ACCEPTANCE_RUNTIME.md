@@ -201,10 +201,25 @@ SQL boundary before testing this feature on a target. Actual-login and target
 acceptance are separate gates.
 
 The customer storage factory reuses `LocalEncryptedClamdBackend` and
-`ClamdInstreamScanner` with the existing 4096-byte fictional-document bound.
+`ClamdInstreamScanner`, bounded at 10 MiB, their existing adapter default.
+The fixed fictional upload limit remains 4096 bytes unless the private manifest
+contains optional `supporting_documents` entries for the current annual
+application. Each entry must contain exactly `school_id`, `household_id`,
+`academic_year_id`, `application_id` (canonical UUIDs), `sha256` (lowercase
+64 hexadecimal digits), and `byte_count` (positive integer up to 10 MiB).
+Only operator-reviewed fictional PDFs matching these exact bytes are admitted;
+there may be at most 100 entries across the manifest and no duplicate digest
+for the same application. The existing 50-version lifetime cap remains.
+These records use `FICTIONAL_SUPPORTING`; they do not satisfy required tax or
+residence evidence. Repeated content with a different request key is rejected;
+current review requires the original authorization. Historical submitted
+readback remains bound to the stored immutable document metadata and bytes.
+The larger backend bound preserves readback after manifest rotation. Confirm
+actual scanner stream limits before hosted acceptance. This is not a live
+upload policy, permission to upload real records, or production activation.
 It does not generate encryption keys, create a temporary document root, or use
-the fixed-fixture scanner. The existing exact fictional-PDF allowlist is still
-an input restriction, not malware evidence. Scanner errors remain fail closed.
+the fixed-fixture scanner. Exact fictional-PDF admission remains an input
+restriction, not malware evidence. Scanner errors remain fail closed.
 
 ## Protected database transition boundary
 

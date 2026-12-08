@@ -447,7 +447,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <h1>Supporting documents</h1><p>{{ household.school.name }} · {{ household.name }} · {{ year.name }}</p>
 {% if submitted %}<p class="tag">Submitted documents — read-only</p>{% else %}
 <section class="panel"><h2>Fictional file intake</h2>
-<p>Download a sample, select the downloaded file, and save it. Only the exact generated samples are accepted. Do not select actual tax or financial records.</p>
+<p>Download a sample, select the downloaded file, and save it. Only the exact generated samples{% if supporting_samples %} and supporting PDFs expressly authorized for this fictional application{% endif %} are accepted. Do not select actual tax or financial records.</p>
 <p><a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk 'original' %}">Original fictional PDF</a> · <a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk 'corrected' %}">Corrected fictional PDF</a></p>
 {% if residence_sample %}<p><a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk 'residence' %}">Fictional Monroeville residence PDF</a></p>{% endif %}
 {% if tax_samples %}<ul>{% for sample in tax_samples %}<li><a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk sample %}">Fictional tax PDF ({{ sample }})</a></li>{% endfor %}</ul>{% endif %}
@@ -455,7 +455,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% csrf_token %}<input type="hidden" name="request_key" value="{{ document_request_key }}">
 <label for="document-file">Choose fictional PDF</label><input id="document-file" name="document_file" type="file" accept="application/pdf,.pdf" required>
 <button type="submit">Save fictional document</button></form>
-<p class="muted">The file name is not transmitted or retained. The fixed sample allowlist is not antivirus certification.</p>
+<p class="muted">The file name is not transmitted or retained. The exact-document allowlist is not antivirus certification. Maximum accepted file size: {{ document_max_bytes }} bytes.</p>
 </section>
 {% endif %}
 <section class="panel"><h2>Saved document versions</h2><p id="document-count">{{ documents|length }} listed</p>
@@ -1253,7 +1253,7 @@ for (const form of document.querySelectorAll("form[data-command]")) {
       const file = fields.get("document_file");
       const limit = {{ document_max_bytes|default:4096 }};
       if (!(file instanceof File) || file.size < 1 || file.size > limit) {
-        message.textContent = "Choose one of the two bounded fictional PDFs.";
+        message.textContent = "Choose an authorized fictional PDF within the displayed file-size limit.";
         document.body.dataset.pending = "no";
         for (const button of buttons) button.disabled = false;
         return;
