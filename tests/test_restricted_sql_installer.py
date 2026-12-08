@@ -32,6 +32,15 @@ class PackagedSqlSourceTests(unittest.TestCase):
                 self.assertIn("h.school_id=s.id AND h.is_active", entry)
                 self.assertIn("y.school_id=s.id", entry)
 
+    def test_durable_contributor_collection_remains_closed_without_grant_registry(self):
+        for name in ("private_contributor_collect_read", "private_contributor_collect_append"):
+            body = self.operation_body(name)
+            self.assertIn("Durable contributor authorization unavailable", body)
+            self.assertLess(body.index("Durable contributor authorization unavailable"),
+                            body.index("SELECT * INTO v_app"))
+        self.assertNotIn("Durable contributor authorization unavailable",
+                         self.operation_body("private_contributor_hold"))
+
     def operation_body(self, name):
         return next(routine.body for routine in restricted_sql.routines()
                     if routine.name == "jireh_restricted_" + name + "_v1")

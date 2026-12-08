@@ -1848,6 +1848,15 @@ def _durable_scope_boundary(routine):
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Durable financial scope unavailable';
     END IF;
 """
+    if name in {"private_contributor_collect_read", "private_contributor_collect_append"}:
+        # A durable household receipt is not a contributor grant. The fixture
+        # registry is intentionally unavailable in this profile; deny direct
+        # journal calls until independently issued contributor grants exist.
+        boundary += f"""
+    IF pg_catalog.left(SESSION_USER::text,{len(DURABLE_CUSTOMER_ROLE_PREFIX)})='{DURABLE_CUSTOMER_ROLE_PREFIX}' THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Durable contributor authorization unavailable';
+    END IF;
+"""
     before, marker, after = routine.body.partition("\nBEGIN\n")
     if not marker:
         raise ValueError("Missing durable restricted operation entry: " + name)
