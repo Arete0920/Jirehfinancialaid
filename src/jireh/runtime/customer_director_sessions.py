@@ -25,7 +25,7 @@ from jireh.schools.login_budget import charge_director_assertion_attempt
 from jireh.schools.models import DirectorWebAuthnChallenge, DirectorWebAuthnCredential, GrantTransitionEvent
 from jireh.schools.session_views import authenticate_session, end_session
 
-from .customer_financial_policy import financial_profile_available
+from .customer_financial_policy import financial_school_allowed
 
 DIRECTOR_SESSION_KEY = "jireh_customer_director_session"
 _TEST_SETTINGS = frozenset({"jireh.schools.test_settings", "jireh.schools.postgres_test_settings"})
@@ -60,9 +60,7 @@ def _director_credentials(user, school_id):
             or user.groups.exists()):
         return DirectorWebAuthnCredential.objects.none()
     permissions = user.user_permissions.all()
-    if financial_profile_available() and any(
-        scope[0] == school_id for scope in settings.JIREH_FINANCIAL_FIXTURE_SCOPES
-    ):
+    if financial_school_allowed(school_id):
         permissions = permissions.exclude(
             content_type__app_label="financial_aid", content_type__model="fictionalneeddecision",
             codename="add_fictionalneeddecision",

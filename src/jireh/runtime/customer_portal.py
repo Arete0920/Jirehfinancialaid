@@ -34,7 +34,7 @@ from .customer_director_sessions import (
 from .customer_family_sessions import FAMILY_SESSION_KEY, family_session_eligible
 from .customer_onboarding import ONBOARDING_SESSION_KEY, first_household_eligible
 from .customer_urls import customer_core_available
-from .customer_financial_policy import financial_profile_available, financial_scope_allowed
+from .customer_financial_policy import financial_profile_available, financial_school_allowed, financial_scope_allowed
 
 _SCOPE_LIMIT = 100
 _NIL = UUID(int=0)
@@ -248,9 +248,7 @@ def portal_director(request, school_id, academic_year_id):
     if workload.status_code != 200:
         return workload
     submitted_aid_summary = None
-    if financial_profile_available() and any(
-            scope[0] == school_id and scope[2] == academic_year_id
-            for scope in settings.JIREH_FINANCIAL_FIXTURE_SCOPES):
+    if financial_school_allowed(school_id, academic_year_id):
         from jireh.financial_aid.submitted_aid import SubmittedAidError, read_school_aid_totals
         from jireh.schools.workspace_submitted_aid import aid_summary
 
