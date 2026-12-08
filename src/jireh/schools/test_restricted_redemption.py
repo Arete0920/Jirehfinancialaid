@@ -171,6 +171,45 @@ class RestrictedRedemptionPostgresTests(RestrictedPostgresLoginMixin, Transactio
                 customer.rollback()
         self.assertEqual(self.authority_rows(), before)
 
+    def test_actual_login_synthetic_financial_scope_is_read_only(self):
+        from datetime import date
+
+        import psycopg
+
+        from .models import AcademicYear, SyntheticFinancialScopeAdmission
+
+        year = AcademicYear.objects.create(school=self.school, name="Fictional scope year",
+            start_date=date(2026, 7, 1), end_date=date(2027, 6, 30))
+        receipt = SyntheticFinancialScopeAdmission.objects.create(
+            school=self.school, household=self.household, academic_year=year, evidence_sha256="a" * 64,
+        )
+        table = "public.schools_syntheticfinancialscopeadmission"
+        with self.customer_connection() as customer:
+            self.assertEqual(customer.execute(
+                f"SELECT school_id, household_id, academic_year_id, evidence_sha256, revoked_at FROM {table} WHERE id=%s",
+                (receipt.pk,)).fetchone(), (self.school.pk, self.household.pk, year.pk, "a" * 64, None))
+        for statement, parameters in (
+            (f"INSERT INTO {table} DEFAULT VALUES", ()),
+            (f"UPDATE {table} SET revoked_at=clock_timestamp() WHERE id=%s", (receipt.pk,)),
+            (f"UPDATE {table} SET evidence_sha256=%s WHERE id=%s", ("b" * 64, receipt.pk)),
+            (f"DELETE FROM {table} WHERE id=%s", (receipt.pk,)),
+            (f"TRUNCATE {table}", ()),
+        ):
+            with self.subTest(statement=statement):
+                with self.assertRaises(psycopg.errors.InsufficientPrivilege) as caught:
+                    with self.customer_connection() as customer:
+                        customer.execute(statement, parameters)
+                self.assertEqual(caught.exception.sqlstate, "42501")
+        with connection.cursor() as cursor:
+            for role in (self.operator_role, self.journal_role):
+                cursor.execute("SELECT has_table_privilege(%s,%s,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'), "
+                               "has_any_column_privilege(%s,%s,'SELECT,INSERT,UPDATE,REFERENCES')",
+                               (role, table, role, table))
+                self.assertEqual(cursor.fetchone(), (False, False))
+        receipt.refresh_from_db()
+        self.assertIsNone(receipt.revoked_at)
+        self.assertEqual(receipt.evidence_sha256, "a" * 64)
+
     def test_actual_login_private_contributor_hold_is_scoped_and_read_only(self):
         from datetime import date
         from psycopg.errors import CheckViolation

@@ -3614,6 +3614,51 @@
     ],
     "model": "schools.Student"
   },
+  "schools_syntheticfinancialscopeadmission": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "evidence_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "revoked_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "academic_year_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "household_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      }
+    ],
+    "model": "schools.SyntheticFinancialScopeAdmission"
+  },
   "schools_syntheticschoolprovisioningreceipt": {
     "columns": [
       {

@@ -71,6 +71,16 @@ class RoleGrantsTests(unittest.TestCase):
     def test_private_reconciliation_receipt_is_journal_only(self):
         self._assert_private_receipt_is_journal_only("financial_aid_syntheticcontributorreconciliation")
 
+    def test_synthetic_financial_scope_is_customer_read_only(self):
+        table = "schools_syntheticfinancialscopeadmission"
+        grant = CUSTOMER[table]
+        self.assertEqual((grant.select, grant.insert, grant.update, grant.delete), (True, (), (), False))
+        self.assertNotIn(table, OPERATOR)
+        self.assertNotIn(table, JOURNAL_OWNER)
+        statements = acl_statements(**ROLES)
+        grants = [sql for sql in statements if sql.startswith("GRANT") and f'ON TABLE "public"."{table}"' in sql]
+        self.assertEqual(grants, [f'GRANT SELECT ON TABLE "public"."{table}" TO "fixture_customer";'])
+
     def test_customer_protected_tables_are_select_only(self):
         for table in PROTECTED_TABLES:
             with self.subTest(table=table):

@@ -80,6 +80,23 @@ def _active_scope_records(school_id, scopes):
     ).exists()
 
 
+def durable_financial_scope_allowed(school_id, household_id, academic_year_id):
+    """Read the independent synthetic scope receipt without activating a profile.
+
+    This prerequisite is not a session, actor, intake-window or payment grant.
+    The existing fixture-only admission path deliberately does not call it.
+    """
+    from jireh.schools.models import SyntheticFinancialScopeAdmission
+
+    if not all(_valid_identity(identifier) for identifier in (school_id, household_id, academic_year_id)):
+        return False
+    return SyntheticFinancialScopeAdmission.objects.filter(
+        school_id=school_id, household_id=household_id, academic_year_id=academic_year_id,
+        revoked_at__isnull=True, school__is_active=True, household__is_active=True,
+        household__school_id=school_id, academic_year__school_id=school_id,
+    ).exists()
+
+
 def financial_scope_allowed(school_id, household_id, academic_year_id):
     scope = (school_id, household_id, academic_year_id)
     if not all(_valid_identity(identifier) for identifier in scope) or not financial_profile_available():
