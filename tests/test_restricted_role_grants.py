@@ -95,6 +95,19 @@ class RoleGrantsTests(unittest.TestCase):
         self.assertIs(CUSTOMER[table].select, True)
         self.assertEqual(JOURNAL_OWNER[table].select, ("scope_id", "application_id", "inventory", "revoked_at"))
 
+    def test_geographic_admission_limits_journal_to_relation_and_digest_metadata(self):
+        table = "financial_aid_syntheticgeographicassessmentadmission"
+        self.assertIs(CUSTOMER[table].select, True)
+        self.assertNotIn(table, OPERATOR)
+        self.assertEqual(set(JOURNAL_OWNER[table].select), {
+            "scope_id", "submission_id", "source_version", "source_decision_id", "policy_id", "policy_revision",
+            "plan_id", "created_at", "fixture_id", "fixture_revision", "fixture_sha256", "result_sha256",
+            "expires_at", "revoked_at",
+        })
+        for grants in (CUSTOMER, JOURNAL_OWNER):
+            grant = grants[table]
+            self.assertEqual((grant.insert, grant.update, grant.delete), ((), (), False))
+
     def test_durable_contributor_grant_is_read_only(self):
         table = "financial_aid_syntheticcontributorgrant"
         self.assertEqual((CUSTOMER[table].select, CUSTOMER[table].insert,

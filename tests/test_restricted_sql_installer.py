@@ -169,6 +169,20 @@ class PackagedSqlSourceTests(unittest.TestCase):
         self.assertIn("Restricted geographic award policy unavailable", next(
             row.body for row in restricted_sql.routines() if row.name == "jireh_sub_decision_guard"))
 
+    def test_durable_geographic_journals_require_the_admitted_result_and_current_revision(self):
+        assessment = self.operation_body("geographic_assessment_append")
+        award = self.operation_body("geographic_student_decide")
+        for body in (assessment, award):
+            self.assertIn("g.result_sha256=pg_catalog.encode", body)
+            self.assertIn("g.expires_at>pg_catalog.clock_timestamp()", body)
+            self.assertIn("g.revoked_at IS NULL", body)
+            self.assertIn("newer.fixture_revision>g.fixture_revision", body)
+            self.assertIn("g.source_decision_id IS NOT DISTINCT FROM", body)
+            self.assertIn("g.policy_revision=v_policy.revision", body)
+        self.assertIn("g.fixture_sha256=p_result_payload->>'fixture_sha256'", assessment)
+        self.assertIn("p_result_payload:=p_result_payload->'result'", assessment)
+        self.assertIn("IF v_release IS DISTINCT FROM true THEN", award)
+
     def test_private_reconciliation_requires_current_bound_evidence(self):
         append = self.operation_body("private_contributor_reconciliation_append")
         current = self.operation_body("private_contributor_reconciliation_current")

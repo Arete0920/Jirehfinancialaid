@@ -1512,6 +1512,64 @@ class SyntheticTaxWageReview(_SyntheticSubmittedAidRecord):
         return super().save(force_insert=True)
 
 
+class SyntheticGeographicAssessmentAdmission(GrantImmutableBinding, UUIDStampedModel):
+    """Trusted, version-specific admission for an independently evaluated fictional case."""
+
+    IMMUTABLE_FIELDS = ("id", "created_at", "scope_id", "submission_id", "source_version",
+                        "source_decision_id", "policy_id", "policy_revision", "plan_id", "fixture_id",
+                        "fixture_revision", "fixture_sha256", "result_sha256", "fixture_ciphertext", "expires_at")
+    scope = models.ForeignKey(SyntheticFinancialScopeAdmission, on_delete=models.PROTECT, related_name="+")
+    submission = models.ForeignKey(SyntheticFinalSubmission, on_delete=models.PROTECT, related_name="+")
+    source_version = models.PositiveIntegerField()
+    source_decision = models.ForeignKey(SyntheticAmendmentDecision, on_delete=models.PROTECT,
+                                        null=True, blank=True, related_name="+")
+    policy = models.ForeignKey(SyntheticAidPolicyRevision, on_delete=models.PROTECT, related_name="+")
+    policy_revision = models.PositiveIntegerField()
+    plan = models.ForeignKey(FictionalSchoolPlanRevision, on_delete=models.PROTECT, related_name="+")
+    fixture_id = models.UUIDField()
+    fixture_revision = models.PositiveIntegerField()
+    fixture_sha256 = models.CharField(max_length=64)
+    result_sha256 = models.CharField(max_length=64)
+    fixture_ciphertext = models.BinaryField(max_length=262172, editable=False)
+    expires_at = models.DateTimeField()
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["submission", "fixture_id", "fixture_revision"],
+                                    name="jireh_geographic_admission_fixture"),
+            models.CheckConstraint(condition=Q(source_version=1, source_decision__isnull=True)
+                                   | Q(source_version__gt=1, source_decision__isnull=False),
+                                   name="jireh_geographic_admission_source"),
+            models.CheckConstraint(condition=Q(fixture_revision__gt=0, policy_revision__gt=0,
+                                               fixture_sha256__regex=r"^[0-9a-f]{64}$",
+                                               result_sha256__regex=r"^[0-9a-f]{64}$"),
+                                   name="jireh_geographic_admission_metadata"),
+            models.CheckConstraint(condition=Q(revoked_at__isnull=True) | Q(revoked_at__gte=models.F("created_at")),
+                                   name="jireh_geographic_admission_revocation"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self._state.adding:
+            from .durable_geographic_admission import decode_assessment_admission
+            from .submitted_aid_policy import SubmittedAidError
+
+            try:
+                if self.revoked_at is not None or _live_synthetic_admission(self.scope_id) is None:
+                    raise SubmittedAidError("assessment_admission_unavailable")
+                decode_assessment_admission(self, self.submission)
+            except (SubmittedAidError, AttributeError, SyntheticFinalSubmission.DoesNotExist):
+                raise ValidationError("Geographic assessment admission unavailable.") from None
+        else:
+            prior = type(self).objects.filter(pk=self.pk).values("revoked_at").first()
+            if prior is None or (prior["revoked_at"] is not None and prior["revoked_at"] != self.revoked_at):
+                raise ValidationError("Geographic assessment admission revocation is terminal.")
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Geographic assessment admission history is immutable.")
+
+
 class SyntheticSubmittedAssessment(_SyntheticSubmittedAidRecord):
     """Frozen evaluation of one submitted version using one explicit policy."""
 

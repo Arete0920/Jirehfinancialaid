@@ -925,6 +925,44 @@ END;
 """
 OPERATIONS.append(operation("assessment_append", _ASSESSMENT_ARGUMENTS, _ASSESSMENT_BODY))
 
+def _geographic_admission_exists(*, source, decision, fixture, revision, assessed, result, digest=None):
+    fixture_digest_check = f"AND g.fixture_sha256={digest}" if digest is not None else ""
+    return f"""EXISTS (
+        SELECT 1 FROM public.financial_aid_syntheticgeographicassessmentadmission g
+        JOIN public.schools_syntheticfinancialscopeadmission scope ON scope.id=g.scope_id
+        WHERE g.submission_id=v_final.id AND g.source_version={source}
+          AND g.source_decision_id IS NOT DISTINCT FROM {decision}
+          AND g.policy_id=v_policy.id AND g.policy_revision=v_policy.revision AND g.plan_id=v_final.plan_id
+          AND scope.school_id=v_app.school_id AND scope.household_id=v_app.household_id
+          AND scope.academic_year_id=v_app.academic_year_id AND scope.revoked_at IS NULL
+          AND g.fixture_id={fixture} AND g.fixture_revision={revision} AND g.revoked_at IS NULL
+          AND g.created_at<={assessed} AND g.expires_at>pg_catalog.clock_timestamp() {fixture_digest_check}
+          AND g.result_sha256=pg_catalog.encode(pg_catalog.sha256(
+              pg_catalog.convert_to(({result})::text,'UTF8')),'hex')
+          AND NOT EXISTS (
+              SELECT 1 FROM public.financial_aid_syntheticgeographicassessmentadmission newer
+              WHERE newer.scope_id=g.scope_id AND newer.submission_id=g.submission_id
+                AND newer.source_version=g.source_version AND newer.policy_id=g.policy_id AND newer.plan_id=g.plan_id
+                AND newer.fixture_id=g.fixture_id AND newer.fixture_revision>g.fixture_revision
+          )
+    )"""
+
+
+_DURABLE_GEOGRAPHIC_ASSESSMENT = f"""
+    IF pg_catalog.left(SESSION_USER::text,23)='{DURABLE_CUSTOMER_ROLE_PREFIX}' THEN
+        IF pg_catalog.jsonb_typeof(p_result_payload) IS DISTINCT FROM 'object'
+           OR (p_result_payload-'fixture_sha256'-'result') IS DISTINCT FROM '{{}}'::jsonb
+           OR pg_catalog.jsonb_typeof(p_result_payload->'result') IS DISTINCT FROM 'object'
+           OR NOT {_geographic_admission_exists(source="v_source_version", decision="v_source_decision",
+               fixture="p_fixture_id", revision="p_fixture_revision", assessed="p_assessed_at",
+               result="p_result_payload->'result'", digest="p_result_payload->>'fixture_sha256'")} THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Durable geographic assessment input unavailable';
+        END IF;
+        p_result_payload:=p_result_payload->'result';
+    END IF;
+"""
+
+
 _GEOGRAPHIC_ASSESSMENT_SCOPE = r"""
     IF p_residence_receipt_id IS NULL OR p_tax_receipt_id IS NULL OR p_tax_confirmation_digest IS NULL
        OR p_assessed_at IS NULL OR p_valid_until IS NULL
@@ -955,7 +993,7 @@ OPERATIONS.append(operation("geographic_assessment_append", (*_ASSESSMENT_ARGUME
         "       OR v_policy.policy_payload->'geographic'->'terms'->>'version' "
         "IS DISTINCT FROM 'fictional-geographic-reference-tax-2025-line22-v1'\n"
         "       OR v_source_version IS NULL OR v_source_version<1").replace(_ASSESSMENT_EVIDENCE_SHA,
-        _GEOGRAPHIC_ASSESSMENT_SCOPE + _ASSESSMENT_EVIDENCE_SHA)))
+        _DURABLE_GEOGRAPHIC_ASSESSMENT + _GEOGRAPHIC_ASSESSMENT_SCOPE + _ASSESSMENT_EVIDENCE_SHA)))
 
 OPERATIONS.append(operation("student_decide", (
     ("p_decision_id", "uuid"), ("p_action_id", "uuid"), ("p_actor_id", "integer"), ("p_submission_id", "uuid"),
@@ -1061,8 +1099,18 @@ if _STUDENT_DECISION.name != "jireh_restricted_student_decide_v1":
     raise ValueError("Restricted student decision source unavailable")
 
 _GEOGRAPHIC_DECISION_POLICY = """v_policy.policy_payload->>'schema' IN ('synthetic-submitted-aid-policy-v3','synthetic-submitted-aid-policy-v4')"""
+_DURABLE_GEOGRAPHIC_DECISION = f"""
+        IF pg_catalog.left(SESSION_USER::text,23)='{DURABLE_CUSTOMER_ROLE_PREFIX}'
+           AND NOT {_geographic_admission_exists(source="v_assessment.source_version",
+               decision="v_assessment.source_decision_id", fixture="v_assessment.fixture_id",
+               revision="v_assessment.fixture_revision", assessed="v_assessment.assessed_at",
+               result="v_assessment.result_payload")} THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Durable geographic award input unavailable';
+        END IF;
+"""
 _GEOGRAPHIC_DECISION_SCOPE = r"""
     IF v_release IS DISTINCT FROM true THEN
+""" + _DURABLE_GEOGRAPHIC_DECISION + r"""
         IF v_base IS DISTINCT FROM v_assessment.source_version
            OR p_residence_authenticator IS NULL OR p_residence_authenticator !~ '^[0-9a-f]{64}$'
            OR p_tax_receipt_id IS NULL OR p_tax_confirmation_digest IS NULL
