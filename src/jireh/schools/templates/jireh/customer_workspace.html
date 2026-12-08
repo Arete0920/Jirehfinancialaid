@@ -665,15 +665,26 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if decision_budget.overallocated %}<p>Recorded fictional decisions exceed the current simulated budget. Review the plan and existing decisions before continuing.</p>{% endif %}
 <p>Plan revision {{ decision_budget.plan_revision }}. Excludes the independent fixed $250 offer rehearsal. Not actual commitments or disbursements.</p></section>
 {% endif %}
-<section class="panel"><h2>Application records</h2>
+<section class="panel" aria-labelledby="application-records-heading"><h2 id="application-records-heading">Application records</h2>
+<form method="get" action="{% url 'jireh_workspace_director' school.pk year.pk %}">
+<label for="case-status-filter">Application status</label>
+<select id="case-status-filter" name="status"><option value=""{% if not inventory.status_filter %} selected{% endif %}>All statuses</option><option value="DRAFT"{% if inventory.status_filter == "DRAFT" %} selected{% endif %}>Draft</option><option value="SUBMITTED"{% if inventory.status_filter == "SUBMITTED" %} selected{% endif %}>Submitted (fictional)</option></select>
+<label for="case-reference-filter">Application reference (optional)</label>
+<input id="case-reference-filter" name="reference" value="{{ inventory.reference_filter }}" maxlength="36" autocomplete="off" spellcheck="false">
+<div class="questionnaire-controls"><button type="submit">Filter cases</button><a href="{% url 'jireh_workspace_director' school.pk year.pk %}">Clear filters</a></div>
+</form>
+<p id="case-page-status">Page {{ inventory.pagination.page }} of {{ inventory.pagination.pages }} · {{ inventory.pagination.total }} matching record{{ inventory.pagination.total|pluralize }}</p>
 {% if inventory.applications %}
 <div class="table-wrap"><table class="application-records" aria-label="Saved application records"><thead><tr><th>Application reference</th><th>Status</th><th>Review</th></tr></thead><tbody>
 {% for case in inventory.applications %}
 <tr><td>{{ case.id }}</td><td>{{ case.status }}</td><td><a href="{% url 'jireh_workspace_case' school.pk year.pk case.id %}">Open case</a></td></tr>
 {% endfor %}
 </tbody></table></div>
-{% if inventory.has_more %}<p class="muted">First 100 records shown. Full pagination is not yet available.</p>{% endif %}
-{% else %}<p>No application records.</p>{% endif %}
+{% else %}<p>No application records match these filters.</p>{% endif %}
+{% if inventory.pagination.previous or inventory.pagination.next %}<nav class="questionnaire-controls" aria-label="Application record pages">
+{% if inventory.pagination.previous %}<a class="button" href="?page={{ inventory.pagination.previous }}&amp;status={{ inventory.status_filter }}&amp;reference={{ inventory.reference_filter }}">Previous page</a>{% endif %}
+{% if inventory.pagination.next %}<a class="button" href="?page={{ inventory.pagination.next }}&amp;status={{ inventory.status_filter }}&amp;reference={{ inventory.reference_filter }}">Next page</a>{% endif %}
+</nav>{% endif %}
 </section>
 {% elif mode == "submitted_assessment" %}
 <p><a href="{% url 'jireh_workspace_case' school.pk year.pk application_id %}">Return to application case</a></p>

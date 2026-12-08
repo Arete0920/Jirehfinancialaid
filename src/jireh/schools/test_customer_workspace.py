@@ -113,6 +113,29 @@ class CustomerWorkspaceTests(TestCase):
                          self.scope[0], self.scope[2], draft.json()["id"])
         self.assertContains(case, 'id="case-child-count">2</strong>')
 
+    def test_director_case_navigation_and_filter_readback(self):
+        for number in range(101):
+            household = Household.objects.create(school_id=self.scope[0], name=f"Page household {number}")
+            AidApplication.objects.create(school_id=self.scope[0], academic_year_id=self.scope[2],
+                                          household=household, created_by=self.fixture["parent"])
+        director = self._client("director_a")
+        url = reverse("jireh_workspace_director", args=(self.scope[0], self.scope[2]))
+        page = director.get(url, secure=True)
+        self.assertContains(page, "Page 1 of 2")
+        self.assertContains(page, "Next page")
+        last = AidApplication.objects.for_school(self.scope[0]).order_by("created_at", "pk").last()
+        self.assertNotContains(page, str(last.pk))
+        second = director.get(url, {"page": 2, "status": "DRAFT"}, secure=True)
+        self.assertContains(second, "Page 2 of 2")
+        self.assertContains(second, "Previous page")
+        self.assertContains(second, str(last.pk))
+        self.assertNotContains(second, "Next page")
+        filtered = director.get(url, {"reference": str(last.pk)}, secure=True)
+        self.assertContains(filtered, "Page 1 of 1")
+        self.assertContains(filtered, str(last.pk))
+        self.assertEqual(director.get(url, {"page": 3}, secure=True).status_code, 404)
+        self.assertEqual(self._client("parent").get(url, {"page": 2}, secure=True).status_code, 404)
+
     def _batch_setup(self):
         family = self._client("parent")
         self._get(family, "jireh_workspace_family", *self.scope)

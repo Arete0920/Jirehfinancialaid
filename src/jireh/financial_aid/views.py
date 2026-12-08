@@ -5,7 +5,10 @@ read-only: no raw family finances, document content, awards or mutations.
 The explicit authenticated fixture profile may expose revision-bound assessment metadata.
 """
 
+from uuid import UUID
+
 from django.core.exceptions import PermissionDenied
+from django.core.paginator import EmptyPage, Paginator
 from django.db import transaction
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404
@@ -36,14 +39,35 @@ def staff_application_index(request, school_id, academic_year_id):
         AcademicYear.objects.for_school(school.pk),
         pk=academic_year_id,
     )
-    # Cap responses to protect the read-only prototype from unbounded queries.
-    # Pagination and full school reporting require a separate reviewed feature.
-    rows = list(
-        AidApplication.objects.for_school(school.pk)
-        .filter(academic_year_id=year.pk)
-        .order_by("created_at", "pk")
-        .values("id", "household_id", "status")[:101]
-    )
+    # Parse only after school/year authorization. Keep each page bounded and
+    # use a unique tie-breaker so an unchanged collection has stable ordering.
+    if any(len(request.GET.getlist(key)) > 1 for key in ("page", "status", "reference")):
+        return JsonResponse({"detail": "Invalid case filter."}, status=400)
+    number = request.GET.get("page", "1")
+    status = request.GET.get("status", "")
+    reference = request.GET.get("reference", "")
+    if (not number.isascii() or not number.isdecimal() or len(number) > 9
+            or number.startswith("0") or status not in ("", AidApplication.STATUS_DRAFT,
+                                                        AidApplication.STATUS_SUBMITTED)):
+        return JsonResponse({"detail": "Invalid case filter."}, status=400)
+    records = AidApplication.objects.for_school(school.pk).filter(academic_year_id=year.pk)
+    if status:
+        records = records.filter(status=status)
+    if reference:
+        try:
+            identifier = UUID(reference)
+            if reference.lower() != str(identifier):
+                raise ValueError()
+        except ValueError:
+            return JsonResponse({"detail": "Invalid case filter."}, status=400)
+        reference = str(identifier)
+        records = records.filter(pk=identifier)
+    paginator = Paginator(records.order_by("created_at", "pk").values(
+        "id", "household_id", "status"), 100)
+    try:
+        page = paginator.page(int(number))
+    except EmptyPage:
+        return JsonResponse({"detail": "Not found."}, status=404)
     return JsonResponse(
         {
             "school_id": str(school.pk),
@@ -54,9 +78,18 @@ def staff_application_index(request, school_id, academic_year_id):
                     "household_id": str(row["household_id"]),
                     "status": row["status"],
                 }
-                for row in rows[:100]
+                for row in page
             ],
-            "has_more": len(rows) > 100,
+            "has_more": page.has_next(),
+            "pagination": {
+                "page": page.number,
+                "pages": paginator.num_pages,
+                "total": paginator.count,
+                "previous": page.previous_page_number() if page.has_previous() else None,
+                "next": page.next_page_number() if page.has_next() else None,
+            },
+            "status_filter": status,
+            "reference_filter": reference,
         }
     )
 
