@@ -427,6 +427,50 @@ class SubmittedAidReaderTests(SubmittedAidReaderFixture, TestCase):
                 self.assertEqual(self.get(self.director_client, url).status_code, 404)
         self.assertEqual(self.get(self.director_client, url).status_code, 404)
 
+    def test_signed_first_policy_requires_explicit_payload_and_latest_plan(self):
+        from .submitted_aid import publish_school_plan
+        from .submitted_aid_policy import policy_digest
+
+        year = AcademicYear.objects.create(school=self.school, name="Next fictional policy year",
+            start_date=self.year.start_date + timedelta(days=366), end_date=self.year.end_date + timedelta(days=366))
+        scope = dict(user=self.actor, school_id=self.school.pk, academic_year_id=year.pk)
+        url = reverse("jireh_workspace_school_policy", args=(self.school.pk, year.pk))
+        historical = reverse("jireh_workspace_school_policy_history", args=(self.school.pk, year.pk, 1))
+        scopes = (*settings.JIREH_FINANCIAL_FIXTURE_SCOPES, (self.school.pk, self.household.pk, year.pk))
+        with self.settings(JIREH_FINANCIAL_FIXTURE_SCOPES=scopes):
+            self.assertNotContains(self.get(self.director_client, url), "Publish first policy")
+            first = publish_school_plan(**scope, action_id=uuid4(), expected_revision=0, plan=self.plan.as_plan())
+            page = self.get(self.director_client, url)
+            self.assertContains(page, "Publish first policy")
+            self.assertIn("no-store", page["Cache-Control"])
+            fields = {**page.context["initial_policy_form"].initial, "version": "first-fictional-policy",
+                      "policy_payload": json.dumps(self.payload), "confirmed": "yes"}
+            self.assertEqual(fields["plan_id"], first.pk)
+            for malformed in ("{}", "[]", '{"schema": 1, "schema": 2}', '{"value": NaN}', "{"):
+                self.assertEqual(self.html_post(url, fields | {"policy_payload": malformed}).status_code, 400)
+            self.assertEqual(self.html_post(url, fields | {"version": ["first", "second"]}).status_code, 400)
+            self.assertEqual(self.html_post(url, fields, csrf=False).status_code, 403)
+            self.assertEqual(self.html_post(url, fields, client=self.family_client).status_code, 403)
+            latest = publish_school_plan(**scope, action_id=uuid4(), expected_revision=1,
+                plan=replace(self.plan.as_plan(), annual_aid_budget_cents=self.plan.as_plan().annual_aid_budget_cents + 100))
+            self.assertEqual(self.html_post(url, fields).status_code, 409)
+            self.assertFalse(SyntheticAidPolicyRevision.objects.filter(academic_year=year).exists())
+            current = self.get(self.director_client, url)
+            fields = fields | current.context["initial_policy_form"].initial
+            self.assertEqual(fields["plan_id"], latest.pk)
+            self.assertEqual(self.html_post(url, fields).status_code, 302)
+            self.assertEqual(self.html_post(url, fields).status_code, 302)
+            self.assertEqual(self.html_post(url, fields | {"action_id": uuid4()}).status_code, 409)
+            row = SyntheticAidPolicyRevision.objects.get(academic_year=year)
+            self.assertEqual((row.revision, row.plan_id, row.created_by_id, row.policy_payload, row.policy_sha256),
+                             (1, latest.pk, self.actor.pk, self.payload, policy_digest(self.payload)))
+            self.assertContains(self.get(self.director_client, url), "Pinned annual school plan")
+            self.assertNotContains(self.get(self.director_client, url), "Publish first policy")
+            self.assertEqual(self.html_post(historical, fields).status_code, 405)
+            self.assertContains(self.get(self.director_client, historical), "Historical policy")
+            foreign = reverse("jireh_workspace_school_policy", args=(self.other_school.pk, self.other_year.pk))
+            self.assertEqual(self.html_post(foreign, fields).status_code, 403)
+
     def test_signed_policy_limit_publication_preserves_plan_and_history(self):
         url = reverse("jireh_workspace_school_policy", args=(self.school.pk, self.year.pk))
         history = reverse("jireh_workspace_school_policy_history", args=(self.school.pk, self.year.pk, 1))

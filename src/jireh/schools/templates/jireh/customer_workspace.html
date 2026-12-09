@@ -665,6 +665,11 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p>Use fictional values only. Publishing creates a new policy revision on the same plan and calculation basis. Existing assessments may require renewed evidence; prior decisions and budget commitments are not automatically changed.</p>
 <form method="post" action="{% url 'jireh_workspace_school_policy' school.pk year.pk %}">{% csrf_token %}{{ school_policy_form.as_p }}<button type="submit">Publish policy revision</button></form></section>
 {% endif %}
+{% if initial_policy_form %}
+<section class="panel"><h2>Publish the first policy</h2>
+<p>Use the complete, reviewed fictional school policy JSON. No policy rules or calculation defaults are supplied automatically. Publication binds the policy to the annual plan displayed above and retains immutable history.</p>
+<form method="post" action="{% url 'jireh_workspace_school_policy' school.pk year.pk %}">{% csrf_token %}{{ initial_policy_form.as_p }}<button type="submit">Publish first policy</button></form></section>
+{% endif %}
 {% elif mode == "school-plan" %}
 <p><a href="{% url 'jireh_workspace_school_policy' school.pk year.pk %}">School aid policy</a></p>
 <h1>Annual school plan</h1><p>{{ school.name }} · {{ year.name }}</p>

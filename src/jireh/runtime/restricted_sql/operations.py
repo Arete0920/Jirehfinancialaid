@@ -932,6 +932,13 @@ BEGIN
     IF v_revision<>p_expected_revision THEN
         RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted policy revision changed';
     END IF;
+    IF v_revision=0 AND p_plan_id IS DISTINCT FROM (
+        SELECT id FROM public.financial_aid_fictionalschoolplanrevision
+        WHERE school_id=p_school_id AND academic_year_id=p_academic_year_id
+        ORDER BY revision DESC LIMIT 1
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted initial policy plan changed';
+    END IF;
     v_now:=pg_catalog.clock_timestamp();
     INSERT INTO public.financial_aid_syntheticaidpolicyrevision
       (id,created_at,updated_at,action_id,school_id,academic_year_id,plan_id,revision,version,created_by_id,actor_grant_id,
