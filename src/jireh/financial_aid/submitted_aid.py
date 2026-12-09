@@ -1172,6 +1172,53 @@ def validate_decision_audit_record(row):
 
 
 @transaction.atomic
+def read_school_policy_configuration(*, user, school_id, academic_year_id, revision=None):
+    """Read only the authorized school/year policy and its immutable plan."""
+    _enabled()
+    school, _, _ = _actor(user, school_id, PERMISSIONS["configure"])
+    year = _year(school_id, academic_year_id)
+    head = _policy_head(school_id, academic_year_id)
+    row = head
+    if revision is not None:
+        if type(revision) is not int or not 1 <= revision <= 2147483647:
+            raise Http404()
+        row = SyntheticAidPolicyRevision.objects.filter(
+            school_id=school_id, academic_year_id=academic_year_id, revision=revision).first()
+        if row is None:
+            raise Http404()
+    if row is not None:
+        row = _policy(row.pk, school_id, academic_year_id)
+        plan = row.plan
+        if plan.school_id != school_id or plan.academic_year_id != academic_year_id:
+            fail("plan_mismatch")
+    else:
+        plan = FictionalSchoolPlanRevision.objects.filter(
+            school_id=school_id, academic_year_id=academic_year_id).order_by("-revision").first()
+    return {"school": school, "year": year, "policy": row,
+            "head_revision": head.revision if head else 0, "plan": plan,
+            "plan_data": plan.as_plan() if plan is not None else None}
+
+
+@transaction.atomic
+def publish_school_policy_limits(*, user, school_id, academic_year_id, base_policy_id,
+                                 base_policy_sha256, expected_revision, action_id, version, limits):
+    """Revise only existing limits; never substitute a plan or calculation basis."""
+    _enabled()
+    _actor(user, school_id, PERMISSIONS["configure"])
+    _year(school_id, academic_year_id)
+    base = _policy(base_policy_id, school_id, academic_year_id)
+    digest_value(base_policy_sha256)
+    integer(expected_revision, 1, 2147483646)
+    if base.revision != expected_revision or not compare_digest(base.policy_sha256, base_policy_sha256):
+        fail("source_changed")
+    payload = {**base.policy_payload, "limits": limits}
+    return record_synthetic_aid_policy(
+        user=user, school_id=school_id, academic_year_id=academic_year_id, plan_id=base.plan_id,
+        action_id=action_id, expected_revision=expected_revision, version=version, policy_payload=payload,
+    )
+
+
+@transaction.atomic
 def record_synthetic_aid_policy(*, user, school_id, academic_year_id, plan_id, action_id,
                                 expected_revision, version: str, policy_payload):
     _enabled()

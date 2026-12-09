@@ -28,7 +28,7 @@ from . import test_customer_financial_portal as financial
 from . import test_final_submission_readers as final_readers
 from . import test_submitted_aid as core
 from .models import (
-    FictionalNeedDecision, FictionalSchoolPlanRevision, SyntheticAidOffer, SyntheticPaymentEvent, SyntheticStudentAidDecision,
+    FictionalNeedDecision, FictionalSchoolPlanRevision, SyntheticAidOffer, SyntheticAidPolicyRevision, SyntheticPaymentEvent, SyntheticStudentAidDecision,
     SyntheticStudentAidDecisionAudit, SyntheticSubmittedAssessment,
     SyntheticQuestionnaireDraft, SyntheticQuestionnaireEvent,
 )
@@ -385,6 +385,55 @@ class QuestionnairePolicyReaderTests(SubmittedAidReaderFixture, TestCase):
 
 @override_settings(**(financial.CustomerFinancialPortalTests._overridden_settings | core._SETTINGS))
 class SubmittedAidReaderTests(SubmittedAidReaderFixture, TestCase):
+    def test_signed_policy_limit_publication_preserves_plan_and_history(self):
+        url = reverse("jireh_workspace_school_policy", args=(self.school.pk, self.year.pk))
+        history = reverse("jireh_workspace_school_policy_history", args=(self.school.pk, self.year.pk, 1))
+        workload = self.get(self.director_client, reverse("jireh_workspace_director", args=(self.school.pk, self.year.pk)))
+        self.assertContains(workload, "Manage school aid policy")
+        page = self.get(self.director_client, url)
+        self.assertContains(page, "Revision 1")
+        self.assertContains(page, "Pinned annual school plan")
+        self.assertContains(page, "Publish policy revision")
+        self.assertIn("no-store", page["Cache-Control"])
+        fields = {**page.context["school_policy_form"].initial, "version": "fixture-policy-v2",
+                  "student_award_cap_cents": "9000.00", "confirmed": "yes"}
+        self.assertEqual(self.get(self.family_client, url).status_code, 403)
+        self.assertEqual(self.html_post(url, fields, client=self.family_client).status_code, 403)
+        self.assertEqual(self.html_post(url, fields, csrf=False).status_code, 403)
+        self.assertEqual(self.html_post(url, fields | {"student_award_cap_cents": "-1"}).status_code, 400)
+        self.assertEqual(self.html_post(url, fields | {"base_policy_sha256": "0" * 64}).status_code, 409)
+        self.assertEqual(self.html_post(url, fields | {"plan_id": str(uuid4())}).status_code, 400)
+        self.assertEqual(self.html_post(url, fields).status_code, 302)
+        updated = SyntheticAidPolicyRevision.objects.get(school=self.school, academic_year=self.year, revision=2)
+        expected = deepcopy(self.payload)
+        expected["limits"]["student_award_cap_cents"] = 900000
+        self.assertEqual(updated.policy_payload, expected)
+        self.assertEqual(updated.plan_id, self.plan.pk)
+        self.assertEqual(self.html_post(url, fields).status_code, 302)
+        self.assertEqual(self.html_post(url, fields | {"action_id": str(uuid4()), "version": "stale"}).status_code, 409)
+        self.assertEqual(SyntheticAidPolicyRevision.objects.filter(school=self.school, academic_year=self.year).count(), 2)
+        self.policy_record.refresh_from_db()
+        self.assertEqual(self.policy_record.policy_payload, self.payload)
+        self.assertContains(self.get(self.director_client, url), "Revision 2")
+        historic = self.get(self.director_client, history)
+        self.assertContains(historic, "Historical policy")
+        self.assertNotContains(historic, "Publish policy revision")
+        self.assertEqual(self.html_post(history, fields).status_code, 405)
+        for missing in (0, 3, 2147483648):
+            self.assertEqual(self.get(self.director_client, reverse("jireh_workspace_school_policy_history",
+                             args=(self.school.pk, self.year.pk, missing))).status_code, 404)
+        with self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE=False):
+            self.assertEqual(self.get(self.director_client, url).status_code, 404)
+            self.assertEqual(self.html_post(url, fields).status_code, 404)
+        foreign = reverse("jireh_workspace_school_policy", args=(self.other_school.pk, self.other_year.pk))
+        self.assertEqual(self.get(self.director_client, foreign).status_code, 403)
+        self.assertEqual(self.html_post(foreign, fields).status_code, 403)
+        permission = Permission.objects.get(content_type__app_label="financial_aid",
+            codename="configure_synthetic_aid_policy")
+        self.actor.user_permissions.remove(permission)
+        self.assertEqual(self.get(self.director_client, url).status_code, 403)
+        self.assertEqual(self.html_post(url, fields).status_code, 403)
+
     def test_five_bucket_recommendations_decisions_and_adjustments_match_across_views(self):
         initial = self.get(self.director_client, self.case_url(page=True))
         self.assertContains(initial, "Record submitted assessment")

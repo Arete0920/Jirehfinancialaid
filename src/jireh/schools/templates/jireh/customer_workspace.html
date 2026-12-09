@@ -639,9 +639,36 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if amendment_detail.decision %}<section class="panel"><h2>Recorded review decision</h2><p class="tag">{{ amendment_detail.decision.outcome }}</p><p>{{ amendment_detail.decision_reason|linebreaksbr }}</p>{% if amendment_detail.decision.applied_version %}<p>Applied version {{ amendment_detail.decision.applied_version }}</p>{% endif %}</section>{% endif %}
 {% if amendment_actions_available %}<section class="panel"><h2>Record review decision</h2><p>Approval changes the effective version only when the request still matches it. A stale pending request can be rejected. No fee or aid decision is changed here.</p><form method="post">{% csrf_token %}{{ decision_form.as_p }}<button type="submit">Record amendment review</button></form></section>
 {% elif not amendment_detail.decision %}<p>Review action unavailable. A requester cannot review their own request.</p>{% endif %}
+{% elif mode == "school-policy" %}
+<p><a href="{% url 'jireh_workspace_director' school.pk year.pk %}">Return to director workload</a></p>
+<h1>School aid policy</h1><p>{{ school.name }} · {{ year.name }}</p>
+<section class="panel"><h2>Policy revision</h2>
+{% if school_policy %}
+<p id="school-policy-revision">Revision {{ school_policy.revision }} · {{ school_policy.version }}</p>
+{% if school_policy_historical %}<p>Historical policy — read-only. <a href="{% url 'jireh_workspace_school_policy' school.pk year.pk %}">Current policy</a></p>{% endif %}
+<dl class="profile-readback">{% for limit in school_policy_limits %}<div><dt>{{ limit.label }}</dt><dd>{{ limit.amount }}</dd></div>{% endfor %}</dl>
+<nav class="questionnaire-controls" aria-label="Policy revisions">
+{% if school_policy_previous %}<a href="{% url 'jireh_workspace_school_policy_history' school.pk year.pk school_policy_previous %}">Previous revision</a>{% endif %}
+{% if school_policy_next %}<a href="{% url 'jireh_workspace_school_policy_history' school.pk year.pk school_policy_next %}">Next revision</a>{% endif %}
+</nav>
+{% else %}<p>No policy has been published for this school year.</p>{% endif %}
+</section>
+<section class="panel"><h2>{% if school_policy %}Pinned annual school plan{% else %}Latest annual school plan{% endif %}</h2>
+{% if school_policy_plan %}
+<p>Plan revision {{ school_policy_plan.revision }} · ZIP {{ school_policy_plan.postal_code }}</p>
+<dl class="profile-readback"><div><dt>Annual aid budget</dt><dd>{{ school_policy_plan.budget }}</dd></div><div><dt>Required fee</dt><dd>{{ school_policy_plan.required_fee }}</dd></div><div><dt>Sibling discount</dt><dd>{{ school_policy_plan.sibling_discount }}</dd></div></dl>
+<div class="table-wrap"><table><thead><tr><th>Grade band</th><th>Capacity</th><th>Enrolled</th><th>Tuition</th></tr></thead><tbody>{% for band in school_policy_plan.grade_bands %}<tr><td>{{ band.label }}</td><td>{{ band.capacity }}</td><td>{{ band.enrolled }}</td><td>{{ band.tuition }}</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<p>No annual plan is recorded.</p>{% endif %}
+<p class="muted">Plan readback only. This screen does not create or change a school plan.</p></section>
+{% if school_policy_form %}
+<section class="panel"><h2>Publish a limit revision</h2>
+<p>Use fictional values only. Publishing creates a new policy revision on the same plan and calculation basis. Existing assessments may require renewed evidence; prior decisions and budget commitments are not automatically changed.</p>
+<form method="post" action="{% url 'jireh_workspace_school_policy' school.pk year.pk %}">{% csrf_token %}{{ school_policy_form.as_p }}<button type="submit">Publish policy revision</button></form></section>
+{% endif %}
 {% elif mode == "director" %}
 <p><a href="{% url 'jireh_workspace' %}">Your workspace</a></p>
 <h1>Director workload</h1><p>{{ school.name }} · {{ year.name }}</p>
+{% if school_policy_configurable %}<p><a href="{% url 'jireh_workspace_school_policy' school.pk year.pk %}">Manage school aid policy</a></p>{% endif %}
 <section class="panel"><h2>Saved draft activity</h2>
 <div class="grid">
 <div class="metric"><strong id="draft-total">{{ workload.draft_application_records }}</strong>Draft applications</div>
