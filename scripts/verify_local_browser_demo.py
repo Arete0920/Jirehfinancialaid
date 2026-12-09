@@ -614,7 +614,7 @@ def main():
             )
             page = context.new_page()
             page.goto(BASE + "/local-demo/", wait_until="networkidle")
-            expect(page.get_by_text("SAMPLE DATA")).to_be_visible()
+            expect(page.get_by_text("SAMPLE DATA · NOT LIVE", exact=True)).to_be_visible()
             expect(page.locator('.step[aria-current="step"]')).to_contain_text("Choose a persona")
             roles = page.get_by_role("group", name="Choose a demonstration role")
             expect(roles.get_by_role("button")).to_have_count(4)
