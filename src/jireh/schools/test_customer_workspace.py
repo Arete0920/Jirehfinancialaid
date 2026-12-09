@@ -93,6 +93,10 @@ class CustomerWorkspaceTests(TestCase):
         family = self._client("parent")
         page = self._get(family, "jireh_workspace_family", *self.scope)
         self.assertContains(page, "No draft exists")
+        self.assertContains(page, 'aria-label="Family application sections"')
+        self.assertNotContains(page, 'href="#family-finance-panel">Financial information</a>')
+        self.assertNotContains(page, 'href="#family-documents-panel">Documents</a>')
+        self.assertNotContains(page, 'href="#family-review-panel">Review and consent</a>')
         self.assertContains(page, 'href="#application-status-panel">Get started</a>')
         self.assertContains(page, "Sample data — fictional records only.")
         self.assertContains(page, "Real financial data, documents, final submission, binding awards and payments are prohibited.")
@@ -105,8 +109,15 @@ class CustomerWorkspaceTests(TestCase):
         self.assertEqual(self._post(family, "jireh_workspace_draft", *self.scope).json(),
                          draft.json())
         self.assertEqual(AidApplication.objects.count(), 1)
-        self.assertContains(self._get(family, "jireh_workspace_family", *self.scope),
-                            'href="#children-included">Go to student selection</a>')
+        saved = self._get(family, "jireh_workspace_family", *self.scope)
+        self.assertContains(saved, 'href="#children-included">Go to student selection</a>')
+        self.assertContains(saved, 'href="#family-finance-panel">Financial information</a>')
+        self.assertContains(saved, 'href="#family-documents-panel">Documents</a>')
+        with self.settings(JIREH_SYNTHETIC_DOCUMENTS_ONLY=False,
+                           JIREH_SYNTHETIC_APPLICATION_REVIEW=False):
+            restricted = self._get(family, "jireh_workspace_family", *self.scope)
+            self.assertNotContains(restricted, 'href="#family-documents-panel">Documents</a>')
+            self.assertNotContains(restricted, 'href="#family-review-panel">Review and consent</a>')
         for child in Student.objects.filter(school_id=self.scope[0]):
             self.assertEqual(self._post(
                 family, "jireh_workspace_select", *self.scope, child.pk,
@@ -118,6 +129,10 @@ class CustomerWorkspaceTests(TestCase):
         page = self._get(director, "jireh_workspace_director", self.scope[0], self.scope[2])
         self.assertContains(page, draft.json()["id"])
         self.assertContains(page, 'id="child-total">2</strong>')
+        self.assertContains(page, 'aria-label="Director dashboard sections"')
+        self.assertContains(page, 'href="?status=DRAFT#application-records-heading"')
+        self.assertContains(page, 'href="?status=SUBMITTED#application-records-heading"')
+        self.assertNotContains(page, "Bennett Family")
         case = self._get(director, "jireh_workspace_case",
                          self.scope[0], self.scope[2], draft.json()["id"])
         self.assertContains(case, 'id="case-child-count">2</strong>')
@@ -142,12 +157,15 @@ class CustomerWorkspaceTests(TestCase):
         self.assertNotContains(page, str(last.pk))
         second = director.get(url, {"page": 2, "status": "DRAFT"}, secure=True)
         self.assertContains(second, "Page 2 of 2")
+        self.assertContains(second, 'href="?status=DRAFT#application-records-heading" aria-current="page"')
+        self.assertNotContains(second, "Page household")
         self.assertContains(second, "Previous page")
         self.assertContains(second, str(last.pk))
         self.assertNotContains(second, "Next page")
         filtered = director.get(url, {"reference": str(last.pk)}, secure=True)
         self.assertContains(filtered, "Page 1 of 1")
         self.assertContains(filtered, str(last.pk))
+        self.assertNotContains(filtered, '#application-records-heading" aria-current="page"')
         self.assertEqual(director.get(url, {"page": 3}, secure=True).status_code, 404)
         self.assertEqual(self._client("parent").get(url, {"page": 2}, secure=True).status_code, 404)
 
