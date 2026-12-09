@@ -892,6 +892,51 @@ BEGIN
 END;
 """))
 
+OPERATIONS.append(operation("question_publish", (
+    ("p_catalog_id", "uuid"), ("p_action_id", "uuid"), ("p_actor_id", "integer"), ("p_school_id", "uuid"),
+    ("p_academic_year_id", "uuid"), ("p_expected_revision", "integer"), ("p_catalog_payload", "jsonb")), r"""
+DECLARE v_grant uuid; v_revision integer; v_sha text; v_prior public.financial_aid_syntheticschoolquestionrevision;
+    v_now timestamptz;
+BEGIN
+    IF NOT public.jireh_restricted_lock_authority_v1(p_actor_id,p_school_id,'CONFIGURE_POLICY') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted question authority unavailable';
+    END IF;
+    SELECT id INTO v_grant FROM public.schools_schoolstaffaccess WHERE school_id=p_school_id AND user_id=p_actor_id
+      AND is_active AND role='AID_DIRECTOR';
+    PERFORM 1 FROM public.schools_academicyear WHERE id=p_academic_year_id AND school_id=p_school_id FOR UPDATE;
+    IF NOT FOUND OR p_catalog_id IS NULL OR p_catalog_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_action_id IS NULL OR p_action_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_expected_revision IS NULL OR p_expected_revision NOT BETWEEN 0 AND 2147483646
+       OR pg_catalog.jsonb_typeof(p_catalog_payload) IS DISTINCT FROM 'object'
+       OR pg_catalog.octet_length(p_catalog_payload::text)>65536 THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted question catalog scope or input unavailable';
+    END IF;
+    v_sha:=pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(public.jireh_sub_aid_canonical(p_catalog_payload),'UTF8')),'hex');
+    SELECT * INTO v_prior FROM public.financial_aid_syntheticschoolquestionrevision WHERE action_id=p_action_id;
+    IF FOUND THEN
+        IF ROW(v_prior.id,v_prior.created_by_id,v_prior.actor_grant_id,v_prior.school_id,v_prior.academic_year_id,
+               v_prior.revision,v_prior.catalog_payload,v_prior.catalog_sha256)
+           IS DISTINCT FROM ROW(p_catalog_id,p_actor_id,v_grant,p_school_id,p_academic_year_id,
+               p_expected_revision+1,p_catalog_payload,v_sha) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted question action conflict';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    SELECT COALESCE(MAX(revision),0) INTO v_revision FROM public.financial_aid_syntheticschoolquestionrevision
+      WHERE school_id=p_school_id AND academic_year_id=p_academic_year_id;
+    IF v_revision<>p_expected_revision THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted question revision changed';
+    END IF;
+    v_now:=pg_catalog.clock_timestamp();
+    INSERT INTO public.financial_aid_syntheticschoolquestionrevision
+      (id,created_at,updated_at,action_id,school_id,academic_year_id,revision,created_by_id,actor_grant_id,
+       catalog_payload,catalog_sha256)
+      VALUES(p_catalog_id,v_now,v_now,p_action_id,p_school_id,p_academic_year_id,v_revision+1,p_actor_id,
+       v_grant,p_catalog_payload,v_sha);
+    RETURN p_catalog_id;
+END;
+"""))
+
 OPERATIONS.append(operation("policy_publish", (
     ("p_policy_id", "uuid"), ("p_action_id", "uuid"), ("p_actor_id", "integer"), ("p_school_id", "uuid"),
     ("p_academic_year_id", "uuid"), ("p_plan_id", "uuid"), ("p_expected_revision", "integer"),
@@ -2054,7 +2099,7 @@ def _durable_scope_boundary(routine):
     elif name in _DURABLE_RECEIPT_OPERATIONS:
         parameter = _DURABLE_RECEIPT_OPERATIONS[name]
         joins, predicate, required = _DURABLE_RECEIPT_JOIN, f"r.id={parameter}", (parameter,)
-    elif name in ("plan_publish", "policy_publish"):
+    elif name in ("plan_publish", "policy_publish", "question_publish"):
         predicate, required = ("admission.school_id=p_school_id AND admission.academic_year_id=p_academic_year_id",
                                ("p_school_id", "p_academic_year_id"))
     elif name == "redeem_household":
