@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date
+from re import fullmatch
 from uuid import uuid5
 
 from jireh.schools.demo_seed import DEMO_SCHOOL_A_CODE
@@ -63,14 +64,37 @@ def school_questions_for_draft(draft, saved_rows):
             definition_id=uuid5(draft.academic_year_id, f"jireh-fixture:{key}"),
             question_key=key, version=version, answer_type=answer_type, enum_options=options,
         ) for key, version, answer_type, options, _ in _FIXTURES)
-    catalog = FictionalSchoolQuestionCatalog(definitions)
-    saved = _validate_rows(catalog, definitions, saved_rows)
-    # The fixture lists versions in publication order. An existing answer keeps its version.
-    selected = {definition.definition_id: definition for definition in definitions}
+    from .models import SyntheticSchoolQuestionRevision
+
+    if type(saved_rows) is not list:
+        raise QuestionnaireValidationError("school_question_rows_invalid")
+    revisions = SyntheticSchoolQuestionRevision.objects.filter(school_id=draft.school_id,
+        academic_year_id=draft.academic_year_id).order_by("-revision")
+    latest = revisions.first()
+    historical = set()
+    for row in saved_rows:
+        if type(row) is dict and type(row.get("definition_version")) is str:
+            match = fullmatch(r"school-r([1-9][0-9]{0,9})", row["definition_version"])
+            if match and int(match[1]) <= 2147483647:
+                historical.add(int(match[1]))
+    if latest:
+        historical.discard(latest.revision)
+    current = latest.as_definitions() if latest else tuple(
+        {definition.definition_id: definition for definition in definitions}.values())
+    all_definitions = (*definitions, *(item for revision in revisions.filter(revision__in=historical)
+                                       for item in revision.as_definitions()),
+                       *(current if latest else ()))
+    catalog = FictionalSchoolQuestionCatalog(all_definitions)
+    saved = _validate_rows(catalog, all_definitions, saved_rows)
+    # Current unanswered questions use the latest published catalog. Existing
+    # answers retain their exact version, options and label, even after retirement.
+    selected = {definition.definition_id: definition for definition in current}
     selected.update({answer.definition.definition_id: answer.definition for answer in saved})
     return FictionalSchoolQuestionSet(catalog, tuple(selected.values()), saved)
 
 
 def fictional_question_label(definition):
+    if definition.label is not None:
+        return definition.label
     return next(label for key, version, _, _, label in _FIXTURES
                 if key == definition.question_key and version == definition.version)

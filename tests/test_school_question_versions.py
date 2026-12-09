@@ -8,6 +8,7 @@ from jireh.financial_aid.questionnaire_validation import QuestionnaireValidation
 
 from jireh.financial_aid.school_question_versions import (
     FictionalSchoolQuestionCatalog, FictionalSchoolQuestionDefinition,
+    normalize_question_catalog, school_question_catalog_definitions, school_question_catalog_digest,
 )
 
 
@@ -34,6 +35,39 @@ class SchoolQuestionVersionTests(unittest.TestCase):
             "definition_id": self.question_id, "definition_version": "v2",
         }
         return self.catalog.validate_answer(record=record, **(target | overrides))
+
+    def test_explicit_catalog_contract_and_historical_label_binding(self):
+        item = {"question_key": "fictional-choice", "label": "Choose the first fictional worksheet",
+                "answer_type": "enum", "enum_options": ["Worksheet A", "Worksheet B"]}
+        payload = {"questions": [item]}
+        changed = {"questions": [item | {"label": "Choose the revised fictional worksheet",
+                                         "enum_options": ["Worksheet B", "Worksheet C"]}]}
+        def definitions(content, revision):
+            return school_question_catalog_definitions(content, school_id=self.school_id,
+                academic_year_id=self.year_id, revision=revision)
+        old, = definitions(payload, 1)
+        new, = definitions(changed, 2)
+        self.assertEqual(old.definition_id, new.definition_id)
+        self.assertNotEqual(old.version, new.version)
+        self.assertEqual((old.label, new.label), (item["label"], changed["questions"][0]["label"]))
+        self.assertNotEqual(school_question_catalog_digest(payload), school_question_catalog_digest(changed))
+        self.assertEqual(school_question_catalog_digest(payload),
+                         school_question_catalog_digest({"questions": [dict(reversed(list(item.items())))]}))
+        catalog = FictionalSchoolQuestionCatalog((old, new))
+        record = {"definition_id": str(old.definition_id), "definition_version": old.version, "answer": "Worksheet A"}
+        self.assertEqual(catalog.validate_answer(school_id=self.school_id, academic_year_id=self.year_id,
+            definition_id=old.definition_id, definition_version=old.version, record=record).definition.label, old.label)
+        with self.assertRaises(QuestionnaireValidationError):
+            catalog.validate_answer(school_id=self.school_id, academic_year_id=self.year_id,
+                definition_id=new.definition_id, definition_version=new.version, record=record)
+        self.assertEqual(normalize_question_catalog({"questions": []}), {"questions": []})
+        for invalid in ({}, {"questions": [item, item]}, {"questions": [item | {"label": " "}]},
+                        {"questions": [item | {"enum_options": ["A", "A"]}]},
+                        {"questions": [item | {"answer_type": "text"}]},
+                        {"questions": [item | {"answer_type": "boolean"}]},
+                        {"questions": [item | {"unexpected": True}]}):
+            with self.subTest(invalid=invalid), self.assertRaises(QuestionnaireValidationError):
+                normalize_question_catalog(invalid)
 
     def test_current_answer_cannot_select_an_older_version(self):
         result = self._validate(self._record())

@@ -178,6 +178,59 @@ class QuestionnairePolicyReaderTests(SubmittedAidReaderFixture, TestCase):
             ciphertext[:12], ciphertext[12:], _aad(self.draft, row.revision),
         ))
 
+    def test_school_question_publication_retains_encrypted_historical_answers(self):
+        from .fictional_school_questions import school_questions_for_draft
+        from .models import SyntheticSchoolQuestionRevision
+
+        url = reverse("jireh_workspace_school_questions", args=(self.school.pk, self.year.pk))
+        history = reverse("jireh_workspace_school_questions_history", args=(self.school.pk, self.year.pk, 1))
+        item = {"question_key": "fictional-choice", "label": "First fictional worksheet",
+                "answer_type": "enum", "enum_options": ["Worksheet A", "Worksheet B"]}
+        payload = {"questions": [item]}
+        page = self.get(self.director_client, url)
+        fields = {**page.context["school_question_catalog_form"].initial, "catalog_payload": json.dumps(payload),
+                  "confirmed": "yes"}
+        self.assertEqual(self.get(self.family_client, url).status_code, 403)
+        self.assertEqual(self.html_post(url, fields, client=self.family_client).status_code, 403)
+        self.assertEqual(self.html_post(url, fields, csrf=False).status_code, 403)
+        self.assertEqual(self.html_post(url, fields | {"catalog_payload": "{}"}).status_code, 400)
+        self.assertEqual(self.html_post(url, fields).url, history)
+        self.assertEqual(self.html_post(url, fields).url, history)
+        self.assertEqual(self.html_post(url, fields | {"action_id": uuid4()}).status_code, 409)
+        self.assertEqual(self.html_post(history, fields).status_code, 405)
+        first = SyntheticSchoolQuestionRevision.objects.get(academic_year=self.year)
+        self.assertEqual(first.catalog_payload, payload)
+
+        family_page = self.get(self.family_client, self.qurl())
+        form = family_page.context["school_question_form"]
+        self.assertEqual(form["question-fictional-choice-version"].value(), "school-r1")
+        posted = self.questionnaire_fields(family_page) | {
+            "school-question-fictional-choice": "Worksheet A",
+            "school-question-fictional-choice-version": "school-r1"}
+        self.assertEqual(self.html_post(self.qurl(), posted, client=self.family_client).status_code, 302)
+        row = SyntheticQuestionnaireDraft.objects.get(application=self.draft)
+        saved = self.questionnaire_envelope(row)["answers"]["school_questions"]
+        self.assertEqual(saved, [{"definition_id": str(first.as_definitions()[0].definition_id),
+                                  "definition_version": "school-r1", "answer": "Worksheet A"}])
+
+        changed = {"questions": [item | {"label": "Revised fictional worksheet",
+                                         "enum_options": ["Worksheet B", "Worksheet C"]}]}
+        next_page = self.get(self.director_client, url)
+        self.assertEqual(self.html_post(url, {**next_page.context["school_question_catalog_form"].initial,
+            "catalog_payload": json.dumps(changed), "confirmed": "yes"}).status_code, 302)
+        current = school_questions_for_draft(self.draft, [])
+        self.assertEqual((current.definitions[0].version, current.definitions[0].label),
+                         ("school-r2", "Revised fictional worksheet"))
+        resumed = self.get(self.family_client, self.qurl())
+        form = resumed.context["school_question_form"]
+        self.assertEqual(form["question-fictional-choice-version"].value(), "school-r1")
+        self.assertEqual(form.fields["question-fictional-choice"].label, "First fictional worksheet")
+        self.assertEqual(form["question-fictional-choice"].value(), "Worksheet A")
+        self.assertContains(self.get(self.director_client, history), "First fictional worksheet")
+        row.refresh_from_db()
+        self.assertEqual(self.questionnaire_envelope(row)["answers"]["school_questions"], saved)
+        self.assertEqual(SyntheticSchoolQuestionRevision.objects.filter(academic_year=self.year).count(), 2)
+
     def test_initial_get_uses_published_policy_without_writing_answers(self):
         page = self.get(self.family_client, self.qurl())
         self.assertContains(page, "2025")

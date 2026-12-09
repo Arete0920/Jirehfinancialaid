@@ -659,7 +659,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <dl class="profile-readback"><div><dt>Annual aid budget</dt><dd>{{ school_policy_plan.budget }}</dd></div><div><dt>Required fee</dt><dd>{{ school_policy_plan.required_fee }}</dd></div><div><dt>Sibling discount</dt><dd>{{ school_policy_plan.sibling_discount }}</dd></div></dl>
 <div class="table-wrap"><table><thead><tr><th>Grade band</th><th>Capacity</th><th>Enrolled</th><th>Tuition</th></tr></thead><tbody>{% for band in school_policy_plan.grade_bands %}<tr><td>{{ band.label }}</td><td>{{ band.capacity }}</td><td>{{ band.enrolled }}</td><td>{{ band.tuition }}</td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p>No annual plan is recorded.</p>{% endif %}
-<p><a href="{% url 'jireh_workspace_school_plan' school.pk year.pk %}">Annual plan and revision history</a></p></section>
+<p><a href="{% url 'jireh_workspace_school_plan' school.pk year.pk %}">Annual plan and revision history</a></p><p><a href="{% url 'jireh_workspace_school_questions' school.pk year.pk %}">School question catalog and revision history</a></p></section>
 {% if school_policy_form %}
 <section class="panel"><h2>Publish a limit revision</h2>
 <p>Use fictional values only. Publishing creates a new policy revision on the same plan and calculation basis. Existing assessments may require renewed evidence; prior decisions and budget commitments are not automatically changed.</p>
@@ -669,6 +669,27 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <section class="panel"><h2>Publish the first policy</h2>
 <p>Use the complete, reviewed fictional school policy JSON. No policy rules or calculation defaults are supplied automatically. Publication binds the policy to the annual plan displayed above and retains immutable history.</p>
 <form method="post" action="{% url 'jireh_workspace_school_policy' school.pk year.pk %}">{% csrf_token %}{{ initial_policy_form.as_p }}<button type="submit">Publish first policy</button></form></section>
+{% endif %}
+{% elif mode == "school-questions" %}
+<p><a href="{% url 'jireh_workspace_school_policy' school.pk year.pk %}">School aid policy</a></p>
+<h1>School question catalog</h1><p>{{ school.name }} · {{ year.name }}</p>
+<section class="panel"><h2>{% if school_question_catalog_historical %}Historical question catalog{% else %}Current question catalog{% endif %}</h2>
+{% if school_question_catalog %}
+<p id="school-question-catalog-revision">Revision {{ school_question_catalog.revision }}</p>
+{% for question in school_question_catalog.catalog_payload.questions %}
+<fieldset class="financial-row"><legend>{{ question.label }}</legend><p>Key: {{ question.question_key }} · Type: {{ question.answer_type }}</p>
+{% if question.enum_options %}<ul>{% for option in question.enum_options %}<li>{{ option }}</li>{% endfor %}</ul>{% endif %}</fieldset>
+{% empty %}<p>No current optional school questions.</p>{% endfor %}
+{% else %}<p>No catalog has been published. Existing fixture questions are unchanged.</p>{% endif %}
+{% if school_question_catalog_historical %}<p>Historical catalog — read-only. <a href="{% url 'jireh_workspace_school_questions' school.pk year.pk %}">Current catalog</a></p>{% endif %}
+<nav class="questionnaire-controls" aria-label="Question catalog revisions">
+{% if school_question_catalog_previous %}<a href="{% url 'jireh_workspace_school_questions_history' school.pk year.pk school_question_catalog_previous %}">Previous revision</a>{% endif %}
+{% if school_question_catalog_next %}<a href="{% url 'jireh_workspace_school_questions_history' school.pk year.pk school_question_catalog_next %}">Next revision</a>{% endif %}
+</nav></section>
+{% if school_question_catalog_form %}
+<section class="panel"><h2>Publish synthetic school questions</h2>
+<p>Use reviewed fictional questions only. Do not enter personal data or sensitive topics. Only optional boolean and enumerated answers are supported here. Existing saved answers keep their original version and label. Publication does not approve live collection or conditional requirements.</p>
+<form method="post" action="{% url 'jireh_workspace_school_questions' school.pk year.pk %}">{% csrf_token %}{{ school_question_catalog_form.as_p }}<button type="submit">Publish question catalog</button></form></section>
 {% endif %}
 {% elif mode == "school-plan" %}
 <p><a href="{% url 'jireh_workspace_school_policy' school.pk year.pk %}">School aid policy</a></p>

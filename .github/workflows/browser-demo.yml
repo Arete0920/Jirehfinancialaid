@@ -83,7 +83,15 @@ jobs:
       - name: Verify authenticated financial journey on disposable HTTPS
         run: |
           cd "$RUNNER_TEMP/jireh-browser-source/jireh"
-          PYTHONPATH=src python manage.py test jireh.financial_aid.customer_financial_browser_acceptance.AuthenticatedFinancialBrowserAcceptance.test_family_to_director jireh.financial_aid.customer_financial_browser_acceptance.ThreeStudentSubmittedAidBrowserAcceptance.test_three_student_assessment_and_decisions jireh.financial_aid.customer_financial_browser_acceptance.DetailedFinancialBrowserAcceptance.test_detailed_family_to_director_and_correction --settings=jireh.schools.test_settings --noinput
+          PYTHONPATH=src python manage.py test \
+            jireh.financial_aid.customer_financial_browser_acceptance.AuthenticatedFinancialBrowserAcceptance.test_family_to_director \
+            jireh.financial_aid.customer_financial_browser_acceptance.AuthenticatedFinancialBrowserAcceptance.test_family_document_navigation \
+            jireh.financial_aid.customer_financial_browser_acceptance.AuthenticatedFinancialBrowserAcceptance.test_director_case_pagination \
+            jireh.financial_aid.customer_financial_browser_acceptance.AuthenticatedFinancialBrowserAcceptance.test_signed_annual_plan_publication \
+            jireh.financial_aid.customer_financial_browser_acceptance.ThreeStudentSubmittedAidBrowserAcceptance.test_signed_first_policy_publication \
+            jireh.financial_aid.customer_financial_browser_acceptance.ThreeStudentSubmittedAidBrowserAcceptance.test_three_student_assessment_and_decisions \
+            jireh.financial_aid.customer_financial_browser_acceptance.DetailedFinancialBrowserAcceptance.test_detailed_family_to_director_and_correction \
+            --settings=jireh.schools.test_settings --noinput
       - name: Verify signed director tax review
         run: |
           cd "$RUNNER_TEMP/jireh-browser-source/jireh"

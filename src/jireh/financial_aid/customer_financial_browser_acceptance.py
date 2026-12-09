@@ -18,7 +18,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from jireh.schools.demo_seed import DEMO_SCHOOL_A_CODE
-from jireh.schools.models import DirectorWebAuthnCredential, Household, HouseholdAccess, Student
+from jireh.schools.models import AcademicYear, DirectorWebAuthnCredential, Household, HouseholdAccess, Student
 from jireh.schools.operator_browser_acceptance import _database_readback, _https_server
 from jireh.schools.saved_need_workspace import SavedNeedFixture
 from jireh.schools.services import link_student_to_household
@@ -30,7 +30,7 @@ from .test_synthetic_tax_income import TAX_INCOME_SETTINGS, TaxIncomeFixture
 from .annual_school_plan import FICTIONAL_15145_PLAN
 from .models import (
     AidApplication, FictionalNeedDecision, FictionalSchoolPlanRevision, SyntheticAidOffer, SyntheticAidSubmission,
-    SyntheticAmendmentDecision, SyntheticPaymentEvent,
+    SyntheticAidPolicyRevision, SyntheticAmendmentDecision, SyntheticPaymentEvent,
     SyntheticApplicationReview, SyntheticFinalSubmission, SyntheticFinalSubmissionAudit,
     SyntheticIntakeWindow, SyntheticPendingPayment, SyntheticQuestionnaireDraft,
     SyntheticSubmittedAssessment, SyntheticStudentAidDecision, SyntheticStudentAidDecisionAudit,
@@ -783,6 +783,58 @@ class ThreeStudentSubmittedAidBrowserAcceptance(
         self.setUpTestData()
         super().setUp()
         self.credential = DirectorWebAuthnCredential.objects.get(grant=self.grant, credential_id_digest=self.digest)
+
+    def test_signed_first_policy_publication(self):
+        from playwright.sync_api import expect, sync_playwright
+        from .submitted_aid import publish_school_plan
+        from .submitted_aid_policy import policy_digest
+
+        year = AcademicYear.objects.create(school=self.school, name="Next fictional policy year",
+            start_date=self.year.start_date + timedelta(days=366), end_date=self.year.end_date + timedelta(days=366))
+        scope = dict(user=self.actor, school_id=self.school.pk, academic_year_id=year.pk)
+        scopes = (*settings.JIREH_FINANCIAL_FIXTURE_SCOPES, (self.school.pk, self.household.pk, year.pk))
+        with self.settings(JIREH_FINANCIAL_FIXTURE_SCOPES=scopes):
+            plan = publish_school_plan(**scope, action_id=uuid4(), expected_revision=0, plan=self.plan.as_plan())
+            url = fixtures.ORIGIN + reverse("jireh_workspace_school_policy", args=(self.school.pk, year.pk))
+            history = fixtures.ORIGIN + reverse("jireh_workspace_school_policy_history", args=(self.school.pk, year.pk, 1))
+            case = fixtures.ORIGIN + self.case_url()
+            with _https_server(fixtures.RP) as (port, pin, _), sync_playwright() as playwright:
+                browser, context, page, errors = _financial_browser(playwright, port, pin)
+                try:
+                    self._director_login(context, page, expect, case)
+                    self.assertEqual(page.goto(url).status, 200)
+                    expect(page.get_by_role("heading", name="Publish the first policy")).to_be_visible()
+                    expect(page.get_by_text("No policy has been published for this school year.")).to_be_visible()
+                    for width in (320, 390, 768, 1280, 1920):
+                        page.set_viewport_size({"width": width, "height": 900})
+                        self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+                    page.get_by_label("Policy version", exact=True).fill("browser-first-fictional-policy")
+                    page.get_by_label("Reviewed policy JSON", exact=True).fill(json.dumps(self.payload))
+                    page.get_by_role("checkbox", name="Publish this reviewed fictional policy", exact=False).check()
+                    page.get_by_role("button", name="Publish first policy", exact=True).press("Enter")
+                    expect(page.locator("#school-policy-revision")).to_have_text("Revision 1 · browser-first-fictional-policy")
+                    expect(page.get_by_role("heading", name="Pinned annual school plan")).to_be_visible()
+                    expect(page.get_by_role("button", name="Publish first policy", exact=True)).to_have_count(0)
+                    self.assertEqual(page.goto(history).status, 200)
+                    expect(page.get_by_text("Historical policy — read-only.", exact=False)).to_be_visible()
+                    expect(page.get_by_role("button", name="Publish policy revision", exact=True)).to_have_count(0)
+                    row = _database_readback(lambda: SyntheticAidPolicyRevision.objects.get(academic_year=year))
+                    self.assertEqual((row.revision, row.plan_id, row.created_by_id, row.policy_payload, row.policy_sha256),
+                                     (1, plan.pk, self.actor.pk, self.payload, policy_digest(self.payload)))
+                    question_url = fixtures.ORIGIN + reverse("jireh_workspace_school_questions",
+                        args=(self.school.pk, year.pk))
+                    self.assertEqual(page.goto(question_url).status, 200)
+                    payload = {"questions": [{"question_key": "fictional-checklist",
+                        "label": "Include fictional checklist?", "answer_type": "boolean", "enum_options": None}]}
+                    page.get_by_label("Reviewed school question catalog JSON").fill(json.dumps(payload))
+                    page.get_by_role("checkbox", name="Publish these reviewed synthetic questions", exact=False).check()
+                    page.get_by_role("button", name="Publish question catalog", exact=True).press("Enter")
+                    expect(page.get_by_role("heading", name="Historical question catalog")).to_be_visible()
+                    expect(page.get_by_text("Include fictional checklist?", exact=True)).to_be_visible()
+                    expect(page.get_by_role("button", name="Publish question catalog", exact=True)).to_have_count(0)
+                    self.assertEqual(errors, [])
+                finally:
+                    browser.close()
 
     def test_three_student_assessment_and_decisions(self):
         from playwright.sync_api import expect, sync_playwright

@@ -1441,6 +1441,42 @@ class SyntheticResidenceReview(_SyntheticSubmittedAidRecord):
         return super().save(force_insert=True)
 
 
+class SyntheticSchoolQuestionRevision(_SyntheticSubmittedAidRecord):
+    """Immutable scoped synthetic school-question publication history."""
+
+    school = models.ForeignKey(School, on_delete=models.PROTECT)
+    academic_year = models.ForeignKey(AcademicYear, on_delete=models.PROTECT)
+    revision = models.PositiveIntegerField()
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    actor_grant = models.ForeignKey("schools.SchoolStaffAccess", on_delete=models.PROTECT)
+    catalog_payload = models.JSONField()
+    catalog_sha256 = models.CharField(max_length=64)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["school", "academic_year", "revision"],
+                                    name="jireh_school_question_revision"),
+            models.CheckConstraint(condition=Q(revision__gt=0, catalog_sha256__regex=r"^[0-9a-f]{64}$"),
+                                   name="jireh_school_question_metadata"),
+        ]
+
+    def as_definitions(self):
+        from .questionnaire_validation import QuestionnaireValidationError
+        from .school_question_versions import school_question_catalog_definitions, school_question_catalog_digest
+
+        if self.catalog_sha256 != school_question_catalog_digest(self.catalog_payload):
+            raise QuestionnaireValidationError("school_question_catalog_integrity")
+        return school_question_catalog_definitions(self.catalog_payload, school_id=self.school_id,
+            academic_year_id=self.academic_year_id, revision=self.revision)
+
+    def clean(self):
+        super().clean()
+        if self.school_id and self.academic_year_id and self.created_by_id and self.actor_grant_id:
+            from .submitted_aid import validate_school_question_record
+
+            validate_school_question_record(self)
+
+
 class SyntheticAidPolicyRevision(_SyntheticSubmittedAidRecord):
     """Explicit school/year rules; no commercial policy is supplied by default."""
 

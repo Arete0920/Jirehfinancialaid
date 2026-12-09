@@ -1944,6 +1944,66 @@
     ],
     "model": "financial_aid.SyntheticResidenceReview"
   },
+  "financial_aid_syntheticschoolquestionrevision": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "academic_year_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "created_by_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_grant_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "catalog_payload",
+        "primary_key": false,
+        "type": "JSONField"
+      },
+      {
+        "name": "catalog_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "financial_aid.SyntheticSchoolQuestionRevision"
+  },
   "financial_aid_syntheticstudentaiddecision": {
     "columns": [
       {
