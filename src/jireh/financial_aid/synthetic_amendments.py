@@ -75,11 +75,29 @@ def detailed_correction_enabled(app):
     """Admit only explicitly configured fictional restricted corrections."""
     from jireh.runtime.restricted_admission import restricted_profile_requested
 
+    from jireh.runtime.customer_financial_policy import durable_scope_mode
+
     restricted = restricted_profile_requested()
-    return (detailed_submission_enabled(app, allow_restricted=restricted)
-            and (not restricted or (
-                getattr(settings, "JIREH_SYNTHETIC_DETAILED_CORRECTION_ACCEPTANCE", False) is True
-                and _restricted_client() is not None)))
+    if not detailed_submission_enabled(app, allow_restricted=restricted):
+        return False
+    if not restricted:
+        return True
+    if _restricted_client() is None:
+        return False
+    if durable_scope_mode():
+        from .models import SyntheticAidPolicyRevision
+        from .submitted_geographic_policy import reference_tax_treatment_selected
+
+        original = _read_snapshot(app)
+        context = snapshot_evidence(original, _key(None)).get(GEOGRAPHIC_CONTEXT)
+        if context is None:
+            return False
+        binding = context["policy"]
+        policy = SyntheticAidPolicyRevision.objects.filter(pk=binding["id"], revision=binding["revision"],
+            policy_sha256=binding["sha256"], school_id=app.school_id, academic_year_id=app.academic_year_id,
+            plan_id=original.plan_id).first()
+        return policy is not None and reference_tax_treatment_selected(policy.policy_payload)
+    return getattr(settings, "JIREH_SYNTHETIC_DETAILED_CORRECTION_ACCEPTANCE", False) is True
 
 
 def _family(scope):

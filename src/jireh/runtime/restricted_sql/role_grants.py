@@ -67,6 +67,8 @@ _COMMON = {
 }
 
 CUSTOMER = {
+    "financial_aid_syntheticgeographicassessmentadmission": TableGrant(
+        purpose="Read authenticated assessment input; issuance and revocation are migration-owned."),
     "financial_aid_synthetictaxpackadmission": TableGrant(purpose="Read encrypted synthetic tax pack; no issuance or revocation."),
     **_COMMON,
     "schools_restrictedcustomersession": _SESSION,
@@ -157,6 +159,10 @@ OPERATOR = {
 }
 
 JOURNAL_OWNER = {
+    "financial_aid_syntheticgeographicassessmentadmission": TableGrant(select=_columns(
+        "scope_id submission_id source_version source_decision_id policy_id policy_revision plan_id created_at "
+        "fixture_id fixture_revision fixture_sha256 result_sha256 expires_at revoked_at"),
+        purpose="Validate exact assessment admission metadata and approved result digest."),
     "financial_aid_synthetictaxpackadmission": TableGrant(select=_columns("scope_id application_id inventory revoked_at"),
         purpose="Check exact tax inventory without accessing encrypted contents."),
     "financial_aid_syntheticcontributorgrant": TableGrant(

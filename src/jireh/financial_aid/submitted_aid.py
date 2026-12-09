@@ -477,8 +477,12 @@ def _require_audits(school_id, year_id, *, except_decision=None):
         fail("audit_required")
 
 
-def _registry_fixture(fixture_id):
+def _registry_fixture(fixture_id, *, original, state, policy, revision):
     uuid_value(fixture_id)
+    if durable_scope_mode():
+        from .durable_geographic_admission import admitted_assessment_fixture
+
+        return admitted_assessment_fixture(original, state, policy, fixture_id, revision)
     registry = getattr(settings, "JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES", None)
     if type(registry) is not dict:
         fail("fixture_unavailable")
@@ -794,7 +798,8 @@ def _preview_submitted_geographic_candidate(*, user, school_id, academic_year_id
     at = timezone.now()
     _require_current_geographic_tax_basis(user=current, original=original, source=state,
         policy=policy, key=key, basis=monetary_basis, at=at)
-    fixture = _registry_fixture(fixture_id)
+    fixture = _registry_fixture(fixture_id, original=original, state=state, policy=policy,
+                                revision=expected_fixture_revision)
     _fixture_binding(fixture, SimpleNamespace(fixture_id=fixture_id, fixture_revision=expected_fixture_revision,
         source_version=expected_source_version, policy_id=policy.pk, plan_id=original.plan_id), original)
     _geographic_policy_admission(original, state, policy, key, at, user=current)
@@ -902,8 +907,6 @@ def _assessment_evidence(row, key, *, configured=False, pending_audit_decision=N
     digest_value(data["fixture_digest"])
     if not compare_digest(fixture_digest(fixture), data["fixture_digest"]):
         fail("integrity_failed")
-    if configured and fixture_json(_registry_fixture(row.fixture_id)) != data["fixture"]:
-        fail("fixture_changed")
     original = row.submission
     _fixture_binding(fixture, row, original)
     policy = _policy(row.policy_id, original.application.school_id, original.application.academic_year_id)
@@ -912,6 +915,9 @@ def _assessment_evidence(row, key, *, configured=False, pending_audit_decision=N
     source = _effective(original, key, row.source_version)
     if source["withdrawn"] or (source["decision"].pk if source["decision"] else None) != row.source_decision_id:
         fail("source_changed")
+    if configured and fixture_json(_registry_fixture(row.fixture_id, original=original, state=source,
+            policy=policy, revision=row.fixture_revision)) != data["fixture"]:
+        fail("fixture_changed")
     if row.assessed_at < (source["decision"].created_at if source["decision"] else original.created_at):
         fail("time_invalid")
     if type(data["derived"]) is not dict:
@@ -1003,12 +1009,15 @@ def validate_assessment_record(row):
     _assessment_evidence(row, key, configured=True)
 
 
+def _geographic_award_mode_enabled():
+    return durable_scope_mode() or getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE", False) is True
+
+
 def _geographic_award_runtime_allowed():
     from jireh.runtime.restricted_admission import restricted_profile_requested
 
     if restricted_profile_requested():
-        return (getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE", False) is True
-                and _restricted_client() is not None)
+        return (_geographic_award_mode_enabled() and _restricted_client() is not None)
     return _restricted_client() is None
 
 
@@ -1032,7 +1041,7 @@ def _require_geographic_award_runtime(assessment=None):
 def _require_current_geographic_award(assessment, source, key, at, *, pending_audit_decision=None):
     """New commitments require current authority, not only historical replay."""
     _require_geographic_award_runtime(assessment)
-    if getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE", False) is not True:
+    if not _geographic_award_mode_enabled():
         fail("geographic_award_integration_held")
     _require_geographic_persistence(assessment.submission, assessment.policy)
     from .submitted_geographic_policy import reference_tax_treatment_selected
@@ -1247,12 +1256,14 @@ def record_submitted_assessment(*, user, school_id, academic_year_id, applicatio
             if monetary_basis is None:
                 fail("geographic_financial_evidence_required")
             reviewed = geographic_monetary_basis_payload(payload=policy.policy_payload,
-                fixture=_registry_fixture(fixture_id), evidence=state, basis=monetary_basis)
+                fixture=_registry_fixture(fixture_id, original=original, state=state, policy=policy,
+                                          revision=expected_fixture_revision), evidence=state, basis=monetary_basis)
             if canonical(reviewed) != canonical(captured["derived"]["geographic_review"]["basis"]):
                 fail("action_conflict")
         _assessment_evidence(prior, key, configured=geographic)
         return prior
-    fixture = _registry_fixture(fixture_id)
+    fixture = _registry_fixture(fixture_id, original=original, state=state, policy=policy,
+                                revision=expected_fixture_revision)
     selected_digest = fixture_digest(fixture)
     if fixture.fixture_revision != expected_fixture_revision or not compare_digest(selected_digest, expected_fixture_digest):
         fail("fixture_changed")
@@ -1284,6 +1295,8 @@ def record_submitted_assessment(*, user, school_id, academic_year_id, applicatio
             if residence is None:
                 fail("geographic_residence_review_required")
             tax_review = monetary_basis.reference_tax_review
+            if durable_scope_mode():
+                args["result_payload"] = {"fixture_sha256": selected_digest, "result": row.result_payload}
             identity = transitions.geographic_assessment_append(**args, residence_receipt_id=residence.pk,
                 tax_receipt_id=tax_review.receipt_id, tax_confirmation_digest=tax_review.review_digest)
         else:
@@ -1404,8 +1417,15 @@ def read_synthetic_aid_policies(*, user, school_id, academic_year_id):
 
 @transaction.atomic
 def read_submitted_aid_fixture_choices(*, user, school_id, academic_year_id, application_id):
-    _actor(user, school_id)
+    durable = durable_scope_mode()
+    _, current, _ = _actor(user, school_id, PERMISSIONS["assess"] if durable else None)
     _, original = _case(school_id, academic_year_id, application_id)
+    if durable:
+        from .durable_geographic_admission import admitted_fixture_choices
+
+        _not_family(current, original)
+        return admitted_fixture_choices(original, _effective(original, _key()),
+                                        _policy_head(school_id, academic_year_id))
     registry = getattr(settings, "JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES", {})
     if type(registry) is not dict:
         return []
@@ -1514,11 +1534,9 @@ def _case_projection(original, user, key, *, director):
     # Both restricted HTTP surfaces still require their normal case authority.
     if geographic_history.exists() and not geographic_runtime_allowed and _restricted_client() is None:
         raise Http404()
-    expose_geographic = (director and geographic_runtime_allowed
-        and (_restricted_client() is None or restricted_assessment_reader)
-        and getattr(settings, "JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE", False) is True
-        and original.actor_user_id != user.pk and not HouseholdAccess.objects.filter(
-            household_id=app.household_id, user_id=user.pk, is_active=True).exists())
+    decide = bool(writable and separate and aid_authorized(user, app.school_id, PERMISSIONS["decide"]))
+    expose_geographic = (separate and geographic_runtime_allowed and _geographic_award_mode_enabled()
+        and (_restricted_client() is None or restricted_assessment_reader or (durable_scope_mode() and decide)))
     if not expose_geographic and not restricted_assessment_reader:
         assessment_rows = assessment_rows.filter(
             ~Q(policy__policy_payload__schema=GEOGRAPHIC_POLICY_SCHEMA)
@@ -1527,7 +1545,6 @@ def _case_projection(original, user, key, *, director):
     latest = assessments[0] if assessments else None
     rows = list(_latest(app.school_id, app.academic_year_id).filter(submission=original))
     by_slot = {(row.selection_id, row.bucket): row for row in rows}
-    decide = bool(writable and separate and aid_authorized(user, app.school_id, PERMISSIONS["decide"]))
     geographic_admission = None
     reference_tax_assessment = None
     if head is not None and head.policy_payload["schema"] == GEOGRAPHIC_POLICY_SCHEMA and not state["withdrawn"]:

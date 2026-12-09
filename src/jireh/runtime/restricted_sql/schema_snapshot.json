@@ -1519,6 +1519,96 @@
     ],
     "model": "financial_aid.SyntheticFinalSubmissionAudit"
   },
+  "financial_aid_syntheticgeographicassessmentadmission": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "scope_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "submission_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "source_version",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "source_decision_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "policy_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "policy_revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "plan_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "fixture_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "fixture_revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "fixture_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "result_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "fixture_ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      },
+      {
+        "name": "expires_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "revoked_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      }
+    ],
+    "model": "financial_aid.SyntheticGeographicAssessmentAdmission"
+  },
   "financial_aid_syntheticintakewindow": {
     "columns": [
       {

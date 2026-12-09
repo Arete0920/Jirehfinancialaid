@@ -979,6 +979,7 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
 
     def _exercise_restricted_detailed_correction(self, director_scope, submitted, document, key):
         from types import SimpleNamespace
+        from jireh.runtime.customer_financial_policy import durable_scope_mode
         from .submission_contract import SubmissionContractError
         from .synthetic_amendments import read_effective_family_submission, read_correction_proposal
         from .synthetic_final_submission import snapshot_evidence
@@ -1000,9 +1001,11 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         proposal_args = dict(scope, action_id=uuid4(), expected_base_version=1,
             collection_id=collection.pk, answers=changed, catalog=self.catalog, policy=policy, key=key)
         flag = "JIREH_SYNTHETIC_DETAILED_CORRECTION_ACCEPTANCE"
-        with self.settings(**{flag: False}), self.assertRaises(SubmissionContractError):
-            save_correction_proposal(**proposal_args)
-        with self.settings(**{flag: True}):
+        fixture_mode = not durable_scope_mode()
+        if fixture_mode:
+            with self.settings(**{flag: False}), self.assertRaises(SubmissionContractError):
+                save_correction_proposal(**proposal_args)
+        with self.settings(**{flag: fixture_mode}):
             proposal = save_correction_proposal(**proposal_args)
             self.assertEqual(save_correction_proposal(**proposal_args).pk, proposal.pk)
             evidence = read_correction_proposal(**scope, proposal_id=proposal.pk, key=key)
@@ -1014,16 +1017,18 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         request_args = dict(scope, action_id=uuid4(), proposal_id=proposal.pk,
             expected_digest=proposal.review_digest, reviewed=True, use_affirmed=True, use_version=USE_CONSENT_VERSION,
             accuracy_affirmed=True, accuracy_version=ACCURACY_VERSION, reason="Fictional wage correction")
-        with self.settings(**{flag: False}), self.assertRaises(SubmissionContractError):
-            request_correction(**request_args)
-        with self.settings(**{flag: True}):
+        if fixture_mode:
+            with self.settings(**{flag: False}), self.assertRaises(SubmissionContractError):
+                request_correction(**request_args)
+        with self.settings(**{flag: fixture_mode}):
             request = request_correction(**request_args)
             self.assertEqual(request_correction(**request_args).pk, request.pk)
         decision_args = dict(reviewer_scope, action_id=uuid4(), request_id=request.pk,
             expected_base_version=1, outcome="APPROVED", reason="Reviewed fictional correction")
-        with self.settings(**{flag: False}), self.assertRaises(SubmissionContractError):
-            review_amendment_request(**decision_args)
-        with self.settings(**{flag: True}):
+        if fixture_mode:
+            with self.settings(**{flag: False}), self.assertRaises(SubmissionContractError):
+                review_amendment_request(**decision_args)
+        with self.settings(**{flag: fixture_mode}):
             with self.assertRaises((PermissionDenied, Http404)):
                 review_amendment_request(**(decision_args | {"reviewer": self.fixture["director_b"]}))
             decision = review_amendment_request(**decision_args)
@@ -1620,6 +1625,7 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         self.enterContext(self.settings(JIREH_SYNTHETIC_TAX_WAGE_PACK=pack))
         for form in _forms(pack):
             store_fictional_tax_wage_document(**scope, variant=form.variant)
+        return pack
 
     def _exercise_geographic_tax_evidence(self, director_scope, family_scope, submitted, record, key,
                                           *, reference_tax=False):
@@ -1698,7 +1704,11 @@ class SubmittedAidTests(SubmittedAidFixtureMixin, TestCase):
         from .submitted_geographic_policy import geographic_monetary_source_digest
 
         basis_args = dict(director_scope, source_version=1, policy_id=record.pk, receipt_id=receipt.receipt_id)
-        basis = prepare_submitted_geographic_tax_basis(**basis_args)
+        if getattr(self, "durable_geographic", False):
+            with self.actual_customer(key):
+                basis = prepare_submitted_geographic_tax_basis(**basis_args)
+        else:
+            basis = prepare_submitted_geographic_tax_basis(**basis_args)
         self.assertEqual(basis.taxes[0].annual_cents, 240000)
         self.assertEqual((basis.income_cents, basis.assets_cents, basis.deductible_liabilities_cents),
                          (8600000, 370000, 380000))
@@ -3202,10 +3212,19 @@ class SubmittedAidPostgresTests(SubmittedAidFixtureMixin, TransactionTestCase):
         self.assertFalse(SyntheticStudentAidDecision.objects.exists())
 
 
-@skipUnless(connection.vendor == "postgresql", "Requires the actual restricted PostgreSQL customer login")
-@override_settings(**_SETTINGS)
-class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAidFixtureMixin, TransactionTestCase):
-    _store_geographic_tax_fixture = SubmittedAidTests._store_geographic_tax_fixture
+class GeographicCustomerLoginFixture(RestrictedPostgresLoginMixin, SubmittedAidFixtureMixin):
+    durable_geographic = False
+
+    def _store_geographic_tax_fixture(self, scope, draft, member_ids):
+        pack = SubmittedAidTests._store_geographic_tax_fixture(self, scope, draft, member_ids)
+        if self.durable_geographic:
+            from jireh.schools.models import SyntheticFinancialScopeAdmission
+            from .synthetic_tax_wage_documents import build_durable_tax_pack_admission
+
+            admission = SyntheticFinancialScopeAdmission.objects.create(
+                school_id=draft.school_id, household_id=draft.household_id, academic_year_id=draft.academic_year_id,
+                evidence_sha256="a" * 64)
+            build_durable_tax_pack_admission(admission=admission, application=draft, pack=pack).save()
 
     def setUp(self):
         self.setUpTestData()
@@ -3220,13 +3239,18 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
         backend = _backend()
         config = RestrictedRuntimeConfig(surface="customer", runtime=None,
             origin="", rp_id="", other_origin="", migration_role=self.migration_role,
-            journal_role=self.journal_role, fixture_scopes=settings.JIREH_FINANCIAL_FIXTURE_SCOPES,
+            journal_role=self.journal_role, fixture_scopes=() if self.durable_geographic else settings.JIREH_FINANCIAL_FIXTURE_SCOPES,
+            durable_scope=self.durable_geographic,
             questionnaire_key=key)
         connection.close()
         with ExitStack() as stack:
             stack.enter_context(patch.dict(connection.settings_dict, {
                 "USER": self.customer_role, "PASSWORD": self.customer_password}))
-            stack.enter_context(self.settings(JIREH_RESTRICTED_CONFIG=config))
+            values = {"JIREH_RESTRICTED_CONFIG": config}
+            if self.durable_geographic:
+                values.update(JIREH_FINANCIAL_FIXTURE_SCOPES=(), JIREH_SYNTHETIC_SUBMITTED_AID_FIXTURES={},
+                              JIREH_SYNTHETIC_TAX_WAGE_PACK=None, JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE=False)
+            stack.enter_context(self.settings(**values))
             # Replace only the hosted startup and storage adapters. The
             # existing SQL authority, receipt lookups and locks run unchanged.
             for target in ("jireh.runtime.restricted_admission.restricted_profile_requested",
@@ -3248,8 +3272,11 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
 
     @override_settings(JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True,
                        JIREH_SYNTHETIC_TAX_WAGE_ACCEPTANCE=True)
-    def test_customer_login_previews_and_records_geographic_assessment_from_scoped_receipts(self):
+    def exercise_geographic_journey(self):
         from django.db import DatabaseError
+        from jireh.runtime import restricted_transition_client as transitions
+        from .durable_geographic_admission import issue_geographic_assessment_admission
+        from .submitted_aid import read_submitted_aid_fixture_choices
         from psycopg.errors import InsufficientPrivilege
         from jireh.runtime.customer_contributor_sessions import ContributorFixtureGrant
         from .models import SyntheticResidenceReview, SyntheticTaxWageReview
@@ -3280,6 +3307,19 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
 
             def preview_and_record(args):
                 action = uuid4()
+                durable = self.durable_geographic
+                admission = None
+                if durable:
+                    from jireh.schools.models import SyntheticFinancialScopeAdmission
+
+                    admission = SyntheticFinancialScopeAdmission.objects.get(household_id=family_scope["household_id"])
+                    with self.actual_customer(key):
+                        self.assertEqual(read_submitted_aid_fixture_choices(**director_scope), [])
+                        with self.assertRaisesRegex(SubmittedAidError, "assessment_admission_unavailable"):
+                            preview_submitted_geographic_assessment(**args)
+                    admitted = issue_geographic_assessment_admission(admission=admission, original=submitted,
+                        policy=policy, fixture=self.aid_fixture, monetary_basis=args["monetary_basis"])
+                    self.assert_durable_admission_boundary(admitted, args, key)
                 with self.actual_customer(key):
                     need = preview_submitted_geographic_need(**args)
                     self.assertEqual((need.taxes_cents, need.unmet_tuition_cents), (240000, 1966400))
@@ -3313,20 +3353,32 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
                     self.assertEqual(view["totals"]["recommendation_cents"], 290000)
                     projection = read_director_aid_decisions(**director_scope)
                     self.assertTrue(projection["can_assess"])
-                    self.assertFalse(any(bucket["can_decide"] for student in projection["students"]
-                                         for bucket in student["buckets"]))
-                    with self.assertRaises(Http404):
-                        record_student_bucket_decision(**director_scope, action_id=uuid4(), assessment_id=saved.pk,
-                            selection_id=UUID(submitted.selection_ids[0]), bucket="need", expected_revision=0,
-                            amount_cents=100, reason="Fictional decision remains held")
+                    if durable:
+                        self.assertEqual(read_submitted_aid_fixture_choices(**director_scope)[0]["fixture_digest"],
+                                         args["expected_fixture_digest"])
+                        with self.assertRaises(PermissionDenied):
+                            read_submitted_aid_fixture_choices(**(director_scope | {"user": family_scope["user"]}))
+                        with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                            with connection.cursor() as cursor:
+                                cursor.execute("UPDATE financial_aid_syntheticgeographicassessmentadmission "
+                                               "SET revoked_at=clock_timestamp()")
+                        self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
+                    else:
+                        self.assertFalse(any(bucket["can_decide"] for student in projection["students"]
+                                             for bucket in student["buckets"]))
+                        with self.assertRaises(Http404):
+                            record_student_bucket_decision(**director_scope, action_id=uuid4(), assessment_id=saved.pk,
+                                selection_id=UUID(submitted.selection_ids[0]), bucket="need", expected_revision=0,
+                                amount_cents=100, reason="Fictional decision remains held")
                     contributor = ContributorFixtureGrant(uuid4(), self.fixture["parent"].pk,
                         director_scope["school_id"], family_scope["household_id"], director_scope["academic_year_id"],
                         director_scope["application_id"], case.scope.filing_member_ids[1],
                         submitted.questionnaire_revision, timezone.now() + timedelta(hours=1))
-                    with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=(contributor,)):
-                        with self.assertRaisesRegex(SubmittedAidError, "geographic_reference_tax_evidence_unavailable"):
-                            preview_submitted_geographic_assessment(**args)
-                    with self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=True):
+                    if not durable:
+                        with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=(contributor,)):
+                            with self.assertRaisesRegex(SubmittedAidError, "geographic_reference_tax_evidence_unavailable"):
+                                preview_submitted_geographic_assessment(**args)
+                    with self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=not durable):
                         award_args = dict(director_scope, action_id=uuid4(), assessment_id=saved.pk,
                             selection_id=UUID(submitted.selection_ids[0]), bucket="need", expected_revision=0,
                             amount_cents=40000, reason="Fictional restricted reference-year award")
@@ -3336,9 +3388,10 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
                             with connection.cursor() as cursor:
                                 cursor.execute("INSERT INTO financial_aid_syntheticstudentaiddecision DEFAULT VALUES")
                         self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
-                        with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=(contributor,)):
-                            with self.assertRaises(SubmittedAidError):
-                                record_student_bucket_decision(**award_args)
+                        if not durable:
+                            with self.settings(JIREH_SYNTHETIC_CONTRIBUTOR_GRANTS=(contributor,)):
+                                with self.assertRaises(SubmittedAidError):
+                                    record_student_bucket_decision(**award_args)
                         with self.assertRaises((PermissionDenied, Http404)):
                             record_student_bucket_decision(**(award_args | {"user": self.fixture["director_b"]}))
                         with transaction.atomic():
@@ -3350,6 +3403,10 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
                         self.assertEqual(record_student_bucket_decision(**award_args).pk, award.pk)
                         self.assertEqual(award.audit.metadata["school_allocated_cents"], 40000)
                         self.assertEqual(read_family_aid_decisions(**family_scope)["approved_total_cents"], 40000)
+                        if durable:
+                            with self.assertRaisesRegex(SubmittedAidError, "budget_exceeded"):
+                                record_student_bucket_decision(**(award_args | {"action_id": uuid4(),
+                                    "bucket": "mission", "amount_cents": 70000}))
                         with self.assertRaisesRegex(SubmittedAidError, "action_conflict"):
                             record_student_bucket_decision(**(award_args | {"amount_cents": 40001}))
                         with self.assertRaisesRegex(SubmittedAidError, "revision_changed"):
@@ -3375,12 +3432,11 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
                 from .submitted_aid import _effective, prepare_submitted_geographic_tax_basis
                 from .submitted_geographic_policy import geographic_monetary_source_digest
                 from .tax_wage_reconciliation import TaxWageReconciliationError
-                from jireh.runtime import restricted_transition_client as transitions
 
                 self.fixture["director_a"].user_permissions.add(Permission.objects.get(
                     content_type__app_label="financial_aid", content_type__model="syntheticamendmentdecision",
                     codename="review_synthetic_submission_amendment"))
-                with self.actual_customer(key), self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=True):
+                with self.actual_customer(key), self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=not durable):
                     proposal, amendment = SubmittedAidTests._exercise_restricted_detailed_correction(
                         self, director_scope, submitted, residence_document, key)
                     self.assertEqual(amendment.applied_version, 2)
@@ -3408,6 +3464,8 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
                         prepare_submitted_geographic_tax_basis(**(basis_args | {"receipt_id": receipt.receipt_id}))
                     basis = prepare_submitted_geographic_tax_basis(**basis_args)
                     self.assertEqual((basis.income_cents, basis.taxes[0].annual_cents), (8600100, 240000))
+                    if durable:
+                        self.assertEqual(read_submitted_aid_fixture_choices(**director_scope), [])
                 # The approved 10% marginal contribution: +100 cents income
                 # gives +10 cents contribution and -10 cents unmet tuition.
                 now = timezone.now()
@@ -3425,10 +3483,13 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
                     replace(row, source_sha256=source_sha, document_ids=basis.document_ids)
                     if row.bucket == "need" else row for row in student.buckets)) for student in fixture.students))
                 self.use_fixture(fixture)
+                if durable:
+                    corrected_admission = issue_geographic_assessment_admission(admission=admission, original=submitted,
+                        policy=policy, fixture=fixture, monetary_basis=basis)
                 corrected_args = args | {"expected_source_version": 2, "fixture_id": fixture.fixture_id,
                     "expected_fixture_revision": fixture.fixture_revision, "expected_fixture_digest": fixture_digest(fixture),
                     "monetary_basis": basis}
-                with self.actual_customer(key), self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=True):
+                with self.actual_customer(key), self.settings(JIREH_SYNTHETIC_GEOGRAPHIC_AWARD_ACCEPTANCE=not durable):
                     need = preview_submitted_geographic_need(**corrected_args)
                     self.assertEqual(need.unmet_tuition_cents, 1966390)
                     self.assertTrue(preview_submitted_geographic_assessment(**corrected_args).result["ready"])
@@ -3443,8 +3504,18 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
                         valid_until=corrected.valid_until, evidence_ciphertext=bytes(corrected.evidence_ciphertext),
                         result_payload=corrected.result_payload, residence_receipt_id=current_residence.pk,
                         tax_receipt_id=current_tax.receipt_id, tax_confirmation_digest=current_case.review_digest)
-                    for invalid in ({"residence_receipt_id": first_residence.pk}, {"tax_receipt_id": receipt.receipt_id},
-                                    {"tax_confirmation_digest": case.review_digest}, {"expected_source_version": 1}):
+                    invalid_calls = [{"residence_receipt_id": first_residence.pk}, {"tax_receipt_id": receipt.receipt_id},
+                                     {"tax_confirmation_digest": case.review_digest}, {"expected_source_version": 1}]
+                    if durable:
+                        payload = {"fixture_sha256": corrected_admission.fixture_sha256,
+                                   "result": corrected.result_payload}
+                        journal_args["result_payload"] = payload
+                        invalid_calls.extend((
+                            {"result_payload": payload | {"fixture_sha256": "0" * 64}},
+                            {"result_payload": payload | {"result": corrected.result_payload | {"ready": False}}},
+                            {"fixture_id": uuid4()}, {"policy_id": uuid4()},
+                        ))
+                    for invalid in invalid_calls:
                         with self.subTest(invalid=invalid), self.assertRaises(IntegrityError), transaction.atomic():
                             transitions.geographic_assessment_append(**(journal_args | invalid))
                     adjustment = record_student_bucket_decision(**(award_args | {"action_id": uuid4(),
@@ -3452,16 +3523,110 @@ class RestrictedPolicyPublicationTests(RestrictedPostgresLoginMixin, SubmittedAi
                     self.assertEqual(adjustment.supersedes_id, award.pk)
                     self.assertEqual(adjustment.audit.metadata["school_allocated_cents"], 50000)
                     self.assertEqual(read_family_aid_decisions(**family_scope)["approved_total_cents"], 50000)
+                if durable:
+                    corrected_admission.revoked_at = timezone.now()
+                    corrected_admission.save()
+                    with self.actual_customer(key):
+                        self.assertEqual(read_submitted_aid_fixture_choices(**director_scope), [])
+                        released_view = read_submitted_assessment(**director_scope, assessment_id=corrected.pk)
+                        self.assertFalse(released_view["current"])
+                        self.assertTrue(released_view["ready"])
+                        self.assertEqual(read_family_aid_decisions(**family_scope)["approved_total_cents"], 50000)
+                        with self.assertRaises(SubmittedAidError):
+                            record_student_bucket_decision(**(award_args | {"action_id": uuid4(),
+                                "assessment_id": corrected.pk, "expected_revision": 2, "amount_cents": 50001}))
+                        with self.assertRaisesRegex(IntegrityError, "Durable geographic award input unavailable"), transaction.atomic():
+                            transitions.geographic_student_decide(decision_id=uuid4(), action_id=uuid4(),
+                                actor_id=director_scope["user"].pk, submission_id=submitted.pk,
+                                assessment_id=corrected.pk, selection_id=award_args["selection_id"], bucket="need",
+                                expected_revision=2, amount_cents=50001, reason_ciphertext=b"x" * 29,
+                                residence_authenticator=current_residence.evidence_authenticator,
+                                tax_receipt_id=current_tax.receipt_id, tax_confirmation_digest=current_case.review_digest)
+                        release = record_student_bucket_decision(**(award_args | {"action_id": uuid4(),
+                            "assessment_id": corrected.pk, "expected_revision": 2, "amount_cents": 0}))
+                        self.assertTrue(release.audit.metadata["release"])
+                        self.assertEqual(release.audit.metadata["school_allocated_cents"], 0)
                 self.assertEqual(SyntheticResidenceReview.objects.filter(submission=submitted).count(), 2)
                 self.assertEqual(SyntheticTaxWageReview.objects.filter(submission=submitted).count(), 2)
                 self.assertEqual(SyntheticSubmittedAssessment.objects.filter(submission=submitted).count(), 2)
-                self.assertEqual(SyntheticStudentAidDecisionAudit.objects.filter(decision__submission=submitted).count(), 2)
+                self.assertEqual(SyntheticStudentAidDecisionAudit.objects.filter(decision__submission=submitted).count(),
+                                 3 if durable else 2)
 
             SubmittedAidTests._exercise_reference_tax_assessment(self, director_scope, family_scope, submitted,
                 policy, key, receipt, preview_check=preview_and_record)
 
         SubmittedAidTests._exercise_detailed_submission(self, geographic=True, successor=True, typed_tax=True,
                                                         reference_tax=True, residence_login_check=check)
+
+
+@skipUnless(connection.vendor == "postgresql", "Requires the actual restricted PostgreSQL customer login")
+@override_settings(**_SETTINGS)
+class DurableGeographicPublicationTests(GeographicCustomerLoginFixture, TransactionTestCase):
+    from jireh.runtime.restricted_transition_contract import DURABLE_CUSTOMER_ROLE_PREFIX as customer_role_prefix
+
+    durable_geographic = True
+
+    def assert_durable_admission_boundary(self, admission, args, key):
+        from importlib import import_module
+        from django.apps import apps
+        from django.db import DatabaseError
+        from psycopg import sql
+        from psycopg.errors import InsufficientPrivilege
+        from .models import SyntheticGeographicAssessmentAdmission as Admission
+        from .submitted_aid import preview_submitted_geographic_assessment, read_submitted_aid_fixture_choices
+
+        def clone(**changes):
+            fields = {f.attname: getattr(admission, f.attname) for f in Admission._meta.concrete_fields
+                      if f.name not in {"id", "fixture_id", "created_at", "updated_at"}}
+            return Admission(**(fields | {"fixture_id": uuid4()} | changes))
+
+        for invalid in ({"scope_id": uuid4()}, {"policy_id": uuid4()}, {"plan_id": self.original.plan_id}):
+            with self.subTest(invalid=tuple(invalid)), self.assertRaises(IntegrityError), transaction.atomic():
+                Admission.objects.bulk_create([clone(**invalid)])
+        ciphertext = bytes(admission.fixture_ciphertext)
+        corrupt = clone(fixture_ciphertext=ciphertext[:-1] + bytes([ciphertext[-1] ^ 1]))
+        Admission.objects.bulk_create([corrupt])
+        scope = {name: args[name] for name in ("user", "school_id", "academic_year_id", "application_id")}
+        with self.actual_customer(key):
+            self.assertEqual(Admission.objects.get(pk=admission.pk).fixture_sha256, admission.fixture_sha256)
+            self.assertEqual([choice["fixture_id"] for choice in read_submitted_aid_fixture_choices(**scope)],
+                             [admission.fixture_id])
+            with self.assertRaisesRegex(SubmittedAidError, "assessment_admission_unavailable"):
+                preview_submitted_geographic_assessment(**(args | {"fixture_id": corrupt.fixture_id}))
+            with patch("jireh.financial_aid.durable_geographic_admission.timezone.now",
+                       return_value=admission.expires_at):
+                self.assertEqual(read_submitted_aid_fixture_choices(**scope), [])
+        table = sql.Identifier("public", Admission._meta.db_table)
+        for role in (self.customer_role, self.journal_role, self.operator_role):
+            with self.subTest(role=role), transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(role)))
+                if role == self.journal_role:
+                    cursor.execute(sql.SQL("SELECT fixture_sha256 FROM {} WHERE fixture_id=%s").format(table),
+                                   [admission.fixture_id])
+                    self.assertEqual(cursor.fetchone(), (admission.fixture_sha256,))
+                statements = ["INSERT INTO {} DEFAULT VALUES", "UPDATE {} SET revoked_at=clock_timestamp()",
+                              "DELETE FROM {}"]
+                if role != self.customer_role:
+                    statements.append("SELECT fixture_ciphertext FROM {}")
+                for query in statements:
+                    with self.assertRaises(DatabaseError) as denied, transaction.atomic():
+                        cursor.execute(sql.SQL(query).format(table))
+                    self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
+
+        migration = import_module("jireh.financial_aid.migrations.0039_durable_geographic_assessment")
+        with (self.assertRaisesRegex(RuntimeError, "Retain durable geographic assessment admission history"),
+              connection.schema_editor() as editor):
+            migration.remove_guard(apps, editor)
+
+    def test_customer_login_geographic_assessment_and_award_with_durable_admission(self):
+        self.exercise_geographic_journey()
+
+
+@skipUnless(connection.vendor == "postgresql", "Requires the actual restricted PostgreSQL customer login")
+@override_settings(**_SETTINGS)
+class RestrictedPolicyPublicationTests(GeographicCustomerLoginFixture, TransactionTestCase):
+    def test_customer_login_previews_and_records_geographic_assessment_from_scoped_receipts(self):
+        self.exercise_geographic_journey()
 
     @override_settings(JIREH_SYNTHETIC_GEOGRAPHIC_POLICY_ACCEPTANCE=True)
     def test_customer_login_commits_reviewed_detailed_correction(self):
