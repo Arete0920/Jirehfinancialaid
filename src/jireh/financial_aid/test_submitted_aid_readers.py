@@ -231,6 +231,36 @@ class QuestionnairePolicyReaderTests(SubmittedAidReaderFixture, TestCase):
         self.assertEqual(self.questionnaire_envelope(row)["answers"]["school_questions"], saved)
         self.assertEqual(SyntheticSchoolQuestionRevision.objects.filter(academic_year=self.year).count(), 2)
 
+    def test_visual_question_editor_requires_explicit_retirement_and_preserves_history(self):
+        from .models import SyntheticSchoolQuestionRevision
+
+        url = reverse("jireh_workspace_school_questions", args=(self.school.pk, self.year.pk))
+        page = self.get(self.director_client, url)
+        self.assertContains(page, "Edit school questions")
+        form = page.context["school_question_editor_form"]
+        fields = {"editor-action_id": form.initial["action_id"], "editor-expected_revision": 0,
+                  "editor-confirmed": "yes", "question-row-TOTAL_FORMS": 1, "question-row-INITIAL_FORMS": 0,
+                  "question-row-MIN_NUM_FORMS": 0, "question-row-MAX_NUM_FORMS": 32,
+                  "question-row-0-question_key": "fictional-choice", "question-row-0-label": "Fictional worksheet",
+                  "question-row-0-answer_type": "enum", "question-row-0-enum_options": "Worksheet A\nWorksheet B"}
+        self.assertEqual(self.html_post(url, fields, csrf=False).status_code, 403)
+        self.assertEqual(self.html_post(url, fields | {"question-row-0-answer_type": "boolean"}).status_code, 400)
+        self.assertEqual(self.html_post(url, fields | {"question-row-0-label": ["First", "Second"]}).status_code, 400)
+        self.assertEqual(self.html_post(url, fields).status_code, 302)
+        self.assertEqual(self.html_post(url, fields).status_code, 302)
+        first = SyntheticSchoolQuestionRevision.objects.get(academic_year=self.year)
+        self.assertEqual(first.catalog_payload["questions"][0]["enum_options"], ["Worksheet A", "Worksheet B"])
+        current = self.get(self.director_client, url)
+        revised = fields | {"editor-action_id": current.context["school_question_editor_form"].initial["action_id"],
+                            "editor-expected_revision": 1, "question-row-INITIAL_FORMS": 1}
+        self.assertEqual(self.html_post(url, revised | {"question-row-INITIAL_FORMS": 0}).status_code, 400)
+        self.assertEqual(self.html_post(url, revised | {"question-row-0-question_key": "changed-key"}).status_code, 400)
+        self.assertEqual(self.html_post(url, revised | {"question-row-0-DELETE": "on"}).status_code, 302)
+        latest = SyntheticSchoolQuestionRevision.objects.get(academic_year=self.year, revision=2)
+        self.assertEqual(latest.catalog_payload, {"questions": []})
+        first.refresh_from_db()
+        self.assertEqual(first.catalog_payload["questions"][0]["question_key"], "fictional-choice")
+
     def test_initial_get_uses_published_policy_without_writing_answers(self):
         page = self.get(self.family_client, self.qurl())
         self.assertContains(page, "2025")

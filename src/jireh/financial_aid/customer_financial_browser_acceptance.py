@@ -826,9 +826,11 @@ class ThreeStudentSubmittedAidBrowserAcceptance(
                     self.assertEqual(page.goto(question_url).status, 200)
                     payload = {"questions": [{"question_key": "fictional-checklist",
                         "label": "Include fictional checklist?", "answer_type": "boolean", "enum_options": None}]}
-                    page.get_by_label("Reviewed school question catalog JSON").fill(json.dumps(payload))
-                    page.get_by_role("checkbox", name="Publish these reviewed synthetic questions", exact=False).check()
-                    page.get_by_role("button", name="Publish question catalog", exact=True).press("Enter")
+                    page.get_by_label("Stable question key", exact=True).fill(payload["questions"][0]["question_key"])
+                    page.get_by_label("Question text", exact=True).fill(payload["questions"][0]["label"])
+                    page.get_by_label("Response type", exact=True).select_option("boolean")
+                    page.get_by_role("checkbox", name="Publish these edited synthetic questions", exact=False).check()
+                    page.get_by_role("button", name="Publish edited questions", exact=True).press("Enter")
                     expect(page.get_by_role("heading", name="Historical question catalog")).to_be_visible()
                     expect(page.get_by_text("Include fictional checklist?", exact=True)).to_be_visible()
                     expect(page.get_by_role("button", name="Publish question catalog", exact=True)).to_have_count(0)

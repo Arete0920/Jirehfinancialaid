@@ -686,9 +686,21 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if school_question_catalog_previous %}<a href="{% url 'jireh_workspace_school_questions_history' school.pk year.pk school_question_catalog_previous %}">Previous revision</a>{% endif %}
 {% if school_question_catalog_next %}<a href="{% url 'jireh_workspace_school_questions_history' school.pk year.pk school_question_catalog_next %}">Next revision</a>{% endif %}
 </nav></section>
+{% if school_question_editor_form %}
+<section class="panel" aria-labelledby="question-editor-heading"><h2 id="question-editor-heading">Edit school questions</h2>
+<p>Use reviewed fictional questions only. Enter a stable key and question text, then choose yes/no or listed choices. A checked deletion retires a question from future unanswered forms; previously saved answers keep their version and label. Live or sensitive topics and conditional requirements are not approved by this editor.</p>
+<form method="post" action="{% url 'jireh_workspace_school_questions' school.pk year.pk %}">{% csrf_token %}{{ school_question_editor_form.as_p }}
+<fieldset data-financial-section="question-row"><legend>Question definitions</legend>
+{{ school_question_editor_rows.management_form }}
+<div data-financial-rows>
+{% for row in school_question_editor_rows %}<fieldset class="financial-row"><legend>Question {{ forloop.counter }}</legend>{{ row.as_p }}</fieldset>{% endfor %}
+</div><template data-empty-row><fieldset class="financial-row"><legend>Additional question</legend>{{ school_question_editor_rows.empty_form.as_p }}</fieldset></template>
+<button type="button" class="secondary" data-add-row>Add school question</button>
+</fieldset><button type="submit">Publish edited questions</button></form></section>
+{% endif %}
 {% if school_question_catalog_form %}
-<section class="panel"><h2>Publish synthetic school questions</h2>
-<p>Use reviewed fictional questions only. Do not enter personal data or sensitive topics. Only optional boolean and enumerated answers are supported here. Existing saved answers keep their original version and label. Publication does not approve live collection or conditional requirements.</p>
+<section class="panel"><h2>Import reviewed question catalog</h2>
+<p>Alternatively publish the complete validated fictional catalog as JSON. Existing saved answers retain their version and label.</p>
 <form method="post" action="{% url 'jireh_workspace_school_questions' school.pk year.pk %}">{% csrf_token %}{{ school_question_catalog_form.as_p }}<button type="submit">Publish question catalog</button></form></section>
 {% endif %}
 {% elif mode == "school-plan" %}

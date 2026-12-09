@@ -235,6 +235,63 @@ class _SchoolQuestionCatalogForm(forms.Form):
                                         code="catalog_invalid") from None
 
 
+class _QuestionEditorForm(forms.Form):
+    action_id = forms.UUIDField(widget=forms.HiddenInput())
+    expected_revision = forms.IntegerField(min_value=0, max_value=2147483646, widget=forms.HiddenInput())
+    confirmed = forms.BooleanField(label="Publish these edited synthetic questions as the complete current catalog.",
+                                   widget=forms.CheckboxInput(attrs={"value": "yes"}))
+
+
+class _QuestionEditorRow(forms.Form):
+    question_key = forms.RegexField(r"\A[a-z0-9][a-z0-9_-]{0,79}\Z", max_length=80,
+                                    label="Stable question key", strip=False)
+    label = forms.CharField(max_length=120, strip=False, label="Question text")
+    answer_type = forms.ChoiceField(choices=(("", "Choose response type"), ("boolean", "Yes / no"),
+                                             ("enum", "Listed choices")), label="Response type")
+    enum_options = forms.CharField(required=False, strip=False, max_length=4096, label="Listed choices, one per line",
+        widget=forms.Textarea(attrs={"rows": 4}),
+        help_text="Leave empty for yes/no. Use reviewed fictional choices only.")
+
+
+_QuestionEditorRows = forms.formset_factory(_QuestionEditorRow, extra=1, can_delete=True,
+    can_delete_extra=False, max_num=32, absolute_max=32, validate_max=True)
+
+
+def _question_editor_forms(row, revision, data=None):
+    initial = [{**question, "enum_options": "\n".join(question["enum_options"] or [])}
+               for question in row.catalog_payload["questions"]] if row else []
+    return (_QuestionEditorForm(data=data, prefix="editor",
+                initial={"action_id": uuid4(), "expected_revision": revision}),
+            _QuestionEditorRows(data=data, initial=initial, prefix="question-row"))
+
+
+def _question_editor_payload(request, form, rows):
+    data = request.POST
+    required = {form.add_prefix(name) for name in form.fields} | {
+        field.html_name for field in rows.management_form}
+    required |= {field.html_name for row in rows.forms for field in row if field.name != "DELETE"}
+    optional = {row["DELETE"].html_name for row in rows.initial_forms if "DELETE" in row.fields}
+    keys = set(data) - {"csrfmiddlewaretoken"}
+    if (request.content_type != "application/x-www-form-urlencoded"
+            or data.get("editor-confirmed") != "yes"
+            or any(len(data.getlist(name)) != 1 for name in data)
+            or not required <= keys <= required | optional
+            or not form.is_valid() or not rows.is_valid()
+            or rows.initial_form_count() != len(rows.initial)
+            or rows.total_form_count() < len(rows.initial)):
+        raise QuestionnaireValidationError("school_question_catalog_invalid")
+    questions = []
+    for index, values in enumerate(rows.cleaned_data):
+        if not values or values.get("DELETE"):
+            continue
+        if index < len(rows.initial) and values["question_key"] != rows.initial[index]["question_key"]:
+            raise QuestionnaireValidationError("school_question_key_changed")
+        options = values["enum_options"].splitlines() if values["enum_options"] else None
+        questions.append({name: values[name] for name in ("question_key", "label", "answer_type")}
+                         | {"enum_options": options})
+    return normalize_question_catalog({"questions": questions})
+
+
 class _PolicyLimitForm(forms.Form):
     action_id = forms.UUIDField(widget=forms.HiddenInput())
     base_policy_id = forms.UUIDField(widget=forms.HiddenInput())
@@ -389,13 +446,29 @@ def workspace_school_questions(request, school_id, academic_year_id, revision=No
         if revision is not None:
             return HttpResponse("Historical question catalogs are read-only.", status=405,
                                 headers={"Allow": "GET, HEAD"})
-        form = _SchoolQuestionCatalogForm(request.POST)
-        if not _valid_post(request, form):
-            return HttpResponse("Invalid question catalog fields.", status=400)
-        data = form.cleaned_data
         try:
+            if "catalog_payload" in request.POST:
+                form = _SchoolQuestionCatalogForm(request.POST)
+                if not _valid_post(request, form):
+                    return HttpResponse("Invalid question catalog fields.", status=400)
+                data = form.cleaned_data
+                payload = data["catalog_payload"]
+            else:
+                metadata = _QuestionEditorForm(request.POST, prefix="editor")
+                if not metadata.is_valid():
+                    return HttpResponse("Invalid question editor fields.", status=400)
+                expected = metadata.cleaned_data["expected_revision"]
+                previous = service.read_school_question_configuration(**scope, revision=expected or None)
+                row = previous["catalog"] if expected else None
+                form, rows = _question_editor_forms(row, expected, request.POST)
+                try:
+                    payload = _question_editor_payload(request, form, rows)
+                except QuestionnaireValidationError:
+                    return HttpResponse("Invalid question editor rows. Retire a saved key explicitly; enter valid fictional choices.",
+                                        status=400)
+                data = form.cleaned_data
             saved = service.publish_school_questions(**scope, action_id=data["action_id"],
-                expected_revision=data["expected_revision"], catalog_payload=data["catalog_payload"])
+                expected_revision=data["expected_revision"], catalog_payload=payload)
         except (service.SubmittedAidError, ValidationError, IntegrityError, QuestionnaireValidationError, OSError) as exc:
             return _failure(exc)
         return redirect("jireh_workspace_school_questions_history", school_id=school_id,
@@ -409,8 +482,10 @@ def workspace_school_questions(request, school_id, academic_year_id, revision=No
         "action_id": uuid4(), "expected_revision": configuration["head_revision"],
         "catalog_payload": json.dumps(row.catalog_payload if row else {"questions": []},
                                       indent=2, ensure_ascii=False)})
+    editor, rows = _question_editor_forms(row, configuration["head_revision"]) if form else (None, None)
     response = _page(request, "school-questions", school=configuration["school"], year=configuration["year"],
         school_question_catalog=row, school_question_catalog_form=form,
+        school_question_editor_form=editor, school_question_editor_rows=rows, max_questionnaire_rows=32,
         school_question_catalog_historical=revision is not None,
         school_question_catalog_previous=row.revision - 1 if row and row.revision > 1 else None,
         school_question_catalog_next=row.revision + 1 if row and row.revision < configuration["head_revision"] else None)
