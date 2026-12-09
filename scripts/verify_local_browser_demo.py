@@ -83,8 +83,8 @@ def verify_customer_workspace(sync_playwright, expect, output, runner):
                     expect(director_link).not_to_be_visible()
                     persona, link, other = {
                         "local-demo-family": ("Family applicant", family_link, director_link),
-                        "local-demo-director-a": ("School A director", director_link, family_link),
-                        "local-demo-director-b": ("School B director", director_link, family_link),
+                        "local-demo-director-a": ("Providence Christian Academy", director_link, family_link),
+                        "local-demo-director-b": ("Covenant Christian Academy", director_link, family_link),
                     }[username]
                     page.get_by_role("button", name=persona, exact=True).click()
                     expect(page.locator("#authstatus")).to_have_text("Synthetic session active")
@@ -616,6 +616,27 @@ def main():
             page.goto(BASE + "/local-demo/", wait_until="networkidle")
             expect(page.get_by_text("SAMPLE DATA")).to_be_visible()
             expect(page.locator('.step[aria-current="step"]')).to_contain_text("Choose a persona")
+            roles = page.get_by_role("group", name="Choose a demonstration role")
+            expect(roles.get_by_role("button")).to_have_count(4)
+            for label in ("Family applicant", "Providence Christian Academy",
+                          "Covenant Christian Academy", "Arete platform operator"):
+                expect(roles.get_by_role("button", name=label, exact=True)).to_have_attribute("aria-pressed", "false")
+            for width in (320, 390, 768, 1024, 1280):
+                page.set_viewport_size({"width": width, "height": 900})
+                assert roles.evaluate("""(group, columns) => {
+                    const cards = [...group.querySelectorAll('button')].map(el => el.getBoundingClientRect());
+                    const first = cards[0];
+                    return cards.every((card, index) => {
+                        const row = Math.floor(index / columns), col = index % columns;
+                        return Math.abs(card.width - first.width) < 1 &&
+                            Math.abs(card.height - first.height) < 1 &&
+                            Math.abs(card.left - cards[col].left) < 1 &&
+                            Math.abs(card.top - cards[row * columns].top) < 1 &&
+                            card.right <= group.getBoundingClientRect().right + 1;
+                    }) && (columns === 1 || cards[1].left > first.left);
+                }""", 1 if width <= 420 else 2), f"Unbalanced role cards at {width}px"
+            page.set_viewport_size({"width": 1280, "height": 900})
+            page.screenshot(path=str(output / "persona-selection.png"), full_page=True)
 
             # The presenter guide is a manual checklist, not an authorization or
             # progress mechanism. Opening it must not select a persona.
@@ -665,6 +686,8 @@ def main():
             page.get_by_role("button", name="Family applicant").click()
             expect(page.locator("#authstatus")).to_have_text("Synthetic session active")
             expect(page.locator("#school-name")).to_have_text("Providence Christian Academy")
+            expect(roles.get_by_role("button", name="Family applicant", exact=True)).to_have_attribute("aria-pressed", "true")
+            expect(roles.get_by_role("button", name="Covenant Christian Academy", exact=True)).to_have_attribute("aria-pressed", "false")
             expect(page.locator('.step[aria-current="step"]')).to_contain_text("View household")
             # CROWN saved-record truth: a successful POST is not proof that
             # the annual draft was persisted. A fictional forged response must
@@ -752,7 +775,7 @@ def main():
             expect(page.locator("#draft-status")).to_have_text("DRAFT")
             expect(page.locator("#children button").filter(has_text="Selected")).to_have_count(2)
             expect(page.locator('.step[aria-current="step"]')).to_contain_text("Select children")
-            page.get_by_role("button", name="Verify School B access is denied").click()
+            page.get_by_role("button", name="Verify Covenant Christian Academy access is denied").click()
             expect(page.locator("#events")).to_contain_text("PASS: School B family draft denied (404)")
             page.get_by_role("button", name="Verify CSRF protection").click()
             expect(page.locator("#events")).to_contain_text("PASS: Missing CSRF header rejected (403)")
@@ -827,7 +850,7 @@ def main():
             assert summary_status(director_url) == 404, "Family saw a director report"
             assert summary_status(operations_url) == 403, "Family saw an operator report"
 
-            page.get_by_role("button", name="School A director").click()
+            page.get_by_role("button", name="Providence Christian Academy").click()
             expect(page.locator("#application-count")).to_have_text("1")
             school_a_workload = workload(school_a)
             assert school_a_workload["status"] == 200, "Authorized director workload denied"
@@ -866,7 +889,7 @@ def main():
 
             page.route("**/test-auth/login/", observe_login)
             page.route("**/test-auth/logout/", unavailable_logout)
-            page.get_by_role("button", name="School A director").click()
+            page.get_by_role("button", name="Providence Christian Academy").click()
             expect(page.locator("#authstatus")).to_have_text("Session not verified")
             expect(page.locator("#director")).to_be_hidden()
             expect(page.locator("#family")).to_be_hidden()
@@ -874,7 +897,7 @@ def main():
             assert not login_posts, "Sign-in attempted despite unverified logout"
             page.unroute("**/test-auth/logout/", unavailable_logout)
             page.unroute("**/test-auth/login/", observe_login)
-            page.get_by_role("button", name="School A director").click()
+            page.get_by_role("button", name="Providence Christian Academy").click()
             expect(page.locator("#application-count")).to_have_text("1")
             page.get_by_role("button", name="View selected children").click()
             expect(page.locator("#case-detail")).to_contain_text("selected children: 2")
@@ -970,7 +993,7 @@ def main():
             page.wait_for_timeout(900)  # readable owner-preview pacing
             page.screenshot(path=str(output / "family-offer-readback.png"), full_page=True)
 
-            page.get_by_role("button", name="School B director").click()
+            page.get_by_role("button", name="Covenant Christian Academy").click()
             expect(page.locator("#application-count")).to_have_text("0")
             expect(page.locator("#synthetic-offer-result")).to_be_empty()
             school_b_workload = workload(school_b)
