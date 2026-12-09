@@ -5,7 +5,7 @@
 :root{font:16px/1.5 var(--jireh-body);color:var(--jireh-ink);background:var(--jireh-ivory)}*{box-sizing:border-box}body{margin:0}header{background:var(--jireh-evergreen);color:var(--jireh-white);padding:16px max(20px,calc((100% - 1000px)/2));font-weight:750;letter-spacing:.07em;font-size:23px}header span{color:var(--jireh-gold)}main{max-width:660px;margin:auto;padding:24px 16px}section{background:white;border:1px solid var(--jireh-border);border-radius:12px;padding:20px;margin:16px 0}h1,h2{line-height:1.25}h2{font-size:20px}label{display:block;font-weight:650;margin-top:12px}input,select{width:100%;font:inherit;padding:10px;margin:4px 0 12px;border:1px solid var(--jireh-control-border);border-radius:6px}button{font:inherit;font-weight:650;background:var(--jireh-evergreen);color:white;padding:10px 16px;border:0;border-radius:7px;cursor:pointer}button:disabled{opacity:.6}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--jireh-focus);outline-offset:3px}.notice,#message:not(:empty){background:#fff8e9;border:1px solid #e8d9b4;padding:12px;border-radius:8px}p{margin:0 0 12px}
 {% include "jireh/brand_tokens.html" %}
 </style></head>
-<body><header>{% include "jireh/brand_logo.html" %}</header><main>
+<body class="buyer-shell buyer-shell--auth"><header>{% include "jireh/brand_logo.html" %}</header><main>
 <h1>Secure financial aid access</h1><p class="notice">Acceptance only. Use fictional accounts and records. No live enrollment, financial submissions, or payments.</p>
 <div id="message" role="alert" aria-live="polite"></div>
 {% if not authenticated %}
@@ -23,7 +23,7 @@
 <label>School reference<input name="school" maxlength="36" required></label><label>Household reference<input name="household" maxlength="36" required></label><label>Invitation proof<input name="invitation_token" type="password" minlength="64" maxlength="64" autocomplete="off" required></label><label>Mailbox proof<input name="mailbox_token" type="password" minlength="64" maxlength="64" autocomplete="off" required></label><button>Redeem invitation</button></form></section>
 {% else %}<section><p>This session has no eligible customer access. Sign out and authenticate again.</p></section>{% endif %}
 {% if authenticated %}<form data-command="logout" action="{% url 'jireh_workspace_logout' %}" method="post">{% csrf_token %}<button>Sign out</button></form>{% endif %}
-</main><script nonce="{{ csp_nonce }}">
+</main><footer class="buyer-footer"><strong>Jireh Financial Aid</strong><span>Authenticated fictional evaluation · Assigned accounts only</span></footer><script nonce="{{ csp_nonce }}">
 "use strict";
 const message = document.getElementById("message");
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

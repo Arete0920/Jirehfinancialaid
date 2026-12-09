@@ -136,7 +136,7 @@ def survey(source, results, *, presenter_only=False):
             assert response is not None and response.status == 200
             expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
             audit("sign-in")
-            sign_in("Family applicant", "Open family financial workspace")
+            sign_in("Family applicant Bennett Family", "Open family financial workspace")
             expect(page.get_by_role("heading", name="Family applications")).to_be_visible()
             audit("family-workspace")
             page.get_by_role("link", name=re.compile("Bennett Family")).click()
@@ -178,7 +178,7 @@ def survey(source, results, *, presenter_only=False):
             audit("unpaid-review")
             page.get_by_role("button", name="Sign out").click()
             expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
-            sign_in("School A director", "Open director financial workspace")
+            sign_in("Providence Christian Academy Financial aid director", "Open director financial workspace")
             page.get_by_role("link", name=re.compile("Providence Christian Academy")).click()
             expect(page.locator("#draft-total")).to_have_text("1")
             audit("director-workload")
