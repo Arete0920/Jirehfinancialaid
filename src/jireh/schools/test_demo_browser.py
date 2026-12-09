@@ -80,6 +80,8 @@ class SyntheticBrowserDemoHTTPTests(TestCase):
         for expected in (
             "SAMPLE DATA",
             "NOT LIVE",
+            "Explore Jireh with sample data.",
+            "This interactive demonstration does not process real applications, payments or financial awards.",
             "Family applicant",
             "Providence Christian Academy",
             "Covenant Christian Academy",
@@ -96,6 +98,8 @@ class SyntheticBrowserDemoHTTPTests(TestCase):
             "No real data is used",
         ):
             self.assertIn(expected, html)
+        self.assertNotIn("Estrella", html)
+        self.assertIn("The demonstration offer uses a fixed $250 amount.", html)
         self.assertEqual(page["X-Frame-Options"], "DENY")
         self.assertIn("default-src 'none'", page["Content-Security-Policy"])
         self.assertIn("no-store", page["Cache-Control"].lower())

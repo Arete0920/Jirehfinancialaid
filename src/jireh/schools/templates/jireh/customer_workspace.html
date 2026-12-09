@@ -52,7 +52,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% endif %}
 </header>
 <main>
-<div class="notice"><strong>Sample Data — Estrella illustrative data only.</strong> Use fictional records only. This is not a live customer service. {% if submitted or final_submission or final_submission_enabled %}Real financial data, documents, submissions, binding awards and payments are prohibited.{% else %}Real financial data, documents, final submission, binding awards and payments are prohibited.{% endif %}</div>
+<div class="notice"><strong>Sample data — fictional records only.</strong> This is not a live customer service. {% if submitted or final_submission or final_submission_enabled %}Real financial data, documents, submissions, binding awards and payments are prohibited.{% else %}Real financial data, documents, final submission, binding awards and payments are prohibited.{% endif %}</div>
 {% if authenticated or local_presenter %}<nav class="buyer-nav" aria-label="Workspace navigation">
 {% if authenticated %}<a href="{% url 'jireh_workspace' %}">Workspace home</a>{% endif %}
 {% if local_presenter %}<a href="{% url 'jireh_local_demo' %}">Return to presenter guide</a>{% endif %}
