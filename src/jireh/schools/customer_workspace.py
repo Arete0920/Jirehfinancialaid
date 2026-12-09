@@ -225,8 +225,9 @@ def workspace_director(request, school_id, academic_year_id):
             return workload_response
     decision_budget = read_decision_budget(user=request.user, school_id=school.pk, year_id=year.pk)
     if decision_budget:
+        decision_budget["budget_cents"] = decision_budget["allocated_cents"] + decision_budget["remaining_cents"]
         for name in ("allocated", "remaining"):
-            decision_budget[name] = _dollars(decision_budget.pop(name + "_cents"))
+            decision_budget[name] = _dollars(decision_budget[name + "_cents"])
     return _page(
         request, "director", school=school, year=year,
         inventory=inventory, workload=workload, fictional_summary=fictional_summary,

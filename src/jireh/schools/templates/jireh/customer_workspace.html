@@ -58,6 +58,16 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if local_presenter %}<a href="{% url 'jireh_local_demo' %}">Return to presenter guide</a>{% endif %}
 </nav>{% endif %}
 <div id="message" role="alert" aria-live="polite"></div>
+{% if mode == "case" %}
+<p><a href="{% url 'jireh_workspace_director' school.pk year.pk %}">Back to director workload</a></p>
+<h1>Application review</h1><p>{{ school.name }} · {{ year.name }}</p>
+<section class="panel buyer-case-context" id="director-case-overview"><h2>Saved case</h2><p class="tag">{{ case.status }}</p><p class="muted">Reference: {{ case.application_id }}</p>
+<div class="metric"><strong id="case-child-count">{{ case.selected_student_count }}</strong>Selected children</div>
+<p>Private financial answers are not displayed in the director workspace.</p></section>
+<nav class="buyer-nav" aria-label="Application review sections">
+<a href="#director-case-overview">Case overview</a>{% if submitted_aid.visible %}<a href="#submitted-aid-heading">Submitted aid and decisions</a>{% endif %}{% if case.financial_evidence %}<a href="#authenticated-assessment-heading">Assessment evidence</a>{% if signed_decision %}<a href="#signed-decision-heading">Need decision</a>{% endif %}{% endif %}{% if private_contributor_reviews.entries or private_contributor_reviews.unavailable %}<a href="#private-evidence-heading">Contributor evidence</a>{% endif %}{% if rehearsal %}<a href="#saved-evidence-heading">Saved evidence</a>{% if rehearsal.saved_need %}<a href="#saved-need-heading">Tuition need</a>{% endif %}{% endif %}
+</nav>
+{% endif %}
 {% if submission_receipt %}
 <section class="panel" aria-labelledby="submitted-receipt-heading">
 <h2 id="submitted-receipt-heading">Fictional submission receipt</h2>
@@ -230,10 +240,19 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <h1>Apply for financial aid</h1><p>{{ household.school.name }} · {{ year.name }} · {{ household.name }}</p>
 <section class="panel" aria-labelledby="application-roadmap-heading"><h2 id="application-roadmap-heading">Your application roadmap</h2>
 <p class="muted">Use this overview to return to saved information. Availability does not mean a section is complete or approved.</p>
+<div class="buyer-action-panel" id="family-next-action">
+<div><span class="buyer-section-label">{% if submitted %}Your saved application{% else %}Your next step{% endif %}</span>
+{% if submitted %}<h3>{% if submission_withdrawn %}Application history{% else %}Application submitted{% endif %}</h3><p>Return to the saved state and historical evidence.</p></div><a class="button" href="#application-status-panel">View saved status</a>
+{% elif not draft %}<h3>Start your annual application</h3><p>Create one household draft before selecting students.</p></div><a class="button" href="#application-status-panel">Get started</a>
+{% elif not selected_count %}<h3>Choose the students applying for aid</h3><p>Save the students to include before continuing.</p></div><a class="button" href="#children-included">Go to student selection</a>
+{% elif consent and not consent.collection %}<h3>Review the collection clause</h3><p>Collection consent is required before new financial information can be saved.</p></div><a class="button" href="#collection-consent-heading">Go to collection consent</a>
+{% elif questionnaire_enabled %}<h3>Review your saved financial information</h3><p>Check financial answers and supporting documents, then review the application. Saved information is not necessarily complete.</p></div><a class="button" href="#family-finance-panel">Continue to finances</a>
+{% else %}<h3>Review the saved draft</h3><p>Financial entry is currently unavailable.</p></div><a class="button" href="#application-status-panel">Check application state</a>{% endif %}
+</div>
 <ol class="buyer-roadmap">
-<li><strong>1 · Annual application</strong><span>{% if submitted %}{% if submission_withdrawn %}Withdrawn{% else %}Submitted{% endif %}{% elif draft %}Draft saved{% else %}Not created{% endif %}</span><a href="#application-status-panel">View application state</a></li>
-<li><strong>2 · Students</strong><span>{{ selected_count }} included</span><a href="#children-included">Review students</a></li>
-<li><strong>3 · Financial information</strong><span>{% if draft and questionnaire_enabled %}Available for review{% else %}Not available{% endif %}</span><a href="#family-finance-panel">View financial section</a></li>
+<li data-state="{% if draft %}saved{% else %}next{% endif %}"><strong>1 · Annual application</strong><span>{% if submitted %}{% if submission_withdrawn %}Withdrawn{% else %}Submitted{% endif %}{% elif draft %}Draft saved{% else %}Not created{% endif %}</span><a href="#application-status-panel">View application state</a></li>
+<li data-state="{% if selected_count %}saved{% elif draft and not submitted %}next{% endif %}"><strong>2 · Students</strong><span>{{ selected_count }} included</span><a href="#children-included">Review students</a></li>
+<li data-state="{% if draft and selected_count and questionnaire_enabled and not submitted and not consent %}next{% endif %}"><strong>3 · Financial information</strong><span>{% if draft and questionnaire_enabled %}Available for review{% else %}Not available{% endif %}</span><a href="#family-finance-panel">View financial section</a></li>
 {% if draft and documents_enabled %}<li><strong>4 · Documents</strong><span>Sample evidence</span><a href="#family-documents-panel">View document section</a></li>{% endif %}
 {% if draft and review_enabled %}<li><strong>Review and consent</strong><span>Check current evidence</span><a href="#family-review-panel">View review section</a></li>{% endif %}
 </ol>
@@ -466,7 +485,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p><a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk 'original' %}">Original fictional PDF</a> · <a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk 'corrected' %}">Corrected fictional PDF</a></p>
 {% if residence_sample %}<p><a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk 'residence' %}">Fictional Monroeville residence PDF</a></p>{% endif %}
 {% if tax_samples %}<ul>{% for sample in tax_samples %}<li><a href="{% url 'jireh_workspace_document_sample' household.school_id household.pk year.pk sample %}">Fictional tax PDF ({{ sample }})</a></li>{% endfor %}</ul>{% endif %}
-<form data-command="document-upload" method="post" action="{% url 'jireh_workspace_document_upload' household.school_id household.pk year.pk %}">
+<form class="buyer-upload" data-command="document-upload" method="post" action="{% url 'jireh_workspace_document_upload' household.school_id household.pk year.pk %}">
 {% csrf_token %}<input type="hidden" name="request_key" value="{{ document_request_key }}">
 <label for="document-file">Choose fictional PDF</label><input id="document-file" name="document_file" type="file" accept="application/pdf,.pdf" required>
 <button type="submit">Save fictional document</button></form>
@@ -516,6 +535,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% endif %}
 <nav id="questionnaire-navigation" aria-label="Financial questionnaire sections" hidden>
 <p id="questionnaire-progress" role="status" aria-live="polite"></p>
+<progress class="buyer-section-progress" id="questionnaire-section-position" aria-label="Current questionnaire section position" max="1" value="1" hidden></progress>
 <div class="questionnaire-steps" id="questionnaire-steps"></div>
 <p class="muted">You can move between sections. Save your changes before leaving.</p>
 <details class="buyer-disclosure"><summary>Reporting financial amounts</summary><p class="muted">Use the time period shown for each field. Report recurring monthly costs as annual amounts only when the question requests an annual figure. Leave unknown or inapplicable amounts blank, and enter zero only when the amount is known to be zero. Review the saved information separately from any calculation or verification.</p></details>
@@ -751,30 +771,6 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <div class="metric"><strong id="household-total">{{ workload.distinct_draft_households }}</strong>Distinct draft households</div>
 <div class="metric"><strong id="child-total">{{ workload.selected_household_student_links }}</strong>Selected household-child links</div>
 </div><p class="muted">Draft counts only. No submitted applications, payable awards or disbursements are included.</p></section>
-{% if submitted_aid_summary.visible %}<section class="panel" aria-labelledby="submitted-aid-summary-heading">
-<h2 id="submitted-aid-summary-heading">Submitted fictional school decisions</h2>
-<div class="grid"><div class="metric"><strong id="submitted-aid-school-total">{{ submitted_aid_summary.allocated }}</strong>Latest recorded student/bucket amounts</div>
-{% if submitted_aid_summary.policy %}<div class="metric"><strong>{{ submitted_aid_summary.budget }}</strong>Current fictional annual budget</div><div class="metric"><strong>{{ submitted_aid_summary.remaining }}</strong>Remaining fictional budget</div>{% endif %}</div>
-{% if submitted_aid_summary.policy %}<p class="muted">Policy {{ submitted_aid_summary.policy.version }} · school plan revision {{ submitted_aid_summary.plan_revision }}</p>{% else %}<p>No current policy budget is available. Recorded decisions are retained.</p>{% endif %}
-{% if submitted_aid_summary.overallocated %}<p class="notice">Recorded decisions exceed the current fictional budget. An authorized adjustment is required.</p>{% endif %}
-<div class="table-wrap"><table><thead><tr><th>Aid category</th><th>Recorded amount</th></tr></thead><tbody>{% for bucket in submitted_aid_summary.buckets %}<tr><td>{{ bucket.label }}</td><td>{{ bucket.amount }}</td></tr>{% endfor %}</tbody></table></div>
-<p class="muted">Adjustments replace a student/bucket amount. Corrected or withdrawn submissions do not automatically release recorded amounts. These totals exclude the fixed offer rehearsal and draft need decisions.</p></section>{% endif %}
-{% if fictional_summary %}
-<section class="panel" aria-labelledby="fictional-report-heading">
-<h2 id="fictional-report-heading">Fictional decision reporting</h2>
-<div class="grid">
-<div class="metric"><strong id="fictional-receipt-total">{{ fictional_summary.fictional_receipts }}</strong>Fictional receipts</div>
-<div class="metric"><strong id="fictional-offer-total">{{ fictional_summary.fictional_offers }}</strong>Fictional offers</div>
-<div class="metric"><strong id="fictional-offer-value">${{ fictional_summary.offer_face_value_dollars }}</strong>Fictional offer face value</div>
-</div><p class="muted">Receipt and offer records are not paid applications, binding awards or disbursements.</p></section>
-{% endif %}
-{% if decision_budget %}
-<section class="panel" id="director-budget"><h2>Recorded fictional need decision budget</h2>
-<div class="grid"><div class="metric"><strong id="decision-budget-allocated">${{ decision_budget.allocated }}</strong>Latest fictional decisions</div>
-<div class="metric"><strong id="decision-budget-remaining">${{ decision_budget.remaining }}</strong>Remaining simulated budget</div></div>
-{% if decision_budget.overallocated %}<p>Recorded fictional decisions exceed the current simulated budget. Review the plan and existing decisions before continuing.</p>{% endif %}
-<p>Plan revision {{ decision_budget.plan_revision }}. Excludes the independent fixed $250 offer rehearsal. Not actual commitments or disbursements.</p></section>
-{% endif %}
 <section class="panel" aria-labelledby="application-records-heading"><h2 id="application-records-heading">Application records</h2>
 <form class="buyer-filter" method="get" action="{% url 'jireh_workspace_director' school.pk year.pk %}">
 <div><label for="case-status-filter">Application status</label>
@@ -796,6 +792,32 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if inventory.pagination.next %}<a class="button" href="?page={{ inventory.pagination.next }}&amp;status={{ inventory.status_filter }}&amp;reference={{ inventory.reference_filter }}">Next page</a>{% endif %}
 </nav>{% endif %}
 </section>
+{% if submitted_aid_summary.visible %}<section class="panel" aria-labelledby="submitted-aid-summary-heading">
+<h2 id="submitted-aid-summary-heading">Submitted fictional school decisions</h2>
+<div class="grid"><div class="metric"><strong id="submitted-aid-school-total">{{ submitted_aid_summary.allocated }}</strong>Latest recorded student/bucket amounts</div>
+{% if submitted_aid_summary.policy %}<div class="metric"><strong>{{ submitted_aid_summary.budget }}</strong>Current fictional annual budget</div><div class="metric"><strong>{{ submitted_aid_summary.remaining }}</strong>Remaining fictional budget</div>{% endif %}</div>
+{% if submitted_aid_summary.policy %}<p class="muted">Policy {{ submitted_aid_summary.policy.version }} · school plan revision {{ submitted_aid_summary.plan_revision }}</p>{% else %}<p>No current policy budget is available. Recorded decisions are retained.</p>{% endif %}
+{% if submitted_aid_summary.budget_cents > 0 and not submitted_aid_summary.overallocated %}<meter class="buyer-budget-meter" min="0" max="{{ submitted_aid_summary.budget_cents|stringformat:'d' }}" value="{{ submitted_aid_summary.allocated_cents|stringformat:'d' }}" aria-label="Recorded fictional decisions as a share of the annual budget"></meter>{% endif %}
+{% if submitted_aid_summary.overallocated %}<p class="notice">Recorded decisions exceed the current fictional budget. An authorized adjustment is required.</p>{% endif %}
+<div class="table-wrap"><table><thead><tr><th>Aid category</th><th>Recorded amount</th></tr></thead><tbody>{% for bucket in submitted_aid_summary.buckets %}<tr><td>{{ bucket.label }}</td><td class="buyer-amount">{{ bucket.amount }}{% if submitted_aid_summary.allocated_cents > 0 %}<meter class="buyer-budget-meter" min="0" max="{{ submitted_aid_summary.allocated_cents|stringformat:'d' }}" value="{{ bucket.amount_cents|stringformat:'d' }}" aria-label="{{ bucket.label }} share of recorded fictional decisions"></meter>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+<p class="muted">Adjustments replace a student/bucket amount. Corrected or withdrawn submissions do not automatically release recorded amounts. These totals exclude the fixed offer rehearsal and draft need decisions.</p></section>{% endif %}
+{% if fictional_summary %}
+<section class="panel" aria-labelledby="fictional-report-heading">
+<h2 id="fictional-report-heading">Fictional decision reporting</h2>
+<div class="grid">
+<div class="metric"><strong id="fictional-receipt-total">{{ fictional_summary.fictional_receipts }}</strong>Fictional receipts</div>
+<div class="metric"><strong id="fictional-offer-total">{{ fictional_summary.fictional_offers }}</strong>Fictional offers</div>
+<div class="metric"><strong id="fictional-offer-value">${{ fictional_summary.offer_face_value_dollars }}</strong>Fictional offer face value</div>
+</div><p class="muted">Receipt and offer records are not paid applications, binding awards or disbursements.</p></section>
+{% endif %}
+{% if decision_budget %}
+<section class="panel" id="director-budget"><h2>Recorded fictional need decision budget</h2>
+<div class="grid"><div class="metric"><strong id="decision-budget-allocated">${{ decision_budget.allocated }}</strong>Latest fictional decisions</div>
+<div class="metric"><strong id="decision-budget-remaining">${{ decision_budget.remaining }}</strong>Remaining simulated budget</div></div>
+{% if decision_budget.budget_cents > 0 and not decision_budget.overallocated %}<meter class="buyer-budget-meter" min="0" max="{{ decision_budget.budget_cents|stringformat:'d' }}" value="{{ decision_budget.allocated_cents|stringformat:'d' }}" aria-label="Latest fictional need decisions as a share of the simulated budget"></meter>{% endif %}
+{% if decision_budget.overallocated %}<p>Recorded fictional decisions exceed the current simulated budget. Review the plan and existing decisions before continuing.</p>{% endif %}
+<p>Plan revision {{ decision_budget.plan_revision }}. Excludes the independent fixed $250 offer rehearsal. Not actual commitments or disbursements.</p></section>
+{% endif %}
 {% elif mode == "submitted_assessment" %}
 <p><a href="{% url 'jireh_workspace_case' school.pk year.pk application_id %}">Return to application case</a></p>
 <h1>Saved submitted aid assessment</h1><p>Source version {{ assessment_view.source_version }} · policy {{ assessment_view.policy.version }} · assessed {{ assessment_view.assessed_at }}</p>
@@ -830,11 +852,6 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% else %}<p id="projection-unavailable">Projection unavailable. Evidence may have changed, review may be pending, or the proposal may exceed calculated need or the scenario budget. Return to the current case before trying again.</p>{% endif %}
 <p class="muted">This is an unrecorded fictional planning scenario, not a recommendation, award, actual commitment or payment. No funds have been allocated.</p></section>
 {% elif mode == "case" %}
-<p><a href="{% url 'jireh_workspace_director' school.pk year.pk %}">Back to director workload</a></p>
-<h1>Application review</h1><p>{{ school.name }} · {{ year.name }}</p>
-<section class="panel"><h2>Saved case</h2><p class="tag">{{ case.status }}</p><p class="muted">Reference: {{ case.application_id }}</p>
-<div class="metric"><strong id="case-child-count">{{ case.selected_student_count }}</strong>Selected children</div>
-<p>Private financial answers are not displayed in the director workspace.</p></section>
 {% if amendment_review_allowed %}<section class="panel"><h2>Submitted corrections and withdrawal</h2><a href="{% url 'jireh_workspace_amendment_requests' school.pk year.pk case.application_id %}">Review submitted application requests</a><p class="muted">Pending answers and reasons require separate amendment review authority.</p></section>{% endif %}
 {% with evidence=case.financial_evidence %}
 {% if evidence %}
@@ -1147,6 +1164,7 @@ if (questionnaire) {
   const navigation = document.getElementById("questionnaire-navigation");
   const actions = document.getElementById("questionnaire-actions");
   const progress = document.getElementById("questionnaire-progress");
+  const position = document.getElementById("questionnaire-section-position");
   const stepList = document.getElementById("questionnaire-steps");
   const reviewAll = document.getElementById("questionnaire-review-all");
   const previous = document.getElementById("questionnaire-back");
@@ -1218,6 +1236,9 @@ if (questionnaire) {
     });
     progress.textContent = all ? "Review all " + sections.length + " sections"
       : "Section " + (active + 1) + " of " + sections.length + ": " + sections[active].dataset.stepLabel;
+    position.hidden = all;
+    position.max = sections.length;
+    position.value = active + 1;
     previous.disabled = all || active === 0;
     next.disabled = all || active === sections.length - 1;
     if (saveNext) {

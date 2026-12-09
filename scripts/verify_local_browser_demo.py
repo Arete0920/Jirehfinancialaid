@@ -154,6 +154,10 @@ def verify_customer_workspace(sync_playwright, expect, output, runner):
             questionnaire_url = page.url
             expect(page.locator("#questionnaire-revision")).to_have_text("Saved revision: 0")
             expect(page.locator("#questionnaire-progress")).to_contain_text("Section 1 of")
+            position = page.locator("#questionnaire-section-position")
+            expect(position).to_be_visible()
+            expect(position).to_have_js_property("value", 1)
+            assert position.evaluate("el => el.max > 1")
             expect(page.locator("#questionnaire-detailed-mode")).to_have_attribute("aria-pressed", "true")
             page.locator("#questionnaire-legacy-mode").click()
             page.locator('[data-questionnaire-go="income"]').click()
@@ -206,6 +210,7 @@ def verify_customer_workspace(sync_playwright, expect, output, runner):
             page.get_by_role("link", name="Manage supporting documents").click()
             documents_url = page.url
             expect(page.locator("#document-count")).to_have_text("0 listed")
+            expect(page.locator(".buyer-upload #document-file")).to_be_visible()
 
             def select_and_save_sample(label, expected_count):
                 with page.expect_download() as downloaded:
