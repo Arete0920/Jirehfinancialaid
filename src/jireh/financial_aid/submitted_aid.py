@@ -32,7 +32,8 @@ from .annual_school_plan import FictionalAnnualSchoolPlan
 from .geographic_context import GEOGRAPHIC_CONTEXT
 from .models import (
     AidApplication, AidApplicationStudent, FinancialDocument, FictionalSchoolPlanRevision, SyntheticAidPolicyRevision,
-    SyntheticResidenceReview, SyntheticSubmittedAssessment, SyntheticStudentAidDecision, SyntheticStudentAidDecisionAudit,
+    SyntheticResidenceReview, SyntheticSchoolQuestionRevision, SyntheticSubmittedAssessment,
+    SyntheticStudentAidDecision, SyntheticStudentAidDecisionAudit,
 )
 from .school_plan_revisions import school_plan_payload
 from .submitted_aid_policy import (
@@ -965,6 +966,19 @@ def _model_hook(function):
 
 
 @_model_hook
+def validate_school_question_record(row):
+    _, _, grant = _actor(get_user_model().objects.get(pk=row.created_by_id), row.school_id, PERMISSIONS["configure"])
+    _year(row.school_id, row.academic_year_id)
+    if grant.pk != row.actor_grant_id:
+        fail("authority_changed")
+    integer(row.revision, 1, 2147483647)
+    row.as_definitions()
+    head = _school_question_revisions(row.school_id, row.academic_year_id).first()
+    if row.revision != (head.revision + 1 if head else 1):
+        fail("revision_changed")
+
+
+@_model_hook
 def validate_policy_record(row):
     school, user, grant = _actor(get_user_model().objects.get(pk=row.created_by_id), row.school_id, PERMISSIONS["configure"])
     _year(school.pk, row.academic_year_id)
@@ -1245,6 +1259,66 @@ def publish_school_plan(*, user, school_id, academic_year_id, action_id, expecte
             academic_year_id=academic_year_id, expected_revision=expected_revision, plan_payload=row.plan_payload)
         return _reload_restricted(row, identity)
     row.save(force_insert=True)
+    return row
+
+
+def _school_question_revisions(school_id, academic_year_id):
+    return SyntheticSchoolQuestionRevision.objects.filter(school_id=school_id,
+        academic_year_id=academic_year_id).order_by("-revision")
+
+
+@transaction.atomic
+def read_school_question_configuration(*, user, school_id, academic_year_id, revision=None):
+    _enabled()
+    school, _, _ = _actor(user, school_id, PERMISSIONS["configure"])
+    year = _year(school_id, academic_year_id)
+    revisions = _school_question_revisions(school_id, academic_year_id)
+    head = revisions.first()
+    row = head
+    if revision is not None:
+        if type(revision) is not int or not 1 <= revision <= 2147483647:
+            raise Http404()
+        row = revisions.filter(revision=revision).first()
+        if row is None:
+            raise Http404()
+    if row:
+        row.as_definitions()
+    return dict(school=school, year=year, catalog=row, head_revision=head.revision if head else 0)
+
+
+@transaction.atomic
+def publish_school_questions(*, user, school_id, academic_year_id, action_id, expected_revision, catalog_payload):
+    from .school_question_versions import normalize_question_catalog, school_question_catalog_digest
+
+    _enabled()
+    _, current, grant = _actor(user, school_id, PERMISSIONS["configure"])
+    _year(school_id, academic_year_id)
+    uuid_value(action_id)
+    integer(expected_revision, 0, 2147483646)
+    payload = normalize_question_catalog(catalog_payload)
+    digest = school_question_catalog_digest(payload)
+    prior = SyntheticSchoolQuestionRevision.objects.filter(action_id=action_id).first()
+    if prior is not None:
+        if (prior.school_id != school_id or prior.academic_year_id != academic_year_id
+                or prior.created_by_id != current.pk or prior.actor_grant_id != grant.pk
+                or prior.revision != expected_revision + 1 or prior.catalog_sha256 != digest
+                or prior.catalog_payload != payload):
+            fail("action_conflict")
+        return prior
+    head = _school_question_revisions(school_id, academic_year_id).first()
+    if expected_revision != (head.revision if head else 0):
+        fail("revision_changed")
+    row = SyntheticSchoolQuestionRevision(school_id=school_id, academic_year_id=academic_year_id,
+        action_id=action_id, revision=expected_revision + 1, created_by=current, actor_grant=grant,
+        catalog_payload=payload, catalog_sha256=digest)
+    transitions = _restricted_client()
+    if transitions is not None:
+        row.full_clean()
+        identity = transitions.question_publish(catalog_id=row.pk, action_id=action_id, actor_id=current.pk,
+            school_id=school_id, academic_year_id=academic_year_id, expected_revision=expected_revision,
+            catalog_payload=payload)
+        return _reload_restricted(row, identity)
+    row.save()
     return row
 
 
