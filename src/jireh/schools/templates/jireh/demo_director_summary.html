@@ -30,9 +30,10 @@ a{color:var(--jireh-evergreen)}
 {% include "jireh/brand_tokens.html" %}
 </style>
 </head>
-<body>
+<body class="buyer-shell">
 <header><div class="brand-inner">{% include "jireh/brand_logo.html" %}<span>SAMPLE DATA · NOT LIVE</span></div></header>
 <main>
+<nav class="buyer-nav" aria-label="Director report navigation"><a href="/local-demo/">Return to the fictional family walkthrough</a></nav>
 <div class="intro">
 <div class="eyebrow">Aid director · Read-only saved-record summary</div>
 <h1>Director workload</h1>
@@ -54,6 +55,6 @@ a{color:var(--jireh-evergreen)}
 {% if has_planning_scenario %}
 <section><a href="{% url 'jireh_demo_director_planning' %}">Open fictional tuition and aid planning</a></section>
 {% endif %}
-<section><a href="/local-demo/">Return to the fictional family walkthrough</a></section>
 </main>
+<footer class="buyer-footer"><strong>Jireh Financial Aid</strong><span>School-scoped fictional report · Read-only saved records</span></footer>
 </body></html>

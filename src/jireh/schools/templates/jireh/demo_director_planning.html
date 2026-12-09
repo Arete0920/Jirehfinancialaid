@@ -23,10 +23,10 @@ dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
 {% include "jireh/brand_tokens.html" %}
 </style>
 </head>
-<body>
+<body class="buyer-shell">
 <header>{% include "jireh/brand_logo.html" %}<span class="brand-context">SAMPLE DATA · NOT LIVE</span></header>
 <main>
-<nav><a href="{% url 'jireh_demo_director_summary' %}">Back to director workload</a></nav>
+<nav class="buyer-nav" aria-label="Planning navigation"><a href="{% url 'jireh_demo_director_summary' %}">Back to director workload</a></nav>
 <h1>Fictional planning scenario</h1>
 <p>{{ school_name }} · {{ year_name }} · ZIP {{ plan.postal_code }}</p>
 <p>Test a proposed award using sample school settings and a fictional family. The projection is read-only.</p>
@@ -83,5 +83,6 @@ dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
 <p>Review mission fit and enrollment goals separately from household financial need.</p>
 </section>
 </main>
+<footer class="buyer-footer"><strong>Jireh Financial Aid</strong><span>Fictional planning projection · No funds allocated</span></footer>
 </body>
 </html>

@@ -15,20 +15,21 @@ a{color:var(--jireh-evergreen)}strong{font-weight:700}@media(max-width:760px){ta
 {% include "jireh/brand_tokens.html" %}
 </style>
 </head>
-<body>
+<body class="buyer-shell">
 <header>{% include "jireh/brand_logo.html" %}<strong class="brand-context">PLATFORM OPERATIONS</strong><span>SAMPLE DATA · NOT LIVE</span></header>
 <main>
+<nav class="buyer-nav" aria-label="Operations navigation"><a href="/local-demo/">Return to the fictional walkthrough</a></nav>
 <p class="small">Arete-only fictional operator preview</p>
 <h1>School readiness overview</h1>
 <p>School names, active flags, academic years and director grant counts come from saved records in the disposable demonstration database.</p>
 <div class="notice"><strong>Not a provisioning system.</strong> No school can be created, activated, billed, connected to an SIS, or provisioned from this page. The account used here is fictional and cannot access a production route.</div>
-<table aria-label="Saved synthetic school inventory">
+<div class="buyer-table-wrap"><table aria-label="Saved synthetic school inventory">
 <thead><tr><th>School</th><th>School code</th><th>State</th><th>Academic year</th><th>Active aid directors</th><th>Setup</th><th>SIS integration</th></tr></thead>
 <tbody>
 {% for school in schools %}
 <tr><td>{{ school.name }}</td><td>{{ school.code }}</td><td>{% if school.active %}Active test school{% else %}Inactive test school{% endif %}</td><td>{{ school.academic_year }}</td><td>{{ school.director_grants }}</td><td>{{ school.setup }}</td><td>{{ school.integration }}</td></tr>
 {% endfor %}
-</tbody></table>
+</tbody></table></div>
 <section class="panel"><h2>School preparation status</h2>
 <p>Saved, operator-owned fictional setup receipts and verified preparation history. Prepared means the code was available at the time of preflight, not reserved, provisioned or approved for activation.</p>
 {% if not preparation_total %}<p>No preparation receipts have been recorded.</p>{% endif %}
@@ -45,5 +46,4 @@ a{color:var(--jireh-evergreen)}strong{font-weight:700}@media(max-width:760px){ta
 <section class="panel"><h2>Next implementation gates</h2>
 <p>Audited, idempotent school provisioning; verified operator authorization; two-person first-director approval; optional school-scoped SIS connector contracts; operational monitoring; and protected deployment acceptance remain incomplete.</p></section>
 <p class="small">No household names, applications, financial records, authentication secrets, payments or partner credentials are included.</p>
-<p><a href="/local-demo/">Return to the fictional walkthrough</a></p>
-</main></body></html>
+</main><footer class="buyer-footer"><strong>Jireh Financial Aid</strong><span>Local fictional school operations · Read-only registry</span></footer></body></html>

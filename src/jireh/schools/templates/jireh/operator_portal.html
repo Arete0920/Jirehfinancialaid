@@ -3,7 +3,7 @@
 <style nonce="{{ csp_nonce }}">
 :root{color-scheme:light;font:16px/1.5 var(--jireh-body);background:var(--jireh-ivory);color:var(--jireh-ink)}*{box-sizing:border-box}body{margin:0}header{background:var(--jireh-evergreen);color:white;padding:20px 6vw;font-weight:750}main{max-width:1120px;margin:auto;padding:24px}section,.notice{background:white;border:1px solid var(--jireh-border);padding:20px;border-radius:8px;margin:16px 0}.notice{background:#fff8e9;border-color:#e6d4a9}label{display:block;font-weight:650;margin-top:12px}input,select{width:100%;max-width:440px;font:inherit;padding:9px;display:block;border:1px solid var(--jireh-control-border);border-radius:5px}button{font:inherit;font-weight:650;background:var(--jireh-evergreen);color:white;border:0;border-radius:6px;padding:10px 15px;margin-top:12px;cursor:pointer}button:disabled{opacity:.6}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--jireh-focus);outline-offset:3px}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:12px;border-bottom:1px solid var(--jireh-border)}th{background:var(--jireh-sage)}.scroll{overflow-x:auto}#message:not(:empty){background:#fff8e9;padding:12px}
 {% include "jireh/brand_tokens.html" %}
-</style></head><body><header>{% include "jireh/brand_logo.html" %}<span class="brand-context">ARETE OPERATIONS</span></header><main>
+</style></head><body class="buyer-shell"><header>{% include "jireh/brand_logo.html" %}<span class="brand-context">ARETE OPERATIONS</span></header><main>
 <h1>School operations command center</h1><p class="notice">Fictional acceptance only. School activation, grants, billing and SIS connections are unavailable.</p><div id="message" role="alert" aria-live="polite"></div>
 {% if verified %}
 <section><h2>Verified school registry</h2><p>Only schools linked to your recorded provisioning participation are shown. Saved active status is not release authorization.</p>
@@ -38,7 +38,7 @@
 {% elif not authenticated %}<section><h2>Operator sign-in</h2><form data-command="login" action="{% url 'jireh_operator_login' %}" method="post">{% csrf_token %}<label>Username<input name="username" autocomplete="username" maxlength="150" required></label><label>Password<input name="password" type="password" autocomplete="current-password" maxlength="1024" required></label><button>Continue to security key</button></form></section>
 {% else %}<section><p>No verified operator session. Sign out and authenticate again.</p></section>{% endif %}
 {% if authenticated %}<form data-command="logout" action="{% url 'jireh_operator_logout' %}" method="post">{% csrf_token %}<button>Sign out</button></form>{% endif %}
-</main><script nonce="{{ csp_nonce }}">
+</main><footer class="buyer-footer"><strong>Jireh Financial Aid</strong><span>Restricted fictional operator surface · No live activation</span></footer><script nonce="{{ csp_nonce }}">
 "use strict";
 const message=document.getElementById("message");
 async function send(url,token,body){const res=await fetch(url,{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",headers:{"Content-Type":"application/json","X-CSRFToken":token},body:JSON.stringify(body)});if(!res.ok)throw new Error("http-"+res.status);return res.json();}

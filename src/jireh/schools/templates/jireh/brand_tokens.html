@@ -54,3 +54,45 @@ header :focus-visible { outline-color: var(--jireh-focus); }
 input:not([type="checkbox"]):not([type="radio"]), select, textarea { border-color: var(--jireh-control-border); }
 fieldset { min-inline-size: 0; }
 @media (max-width: 600px) { header { padding: 12px 16px; } header svg[role="img"] { width: 248px; } header .brand-inner { gap: 12px; } }
+
+/* Coordinated fictional evaluation surfaces; no behavioral or permission changes. */
+.buyer-shell main { max-width: 1120px; }
+.buyer-shell--auth main { max-width: 660px; }
+.buyer-shell .panel, .buyer-shell .card { min-width: 0; border-radius: var(--jireh-card-radius); box-shadow: 0 2px 12px #25384A0D; }
+.buyer-shell .metric { min-width: 0; overflow-wrap: anywhere; background: var(--jireh-background); border: 1px solid var(--jireh-border); color: var(--jireh-text); }
+.buyer-shell .metric strong, .buyer-shell .number { color: var(--jireh-primary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.buyer-shell .buyer-intro { align-items: start; }
+.buyer-shell .buyer-action-panel { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--jireh-border); background: var(--jireh-background); padding: 16px; margin: 12px 0 20px; border-radius: var(--jireh-card-radius); }
+.buyer-shell .buyer-action-panel > div { flex: 1 1 220px; min-width: 0; }
+.buyer-shell .buyer-action-panel p { margin: 4px 0 0; font-size: 14px; }
+.buyer-shell .buyer-action-panel a { flex: 0 1 auto; text-align: center; }
+.buyer-shell .buyer-section-label { font-size: 12px; font-weight: 650; color: var(--jireh-primary); letter-spacing: .06em; text-transform: uppercase; }
+.buyer-shell .buyer-disclosure { margin: 16px 0; padding: 12px 16px; border: 1px solid var(--jireh-border); border-radius: var(--jireh-control-radius); background: var(--jireh-surface); }
+.buyer-shell .buyer-disclosure summary { font-weight: 650; cursor: pointer; color: var(--jireh-primary); min-height: 28px; }
+.buyer-shell .buyer-disclosure[open] summary { margin-bottom: 12px; }
+.buyer-shell .buyer-role-icon { width: 24px; height: 24px; flex: none; margin-bottom: 3px; }
+.buyer-shell .persona button { min-height: 138px; }
+.buyer-shell .statusbar { flex-wrap: wrap; overflow-wrap: anywhere; }
+.buyer-shell .buyer-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 12px 0; margin: 0 0 16px; border-bottom: 1px solid var(--jireh-border); }
+.buyer-shell .buyer-nav a { font-size: 14px; font-weight: 600; }
+.buyer-shell .buyer-footer { max-width: 1120px; display: flex; flex-wrap: wrap; gap: 4px 18px; justify-content: space-between; margin: auto; padding: 16px 20px 32px; font-size: 12px; color: var(--jireh-muted); border-top: 1px solid var(--jireh-border); }
+.buyer-shell .buyer-roadmap { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,160px),1fr)); gap: 10px; list-style: none; padding: 0; margin: 12px 0 4px; }
+.buyer-shell .buyer-roadmap li { display: flex; flex-direction: column; gap: 4px; padding: 12px; border: 1px solid var(--jireh-border); border-radius: var(--jireh-control-radius); background: var(--jireh-background); min-width: 0; }
+.buyer-shell .buyer-roadmap strong { font-size: 14px; color: var(--jireh-text); overflow-wrap: anywhere; }
+.buyer-shell .buyer-roadmap span { font-size: 13px; color: var(--jireh-muted); }
+.buyer-shell .buyer-roadmap a { font-size: 13px; font-weight: 600; }
+.buyer-shell .buyer-amount { text-align: right; font-variant-numeric: tabular-nums; }
+.buyer-shell input[inputmode="decimal"], .buyer-shell input[type="number"] { text-align: right; font-variant-numeric: tabular-nums; }
+.buyer-shell .financial-row { padding-block: 18px; }
+.buyer-shell .financial-row:last-child { border-bottom: 0; }
+.buyer-shell .helptext { font-size: 13px; color: var(--jireh-muted); }
+.buyer-shell .buyer-table-wrap { overflow-x: auto; max-width: 100%; }
+.buyer-shell .buyer-table-wrap table { min-width: 560px; }
+.buyer-shell .buyer-filter { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,220px),1fr)); align-items: end; gap: 12px; }
+.buyer-shell .buyer-filter .questionnaire-controls { margin: 4px 0 14px; }
+@media(max-width: 600px) {
+  .buyer-shell .buyer-footer { padding-inline: 16px; }
+  .buyer-shell .buyer-action-panel { padding: 12px; }
+  .buyer-shell .buyer-action-panel a { flex-basis: 100%; }
+}
+@media(max-width: 420px) { .buyer-shell .persona button { min-height: 108px; } }
