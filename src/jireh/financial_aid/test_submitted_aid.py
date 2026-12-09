@@ -3658,6 +3658,16 @@ class DurableGeographicPublicationTests(GeographicCustomerLoginFixture, Transact
             customer.execute(sql, args[:-1] + (Jsonb(school_plan_payload(second_plan)),))
         self.assertEqual(list(FictionalSchoolPlanRevision.objects.filter(academic_year=year)
             .order_by("revision").values_list("plan_payload", flat=True)), [payload, school_plan_payload(second_plan)])
+        policy_sql = "SELECT public.jireh_restricted_policy_publish_v1(%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+        policy_args = (uuid4(), uuid4(), actor.pk, school.pk, year.pk, first.pk, 0,
+                       "restricted-first-policy", Jsonb(self.payload))
+        with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+            customer.execute(policy_sql, policy_args)
+        with self.actual_customer(settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY):
+            policy = record_synthetic_aid_policy(**scope, plan_id=second.pk, action_id=policy_args[1],
+                expected_revision=0, version="restricted-first-policy", policy_payload=self.payload)
+            self.assertEqual((policy.revision, policy.plan_id), (1, second.pk))
+        self.assertEqual(SyntheticAidPolicyRevision.objects.filter(academic_year=year).count(), 1)
 
     def test_customer_login_geographic_assessment_and_award_with_durable_admission(self):
         self.exercise_geographic_journey()

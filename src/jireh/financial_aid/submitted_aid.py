@@ -982,6 +982,10 @@ def validate_policy_record(row):
     head = _policy_head(school.pk, row.academic_year_id)
     if row.revision != (head.revision + 1 if head else 1):
         fail("revision_changed")
+    if head is None:
+        latest_plan = _school_plans(school.pk, row.academic_year_id).first()
+        if latest_plan is None or latest_plan.pk != row.plan_id:
+            fail("plan_changed")
     if plan.as_plan().annual_aid_budget_cents < _budget(school.pk, row.academic_year_id):
         fail("budget_exceeded")
 
@@ -1314,6 +1318,10 @@ def record_synthetic_aid_policy(*, user, school_id, academic_year_id, plan_id, a
     head = _policy_head(school_id, academic_year_id)
     if expected_revision != (head.revision if head else 0):
         fail("revision_changed")
+    if head is None:
+        latest_plan = _school_plans(school_id, academic_year_id).first()
+        if latest_plan is None or latest_plan.pk != plan_id:
+            fail("plan_changed")
     row = SyntheticAidPolicyRevision(school_id=school_id, academic_year_id=academic_year_id, plan_id=plan_id,
         revision=expected_revision + 1, version=version, created_by=current, actor_grant=grant, action_id=action_id,
         policy_payload=payload, policy_sha256=digest)

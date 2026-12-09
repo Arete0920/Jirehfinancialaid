@@ -1,5 +1,6 @@
 """Signed fixture adapters for persisted submitted assessments and decisions."""
 from decimal import Decimal
+import json
 from re import fullmatch
 from uuid import UUID, uuid4
 
@@ -19,7 +20,7 @@ from jireh.financial_aid.annual_school_plan import (
 from jireh.financial_aid.buckets import AidBucket
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
 from jireh.financial_aid.submission_contract import SubmissionContractError
-from jireh.financial_aid.submitted_aid_policy import MAX_CENTS
+from jireh.financial_aid.submitted_aid_policy import MAX_CENTS, canonical, validate_policy
 from .customer_workspace import _page
 from .workspace_amendments import _valid_post
 
@@ -181,6 +182,41 @@ def _render(request, mode, *, projection, **context):
     return response
 
 
+def _unique_policy_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate policy field.")
+        result[key] = value
+    return result
+
+
+def _reject_policy_constant(value):
+    raise ValueError("Invalid JSON constant.")
+
+
+class _InitialPolicyForm(forms.Form):
+    action_id = forms.UUIDField(widget=forms.HiddenInput())
+    plan_id = forms.UUIDField(widget=forms.HiddenInput())
+    version = forms.CharField(max_length=64, label="Policy version")
+    policy_payload = forms.CharField(max_length=524288, strip=False, label="Reviewed policy JSON",
+        widget=forms.Textarea(attrs={"rows": 12, "spellcheck": "false", "autocomplete": "off"}))
+    confirmed = forms.BooleanField(label="Publish this reviewed fictional policy on the displayed annual plan.",
+                                   widget=forms.CheckboxInput(attrs={"value": "yes"}))
+
+    def clean_policy_payload(self):
+        try:
+            payload = json.loads(self.cleaned_data["policy_payload"], object_pairs_hook=_unique_policy_keys,
+                                 parse_constant=_reject_policy_constant)
+            validated = validate_policy(payload)
+            if b"\\u0000" in canonical(validated):
+                raise ValueError("Invalid policy character.")
+            return validated
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+            raise forms.ValidationError("Provide a complete valid policy JSON object without duplicate fields.",
+                                        code="policy_invalid") from None
+
+
 class _PolicyLimitForm(forms.Form):
     action_id = forms.UUIDField(widget=forms.HiddenInput())
     base_policy_id = forms.UUIDField(widget=forms.HiddenInput())
@@ -335,15 +371,20 @@ def workspace_school_policy(request, school_id, academic_year_id, revision=None)
         if revision is not None:
             return HttpResponse("Historical policy revisions are read-only.", status=405,
                                 headers={"Allow": "GET, HEAD"})
-        form = _policy_limits_form(request.POST)
+        initial = "policy_payload" in request.POST
+        form = _InitialPolicyForm(request.POST) if initial else _policy_limits_form(request.POST)
         if not _valid_post(request, form):
             return HttpResponse("Invalid policy revision fields.", status=400)
         data = form.cleaned_data
         try:
-            service.publish_school_policy_limits(**scope, action_id=data["action_id"],
-                base_policy_id=data["base_policy_id"], base_policy_sha256=data["base_policy_sha256"],
-                expected_revision=data["expected_revision"], version=data["version"],
-                limits={name: int(data[name] * 100) for name in _POLICY_LIMIT_LABELS})
+            if initial:
+                service.record_synthetic_aid_policy(**scope, action_id=data["action_id"], plan_id=data["plan_id"],
+                    expected_revision=0, version=data["version"], policy_payload=data["policy_payload"])
+            else:
+                service.publish_school_policy_limits(**scope, action_id=data["action_id"],
+                    base_policy_id=data["base_policy_id"], base_policy_sha256=data["base_policy_sha256"],
+                    expected_revision=data["expected_revision"], version=data["version"],
+                    limits={name: int(data[name] * 100) for name in _POLICY_LIMIT_LABELS})
         except (service.SubmittedAidError, ValidationError, IntegrityError, QuestionnaireValidationError, OSError) as exc:
             return _failure(exc)
         return redirect("jireh_workspace_school_policy", school_id=school_id, academic_year_id=academic_year_id)
@@ -357,6 +398,9 @@ def workspace_school_policy(request, school_id, academic_year_id, revision=None)
                      school_policy_limits=[{"label": label, "amount": _money(row.policy_payload["limits"][name])}
                                            for name, label in _POLICY_LIMIT_LABELS.items()] if row else [],
                      school_policy_form=_policy_limits_form(row=row) if row and revision is None else None,
+                     initial_policy_form=_InitialPolicyForm(initial={"action_id": uuid4(),
+                         "plan_id": configuration["plan"].pk})
+                         if row is None and revision is None and configuration["plan"] else None,
                      school_policy_previous=row.revision - 1 if row and row.revision > 1 else None,
                      school_policy_next=row.revision + 1 if row and row.revision < configuration["head_revision"] else None,
                      school_policy_historical=revision is not None,
