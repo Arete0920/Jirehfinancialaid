@@ -272,9 +272,15 @@ def portal_director(request, school_id, academic_year_id):
     if workload.status_code != 200:
         return workload
     submitted_aid_summary = None
+    school_policy_configurable = False
     if financial_school_allowed(school_id, academic_year_id):
-        from jireh.financial_aid.submitted_aid import SubmittedAidError, read_school_aid_totals
+        from jireh.financial_aid.submitted_aid import SubmittedAidError, aid_authorized, read_school_aid_totals
+        from jireh.financial_aid.submitted_aid_policy import PERMISSIONS
         from jireh.schools.workspace_submitted_aid import aid_summary
+
+        school_policy_configurable = (
+            getattr(settings, "JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE", False) is True
+            and aid_authorized(request.user, school_id, PERMISSIONS["configure"]))
 
         try:
             submitted_aid_summary = aid_summary(read_school_aid_totals(
@@ -288,7 +294,7 @@ def portal_director(request, school_id, academic_year_id):
             return HttpResponse("Submitted aid summary unavailable.", status=503)
     return _page(request, "director", school=school, year=year,
                  inventory=json.loads(inventory.content), workload=json.loads(workload.content),
-                 submitted_aid_summary=submitted_aid_summary)
+                 submitted_aid_summary=submitted_aid_summary, school_policy_configurable=school_policy_configurable)
 
 
 @ensure_csrf_cookie

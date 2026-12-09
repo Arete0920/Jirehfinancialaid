@@ -178,6 +178,91 @@ def _render(request, mode, *, projection, **context):
     return response
 
 
+class _PolicyLimitForm(forms.Form):
+    action_id = forms.UUIDField(widget=forms.HiddenInput())
+    base_policy_id = forms.UUIDField(widget=forms.HiddenInput())
+    base_policy_sha256 = forms.CharField(max_length=64, widget=forms.HiddenInput())
+    expected_revision = forms.IntegerField(min_value=1, max_value=2147483646, widget=forms.HiddenInput())
+    version = forms.CharField(max_length=64, label="New policy version")
+    confirmed = forms.BooleanField(label="Publish these fictional limits as a new immutable policy revision.",
+                                   widget=forms.CheckboxInput(attrs={"value": "yes"}))
+
+
+_POLICY_LIMIT_LABELS = {
+    "student_review_ceiling_cents": "Student review ceiling (USD)",
+    "household_review_ceiling_cents": "Household review ceiling (USD)",
+    "student_award_cap_cents": "Student award cap (USD)",
+    "household_award_cap_cents": "Household award cap (USD)",
+}
+
+
+def _policy_limits_form(data=None, *, row=None):
+    initial = {}
+    if row is not None:
+        initial = {"action_id": uuid4(), "base_policy_id": row.pk, "base_policy_sha256": row.policy_sha256,
+                   "expected_revision": row.revision}
+        initial.update({name: Decimal(row.policy_payload["limits"][name]) / 100
+                        for name in _POLICY_LIMIT_LABELS})
+    form = _PolicyLimitForm(data=data, initial=initial)
+    for name, label in _POLICY_LIMIT_LABELS.items():
+        form.fields[name] = forms.DecimalField(label=label, min_value=Decimal(0),
+            max_value=Decimal(MAX_CENTS) / 100, max_digits=19, decimal_places=2)
+    form.order_fields(["version", *_POLICY_LIMIT_LABELS, "confirmed"])
+    return form
+
+
+def _policy_plan_readback(record, plan):
+    if record is None:
+        return None
+    return {"revision": record.revision, "postal_code": plan.postal_code, "budget": _money(plan.annual_aid_budget_cents),
+            "required_fee": _money(plan.required_fee_cents),
+            "sibling_discount": f"{Decimal(plan.sibling_discount_bps) / 100:.2f}%",
+            "grade_bands": [{"label": band.label, "capacity": band.capacity, "enrolled": band.enrolled,
+                             "tuition": _money(band.tuition_cents)} for band in plan.grade_bands]}
+
+
+@ensure_csrf_cookie
+@csrf_protect
+@require_http_methods(["GET", "HEAD", "POST"])
+def workspace_school_policy(request, school_id, academic_year_id, revision=None):
+    service = _service()
+    scope = dict(user=request.user, school_id=school_id, academic_year_id=academic_year_id)
+    if request.GET:
+        return HttpResponse("Query parameters are not accepted.", status=400)
+    if request.method == "POST":
+        if revision is not None:
+            return HttpResponse("Historical policy revisions are read-only.", status=405,
+                                headers={"Allow": "GET, HEAD"})
+        form = _policy_limits_form(request.POST)
+        if not _valid_post(request, form):
+            return HttpResponse("Invalid policy revision fields.", status=400)
+        data = form.cleaned_data
+        try:
+            service.publish_school_policy_limits(**scope, action_id=data["action_id"],
+                base_policy_id=data["base_policy_id"], base_policy_sha256=data["base_policy_sha256"],
+                expected_revision=data["expected_revision"], version=data["version"],
+                limits={name: int(data[name] * 100) for name in _POLICY_LIMIT_LABELS})
+        except (service.SubmittedAidError, ValidationError, IntegrityError, QuestionnaireValidationError, OSError) as exc:
+            return _failure(exc)
+        return redirect("jireh_workspace_school_policy", school_id=school_id, academic_year_id=academic_year_id)
+    try:
+        configuration = service.read_school_policy_configuration(**scope, revision=revision)
+    except (service.SubmittedAidError, ValidationError, QuestionnaireValidationError, OSError) as exc:
+        return _failure(exc, reading=True)
+    row = configuration["policy"]
+    response = _page(request, "school-policy", school=configuration["school"], year=configuration["year"],
+                     school_policy=_policy(row),
+                     school_policy_limits=[{"label": label, "amount": _money(row.policy_payload["limits"][name])}
+                                           for name, label in _POLICY_LIMIT_LABELS.items()] if row else [],
+                     school_policy_form=_policy_limits_form(row=row) if row and revision is None else None,
+                     school_policy_previous=row.revision - 1 if row and row.revision > 1 else None,
+                     school_policy_next=row.revision + 1 if row and row.revision < configuration["head_revision"] else None,
+                     school_policy_historical=revision is not None,
+                     school_policy_plan=_policy_plan_readback(configuration["plan"], configuration["plan_data"]))
+    response["Referrer-Policy"] = "same-origin"
+    return response
+
+
 def _fixture_choice(value):
     if type(value) is not str or fullmatch(r"[0-9a-f-]{36}:[1-9][0-9]*:[0-9a-f]{64}", value) is None:
         raise ValueError("Invalid fixture choice.")
