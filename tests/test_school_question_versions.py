@@ -65,7 +65,9 @@ class SchoolQuestionVersionTests(unittest.TestCase):
                         {"questions": [item | {"enum_options": ["A", "A"]}]},
                         {"questions": [item | {"answer_type": "text"}]},
                         {"questions": [item | {"answer_type": "boolean"}]},
-                        {"questions": [item | {"unexpected": True}]}):
+                        {"questions": [item | {"unexpected": True}]},
+                        {"questions": [item | {"question_key": "fictional-choice-version"}]},
+                        {"questions": [item, item | {"question_key": "fictional-choice-version"}]}):
             with self.subTest(invalid=invalid), self.assertRaises(QuestionnaireValidationError):
                 normalize_question_catalog(invalid)
 

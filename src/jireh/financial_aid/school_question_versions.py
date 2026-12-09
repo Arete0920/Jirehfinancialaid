@@ -122,7 +122,10 @@ def normalize_question_catalog(payload):
         if type(row) is not dict or set(row) != {"question_key", "label", "answer_type", "enum_options"}:
             raise QuestionnaireValidationError("school_question_catalog_invalid")
         key = row["question_key"]
-        if type(key) is not str or _QUESTION_KEY.fullmatch(key) is None or key in seen:
+        # Version inputs append this suffix to each answer field name.
+        # Reserve it across revisions, including keys of retired saved answers.
+        if (type(key) is not str or _QUESTION_KEY.fullmatch(key) is None
+                or key.endswith("-version") or key in seen):
             raise QuestionnaireValidationError("school_question_catalog_invalid")
         seen.add(key)
         label = _catalog_text(row["label"], 120)

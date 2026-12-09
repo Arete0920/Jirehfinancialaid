@@ -3645,6 +3645,7 @@ class DurableGeographicPublicationTests(GeographicCustomerLoginFixture, Transact
             customer.execute("INSERT INTO public.financial_aid_syntheticschoolquestionrevision DEFAULT VALUES")
         for invalid in (args[:2] + (self.fixture["director_b"].pk, *args[3:]),
                         args[:5] + (1, args[-1]), args[:-1] + (Jsonb({"questions": [item, item]}),),
+                        args[:-1] + (Jsonb({"questions": [item | {"question_key": "fictional-checklist-version"}]}),),
                         args[:-1] + (Jsonb({"questions": [item | {"enum_options": ["A"]}]}),)):
             with self.assertRaises(CheckViolation), self.customer_connection() as customer:
                 customer.execute(sql, invalid)
