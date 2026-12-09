@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.paginator import EmptyPage, Paginator
 from django.db import IntegrityError, transaction
 from django.http import Http404, HttpResponse, JsonResponse
 from django.views.decorators.cache import never_cache
@@ -39,14 +40,14 @@ _ALLOWED_URLCONFS = frozenset((
 ))
 
 
-def _scope(request, school_id, household_id, academic_year_id):
+def _scope(request, school_id, household_id, academic_year_id, *, allow_page=False):
     if (
         getattr(settings, "JIREH_SYNTHETIC_DOCUMENTS_ONLY", False) is not True
         or (settings.ROOT_URLCONF not in _ALLOWED_URLCONFS
             and not financial_scope_allowed(school_id, household_id, academic_year_id))
     ):
         raise PermissionDenied("Fictional documents disabled.")
-    if request.GET:
+    if request.GET and not allow_page:
         raise ValueError("query_parameters_not_supported")
     return dict(user=request.user, school_id=school_id, household_id=household_id,
                 academic_year_id=academic_year_id)
@@ -116,17 +117,34 @@ def _selected_bytes(request, *, maximum_bytes):
 @require_safe
 def workspace_documents(request, school_id, household_id, academic_year_id):
     try:
-        scope = _scope(request, school_id, household_id, academic_year_id)
+        scope = _scope(request, school_id, household_id, academic_year_id, allow_page=True)
         with transaction.atomic():
             draft, evidence = _authorized_document_read(**scope)
+            number = request.GET.get("page", "1")
+            if (set(request.GET) - {"page"} or len(request.GET.getlist("page")) > 1
+                    or not number.isascii() or not number.isdecimal()
+                    or len(number) > 9 or number.startswith("0")):
+                raise ValueError("query_parameters_not_supported")
             if evidence is None:
-                rows = list(FinancialDocument.objects.for_school(draft.school_id).filter(
+                rows = FinancialDocument.objects.for_school(draft.school_id).filter(
                     application=draft, household_id=draft.household_id,
                     state__in=(FinancialDocument.STATE_ACTIVE, FinancialDocument.STATE_DELETE_PENDING),
-                ).order_by("-version").values("id", "version", "byte_count", "category", "state")[:51])
+                ).order_by("-version", "pk").values("id", "version", "byte_count", "category", "state")
             else:
                 rows = [{**document, "state": FinancialDocument.STATE_ACTIVE}
-                        for document in reversed(evidence["documents"])]
+                        for document in sorted(evidence["documents"],
+                                               key=lambda document: document["version"], reverse=True)]
+            paginator = Paginator(rows, 25)
+            try:
+                page = paginator.page(int(number))
+            except EmptyPage as exc:
+                raise Http404() from exc
+            documents = list(page)
+            navigation = {
+                "page": page.number, "pages": paginator.num_pages, "total": paginator.count,
+                "previous": page.previous_page_number() if page.has_previous() else None,
+                "next": page.next_page_number() if page.has_next() else None,
+            }
     except (PermissionDenied, Http404, ValueError) as exc:
         return _error(exc)
     tax_samples = ()
@@ -139,7 +157,7 @@ def workspace_documents(request, school_id, household_id, academic_year_id):
             pass
     return _page(
         request, "documents", household=draft.household, year=draft.academic_year,
-        documents=rows[:50], documents_truncated=len(rows) > 50,
+        documents=documents, document_page=navigation,
         submitted=evidence is not None,
         effective_version=evidence["version"] if evidence is not None else None,
         submission_withdrawn=evidence["withdrawn"] if evidence is not None else False,

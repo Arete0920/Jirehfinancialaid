@@ -466,7 +466,13 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if not submitted %}<form data-command="document-remove" method="post" action="{% url 'jireh_workspace_document_remove' household.school_id household.pk year.pk document.id %}">{% csrf_token %}<button type="submit" class="secondary">{% if document.state == "ACTIVE" %}Remove version {{ document.version }}{% else %}Retry removal {{ document.version }}{% endif %}</button></form>{% endif %}
 </div>
 {% empty %}<p>No saved fictional documents.</p>{% endfor %}
-{% if documents_truncated %}<p class="muted">Only the 50 most recent active or pending versions are shown.</p>{% endif %}
+<p id="document-page-status">Page {{ document_page.page }} of {{ document_page.pages }} · {{ document_page.total }} saved version{{ document_page.total|pluralize }}</p>
+{% if document_page.pages > 1 %}
+<nav class="questionnaire-controls" aria-label="Document pages">
+{% if document_page.previous %}<a href="?page={{ document_page.previous }}">Previous page</a>{% endif %}
+{% if document_page.next %}<a href="?page={{ document_page.next }}">Next page</a>{% endif %}
+</nav>
+{% endif %}
 {% if submitted %}<p class="muted">The document versions listed here were preserved with the submitted application.</p>{% else %}<p class="muted">For a correction, save and independently download the corrected version before explicitly removing the superseded version. This disposable rehearsal allows at most 50 saved versions over the life of a draft. No automatic replacement or final application submission occurs.</p>{% endif %}
 </section>
 {% elif mode == "questionnaire" %}
@@ -1279,6 +1285,7 @@ for (const form of document.querySelectorAll("form[data-command]")) {
       // Never use POST response data as saved state. The next GET renders
       // authoritative database records, or the actual authenticated session.
       if (command === "logout" || command === "login") window.location.assign("{% url 'jireh_workspace' %}");
+      else if (command === "document-upload" || command === "document-remove") window.location.assign(window.location.pathname);
       else window.location.reload();
     } catch {
       message.textContent = "Request outcome could not be verified. Reload before taking further action.";

@@ -271,6 +271,47 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
         page.get_by_role("button", name="Sign out").click()
         expect(page.get_by_role("heading", name="Family sign-in")).to_be_visible(timeout=15000)
 
+    def test_family_document_navigation(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        from .document_lifecycle import create_synthetic_document
+        from .submission_contract import USE_CONSENT_VERSION
+        from .synthetic_consent import record_collection_consent
+        from .synthetic_document_views import _backend, _POLICY
+
+        scope = dict(user=self.parent, school_id=self.school.pk,
+                     household_id=self.household.pk, academic_year_id=self.year.pk)
+        record_collection_consent(**scope, action_id=uuid4(),
+                                  use_affirmed=True, use_version=USE_CONSENT_VERSION)
+        for _ in range(26):
+            create_synthetic_document(**scope, request_key=str(uuid4()), category="FICTIONAL_TAX",
+                                      data=_ALLOWED_FIXTURES[0], policy=_POLICY, backend=_backend())
+        url = fixtures.ORIGIN + reverse("jireh_workspace_documents", args=self.scope)
+        with _https_server(fixtures.RP) as (port, pin, _), sync_playwright() as playwright:
+            browser, context, page, errors = _financial_browser(playwright, port, pin)
+            try:
+                self._family_login(page, expect)
+                self.assertEqual(page.goto(url).status, 200)
+                expect(page.locator("#document-page-status")).to_have_text("Page 1 of 2 · 26 saved versions")
+                expect(page.locator("[data-document-version]")).to_have_count(25)
+                page.get_by_role("link", name="Next page", exact=True).click()
+                expect(page.locator("#document-page-status")).to_have_text("Page 2 of 2 · 26 saved versions")
+                expect(page.locator('[data-document-version="1"]')).to_be_visible()
+                expect(page.locator("[data-document-version]")).to_have_count(1)
+                with page.expect_download() as saved:
+                    page.get_by_role("link", name="Download saved PDF").click()
+                self.assertEqual(saved.value.path().read_bytes(), _ALLOWED_FIXTURES[0])
+                page.get_by_role("link", name="Previous page", exact=True).click()
+                expect(page.locator('[data-document-version="26"]')).to_be_visible()
+                page.get_by_role("link", name="Next page", exact=True).click()
+                page.get_by_role("button", name="Remove version 1", exact=True).click()
+                expect(page.locator("#document-page-status")).to_have_text("Page 1 of 1 · 25 saved versions")
+                expect(page.locator('[data-document-version="1"]')).to_have_count(0)
+                self.assertEqual(page.goto(url + "?page=2").status, 404)
+                self.assertFalse(errors, errors)
+            finally:
+                browser.close()
+
     def test_director_case_pagination(self):
         from playwright.sync_api import expect, sync_playwright
 
