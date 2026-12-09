@@ -45,7 +45,7 @@ BEGIN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='School question definition invalid';
         END IF;
         v_key:=item->>'question_key'; v_label:=item->>'label';
-        IF v_key !~ '^[a-z0-9][a-z0-9_-]{0,79}$' OR v_key=ANY(v_keys)
+        IF v_key !~ '^[a-z0-9][a-z0-9_-]{0,79}$' OR v_key ~ '-version$' OR v_key=ANY(v_keys)
            OR pg_catalog.char_length(v_label) NOT BETWEEN 1 AND 120
            OR v_label ~ '^[[:space:]]|[[:space:]]$|[[:cntrl:]]' THEN
             RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='School question definition invalid';
