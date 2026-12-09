@@ -82,9 +82,9 @@ def verify_customer_workspace(sync_playwright, expect, output, runner):
                     expect(family_link).not_to_be_visible()
                     expect(director_link).not_to_be_visible()
                     persona, link, other = {
-                        "local-demo-family": ("Family applicant", family_link, director_link),
-                        "local-demo-director-a": ("Providence Christian Academy", director_link, family_link),
-                        "local-demo-director-b": ("Covenant Christian Academy", director_link, family_link),
+                        "local-demo-family": ("Family applicant Bennett Family", family_link, director_link),
+                        "local-demo-director-a": ("Providence Christian Academy Financial aid director", director_link, family_link),
+                        "local-demo-director-b": ("Covenant Christian Academy Financial aid director", director_link, family_link),
                     }[username]
                     page.get_by_role("button", name=persona, exact=True).click()
                     expect(page.locator("#authstatus")).to_have_text("Synthetic session active")
@@ -618,8 +618,10 @@ def main():
             expect(page.locator('.step[aria-current="step"]')).to_contain_text("Choose a persona")
             roles = page.get_by_role("group", name="Choose a demonstration role")
             expect(roles.get_by_role("button")).to_have_count(4)
-            for label in ("Family applicant", "Providence Christian Academy",
-                          "Covenant Christian Academy", "Arete platform operator"):
+            for label in ("Family applicant Bennett Family",
+                          "Providence Christian Academy Financial aid director",
+                          "Covenant Christian Academy Financial aid director",
+                          "Arete platform operator School operations"):
                 expect(roles.get_by_role("button", name=label, exact=True)).to_have_attribute("aria-pressed", "false")
             for width in (320, 390, 768, 1024, 1280):
                 page.set_viewport_size({"width": width, "height": 900})
@@ -690,11 +692,11 @@ def main():
                 page.screenshot(path=str(output / filename), full_page=True)
                 page.get_by_role("link", name="Return to the fictional family walkthrough").click()
 
-            page.get_by_role("button", name="Family applicant").click()
+            page.get_by_role("button", name="Family applicant Bennett Family").click()
             expect(page.locator("#authstatus")).to_have_text("Synthetic session active")
             expect(page.locator("#school-name")).to_have_text("Providence Christian Academy")
-            expect(roles.get_by_role("button", name="Family applicant", exact=True)).to_have_attribute("aria-pressed", "true")
-            expect(roles.get_by_role("button", name="Covenant Christian Academy", exact=True)).to_have_attribute("aria-pressed", "false")
+            expect(roles.get_by_role("button", name="Family applicant Bennett Family", exact=True)).to_have_attribute("aria-pressed", "true")
+            expect(roles.get_by_role("button", name="Covenant Christian Academy Financial aid director", exact=True)).to_have_attribute("aria-pressed", "false")
             expect(page.locator('.step[aria-current="step"]')).to_contain_text("View household")
             # CROWN saved-record truth: a successful POST is not proof that
             # the annual draft was persisted. A fictional forged response must
@@ -777,7 +779,7 @@ def main():
             expect(read_document).to_be_disabled()
             expect(add_document).to_be_enabled()
             # Wait for the new session, not stale text from the previous persona.
-            page.get_by_role("button", name="Family applicant").click()
+            page.get_by_role("button", name="Family applicant Bennett Family").click()
             expect(page.locator("#family")).to_be_visible()
             expect(page.locator("#authstatus")).to_have_text("Synthetic session active")
             expect(page.locator("#draft-status")).to_have_text("DRAFT")
@@ -861,7 +863,7 @@ def main():
             assert summary_status(director_url) == 404, "Family saw a director report"
             assert summary_status(operations_url) == 403, "Family saw an operator report"
 
-            page.get_by_role("button", name="Providence Christian Academy").click()
+            page.get_by_role("button", name="Providence Christian Academy Financial aid director").click()
             expect(page.locator("#application-count")).to_have_text("1")
             school_a_workload = workload(school_a)
             assert school_a_workload["status"] == 200, "Authorized director workload denied"
@@ -900,7 +902,7 @@ def main():
 
             page.route("**/test-auth/login/", observe_login)
             page.route("**/test-auth/logout/", unavailable_logout)
-            page.get_by_role("button", name="Providence Christian Academy").click()
+            page.get_by_role("button", name="Providence Christian Academy Financial aid director").click()
             expect(page.locator("#authstatus")).to_have_text("Session not verified")
             expect(page.locator("#director")).to_be_hidden()
             expect(page.locator("#family")).to_be_hidden()
@@ -908,7 +910,7 @@ def main():
             assert not login_posts, "Sign-in attempted despite unverified logout"
             page.unroute("**/test-auth/logout/", unavailable_logout)
             page.unroute("**/test-auth/login/", observe_login)
-            page.get_by_role("button", name="Providence Christian Academy").click()
+            page.get_by_role("button", name="Providence Christian Academy Financial aid director").click()
             expect(page.locator("#application-count")).to_have_text("1")
             page.get_by_role("button", name="View selected children").click()
             expect(page.locator("#case-detail")).to_contain_text("selected children: 2")
@@ -989,7 +991,7 @@ def main():
                 "Providence Christian Academy", ("1", "1", "2", "1", "1", "$250.00"),
                 "director-workload-after-offer.png",
             )
-            page.get_by_role("button", name="Family applicant").click()
+            page.get_by_role("button", name="Family applicant Bennett Family").click()
             expect(page.locator("#authstatus")).to_have_text("Synthetic session active")
             page.get_by_role("button", name="Read fictional offered aid").click()
             offer_status = page.get_by_role("status", name="Fictional offered aid result")
@@ -1005,7 +1007,7 @@ def main():
             page.wait_for_timeout(900)  # readable owner-preview pacing
             page.screenshot(path=str(output / "family-offer-readback.png"), full_page=True)
 
-            page.get_by_role("button", name="Covenant Christian Academy").click()
+            page.get_by_role("button", name="Covenant Christian Academy Financial aid director").click()
             expect(page.locator("#application-count")).to_have_text("0")
             expect(page.locator("#synthetic-offer-result")).to_be_empty()
             school_b_workload = workload(school_b)
@@ -1027,7 +1029,7 @@ def main():
                 "Covenant Christian Academy", ("0", "0", "0", "0", "0", "$0.00"),
                 "director-workload-school-b.png",
             )
-            page.get_by_role("button", name="Arete platform operator").click()
+            page.get_by_role("button", name="Arete platform operator School operations").click()
             expect(page.locator("#authstatus")).to_have_text("Synthetic session active")
             expect(page.locator("#operator")).to_be_visible()
             expect(page.get_by_role("link", name="Open family financial workspace")).not_to_be_visible()
@@ -1061,7 +1063,7 @@ def main():
 
             page.route(receipt_readback, hold_receipt)
             with page.expect_request(receipt_readback):
-                page.get_by_role("button", name="Family applicant").click()
+                page.get_by_role("button", name="Family applicant Bennett Family").click()
                 expect(page.locator("#authstatus")).to_have_text("Synthetic session active")
             page.get_by_role("button", name="Read fictional offered aid").click()
             saved_offer = page.get_by_text("Fictional offered aid: $250.00 need")
