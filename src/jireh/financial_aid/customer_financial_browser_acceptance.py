@@ -808,8 +808,8 @@ class ThreeStudentSubmittedAidBrowserAcceptance(
                     for width in (320, 390, 768, 1280, 1920):
                         page.set_viewport_size({"width": width, "height": 900})
                         self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
-                    page.get_by_label("Policy version", exact=True).fill("browser-first-fictional-policy")
-                    page.get_by_label("Reviewed policy JSON", exact=True).fill(json.dumps(self.payload))
+                    page.get_by_label("Policy version:", exact=True).fill("browser-first-fictional-policy")
+                    page.get_by_label("Reviewed policy JSON:", exact=True).fill(json.dumps(self.payload))
                     page.get_by_role("checkbox", name="Publish this reviewed fictional policy", exact=False).check()
                     page.get_by_role("button", name="Publish first policy", exact=True).press("Enter")
                     expect(page.locator("#school-policy-revision")).to_have_text("Revision 1 · browser-first-fictional-policy")
@@ -826,9 +826,9 @@ class ThreeStudentSubmittedAidBrowserAcceptance(
                     self.assertEqual(page.goto(question_url).status, 200)
                     payload = {"questions": [{"question_key": "fictional-checklist",
                         "label": "Include fictional checklist?", "answer_type": "boolean", "enum_options": None}]}
-                    page.get_by_label("Stable question key", exact=True).fill(payload["questions"][0]["question_key"])
-                    page.get_by_label("Question text", exact=True).fill(payload["questions"][0]["label"])
-                    page.get_by_label("Response type", exact=True).select_option("boolean")
+                    page.get_by_label("Stable question key:", exact=True).fill(payload["questions"][0]["question_key"])
+                    page.get_by_label("Question text:", exact=True).fill(payload["questions"][0]["label"])
+                    page.get_by_label("Response type:", exact=True).select_option("boolean")
                     page.get_by_role("checkbox", name="Publish these edited synthetic questions", exact=False).check()
                     page.get_by_role("button", name="Publish edited questions", exact=True).press("Enter")
                     expect(page.get_by_role("heading", name="Historical question catalog")).to_be_visible()
