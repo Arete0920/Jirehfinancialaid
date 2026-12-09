@@ -108,6 +108,9 @@ SUBMITTED_AID_OPERATIONS = (
         protected_tables=("financial_aid_syntheticresidencereview",)),
     Operation("jireh_restricted_plan_publish_v1", ("uuid", "integer", "uuid", "uuid", "integer", "jsonb"),
         protected_tables=("financial_aid_fictionalschoolplanrevision",)),
+    Operation("jireh_restricted_question_publish_v1",
+        ("uuid", "uuid", "integer", "uuid", "uuid", "integer", "jsonb"),
+        protected_tables=("financial_aid_syntheticschoolquestionrevision",)),
     Operation("jireh_restricted_policy_publish_v1",
         ("uuid", "uuid", "integer", "uuid", "uuid", "uuid", "integer", "text", "jsonb"),
         protected_tables=("financial_aid_syntheticaidpolicyrevision",)),
@@ -153,7 +156,7 @@ PROTECTED_TABLES = (*tuple("financial_aid_" + name for name in (
 )), "schools_fictionalcontributordecision", "schools_granttransitionevent",
     "schools_syntheticfinancialscopeadmission", "financial_aid_syntheticsupportingdocumentadmission",
     "financial_aid_syntheticcontributorgrant", "financial_aid_synthetictaxpackadmission",
-    "financial_aid_syntheticgeographicassessmentadmission")
+    "financial_aid_syntheticgeographicassessmentadmission", "financial_aid_syntheticschoolquestionrevision")
 
 
 def _trigger(table, routine, *, name=None, trigger_type=31, deferred=False, update_columns=()):
@@ -199,6 +202,8 @@ CORE_TRIGGERS = (
 BASELINE_TRIGGER_SOURCES = (
     (_trigger("financial_aid_fictionalschoolplanrevision", "jireh_school_plan_revision_guard"),
         "src/jireh/financial_aid/migrations/0010_fictional_school_plan_revision.py"),
+    (_trigger("financial_aid_syntheticschoolquestionrevision", "jireh_school_question_revision_guard"),
+        "src/jireh/financial_aid/migrations/0040_school_question_catalog.py"),
     (_trigger("financial_aid_syntheticgeographicassessmentadmission", "jireh_geographic_assessment_admission_guard"),
         "src/jireh/financial_aid/migrations/0039_durable_geographic_assessment.py"),
     (_trigger("financial_aid_synthetictaxpackadmission", "jireh_tax_pack_admission_guard"),

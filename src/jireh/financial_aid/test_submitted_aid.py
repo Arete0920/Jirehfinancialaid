@@ -3618,6 +3618,51 @@ class DurableGeographicPublicationTests(GeographicCustomerLoginFixture, Transact
               connection.schema_editor() as editor):
             migration.remove_guard(apps, editor)
 
+    def test_customer_login_publishes_school_questions_only_inside_current_authority(self):
+        from psycopg.errors import CheckViolation, InsufficientPrivilege
+        from psycopg.types.json import Jsonb
+        from jireh.schools.models import AcademicYear, SyntheticFinancialScopeAdmission
+        from .models import SyntheticSchoolQuestionRevision
+        from .submitted_aid import publish_school_questions
+        from .school_question_versions import school_question_catalog_digest
+
+        school, old_year, household = (self.fixture[k] for k in ("school_a", "year_a", "household_a"))
+        year = AcademicYear.objects.create(school=school, name="Next fictional question year",
+            start_date=old_year.start_date + timedelta(days=366), end_date=old_year.end_date + timedelta(days=366))
+        actor = self.fixture["director_a"]
+        scope = dict(user=actor, school_id=school.pk, academic_year_id=year.pk)
+        item = {"question_key": "fictional-checklist", "label": "Include fictional checklist?",
+                "answer_type": "boolean", "enum_options": None}
+        payload = {"questions": [item]}
+        identity, action = uuid4(), uuid4()
+        sql = "SELECT public.jireh_restricted_question_publish_v1(%s,%s,%s,%s,%s,%s,%s)"
+        args = (identity, action, actor.pk, school.pk, year.pk, 0, Jsonb(payload))
+        with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+            customer.execute(sql, args)
+        SyntheticFinancialScopeAdmission.objects.create(school=school, household=household, academic_year=year,
+            evidence_sha256="a" * 64)
+        with self.assertRaises(InsufficientPrivilege), self.customer_connection() as customer:
+            customer.execute("INSERT INTO public.financial_aid_syntheticschoolquestionrevision DEFAULT VALUES")
+        for invalid in (args[:2] + (self.fixture["director_b"].pk, *args[3:]),
+                        args[:5] + (1, args[-1]), args[:-1] + (Jsonb({"questions": [item, item]}),),
+                        args[:-1] + (Jsonb({"questions": [item | {"question_key": "fictional-checklist-version"}]}),),
+                        args[:-1] + (Jsonb({"questions": [item | {"enum_options": ["A"]}]}),)):
+            with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+                customer.execute(sql, invalid)
+        with self.actual_customer(settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY):
+            first = publish_school_questions(**scope, action_id=action, expected_revision=0, catalog_payload=payload)
+            second = publish_school_questions(**scope, action_id=uuid4(), expected_revision=1,
+                catalog_payload={"questions": [item | {"label": "Revised fictional checklist?"}]})
+            self.assertEqual((first.revision, second.revision), (1, 2))
+            self.assertEqual(first.catalog_sha256, school_question_catalog_digest(payload))
+        with self.customer_connection() as customer:
+            self.assertEqual(customer.execute(sql, (first.pk, *args[1:])).fetchone(), (first.pk,))
+        with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+            customer.execute(sql, (first.pk, *args[1:-1], Jsonb({"questions": []})))
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            SyntheticSchoolQuestionRevision.objects.filter(pk=first.pk).update(catalog_payload={"questions": []})
+        self.assertEqual(SyntheticSchoolQuestionRevision.objects.filter(academic_year=year).count(), 2)
+
     def test_customer_login_publishes_annual_plans_only_inside_current_authority(self):
         from psycopg.errors import CheckViolation, InsufficientPrivilege
         from psycopg.types.json import Jsonb

@@ -19,6 +19,7 @@ from jireh.financial_aid.annual_school_plan import (
 )
 from jireh.financial_aid.buckets import AidBucket
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
+from jireh.financial_aid.school_question_versions import normalize_question_catalog
 from jireh.financial_aid.submission_contract import SubmissionContractError
 from jireh.financial_aid.submitted_aid_policy import MAX_CENTS, canonical, validate_policy
 from .customer_workspace import _page
@@ -217,6 +218,23 @@ class _InitialPolicyForm(forms.Form):
                                         code="policy_invalid") from None
 
 
+class _SchoolQuestionCatalogForm(forms.Form):
+    action_id = forms.UUIDField(widget=forms.HiddenInput())
+    expected_revision = forms.IntegerField(min_value=0, max_value=2147483646, widget=forms.HiddenInput())
+    catalog_payload = forms.CharField(max_length=131072, strip=False, label="Reviewed school question catalog JSON",
+        widget=forms.Textarea(attrs={"rows": 12, "spellcheck": "false", "autocomplete": "off"}))
+    confirmed = forms.BooleanField(label="Publish these reviewed synthetic questions for this school year.",
+                                   widget=forms.CheckboxInput(attrs={"value": "yes"}))
+
+    def clean_catalog_payload(self):
+        try:
+            return normalize_question_catalog(json.loads(self.cleaned_data["catalog_payload"],
+                object_pairs_hook=_unique_policy_keys, parse_constant=_reject_policy_constant))
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise forms.ValidationError("Provide a complete valid question catalog JSON object.",
+                                        code="catalog_invalid") from None
+
+
 class _PolicyLimitForm(forms.Form):
     action_id = forms.UUIDField(widget=forms.HiddenInput())
     base_policy_id = forms.UUIDField(widget=forms.HiddenInput())
@@ -357,6 +375,47 @@ def workspace_school_plan(request, school_id, academic_year_id, revision=None):
         if str(exc) == "submitted_aid_plan_bound_to_policy":
             return HttpResponse("The school policy already pins an annual plan for this year.", status=409)
         return _failure(exc, reading=request.method != "POST")
+
+
+@ensure_csrf_cookie
+@csrf_protect
+@require_http_methods(["GET", "HEAD", "POST"])
+def workspace_school_questions(request, school_id, academic_year_id, revision=None):
+    service = _service()
+    scope = dict(user=request.user, school_id=school_id, academic_year_id=academic_year_id)
+    if request.GET:
+        return HttpResponse("Query parameters are not accepted.", status=400)
+    if request.method == "POST":
+        if revision is not None:
+            return HttpResponse("Historical question catalogs are read-only.", status=405,
+                                headers={"Allow": "GET, HEAD"})
+        form = _SchoolQuestionCatalogForm(request.POST)
+        if not _valid_post(request, form):
+            return HttpResponse("Invalid question catalog fields.", status=400)
+        data = form.cleaned_data
+        try:
+            saved = service.publish_school_questions(**scope, action_id=data["action_id"],
+                expected_revision=data["expected_revision"], catalog_payload=data["catalog_payload"])
+        except (service.SubmittedAidError, ValidationError, IntegrityError, QuestionnaireValidationError, OSError) as exc:
+            return _failure(exc)
+        return redirect("jireh_workspace_school_questions_history", school_id=school_id,
+                        academic_year_id=academic_year_id, revision=saved.revision)
+    try:
+        configuration = service.read_school_question_configuration(**scope, revision=revision)
+    except (service.SubmittedAidError, ValidationError, QuestionnaireValidationError, OSError) as exc:
+        return _failure(exc, reading=True)
+    row = configuration["catalog"]
+    form = None if revision is not None else _SchoolQuestionCatalogForm(initial={
+        "action_id": uuid4(), "expected_revision": configuration["head_revision"],
+        "catalog_payload": json.dumps(row.catalog_payload if row else {"questions": []},
+                                      indent=2, ensure_ascii=False)})
+    response = _page(request, "school-questions", school=configuration["school"], year=configuration["year"],
+        school_question_catalog=row, school_question_catalog_form=form,
+        school_question_catalog_historical=revision is not None,
+        school_question_catalog_previous=row.revision - 1 if row and row.revision > 1 else None,
+        school_question_catalog_next=row.revision + 1 if row and row.revision < configuration["head_revision"] else None)
+    response["Referrer-Policy"] = "same-origin"
+    return response
 
 
 @ensure_csrf_cookie
