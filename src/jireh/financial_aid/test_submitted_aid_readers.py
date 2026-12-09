@@ -1,7 +1,7 @@
 """Signed HTTP readers keep submitted recommendations and decisions distinct."""
 from copy import deepcopy
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from hashlib import sha256
 import json
@@ -385,6 +385,48 @@ class QuestionnairePolicyReaderTests(SubmittedAidReaderFixture, TestCase):
 
 @override_settings(**(financial.CustomerFinancialPortalTests._overridden_settings | core._SETTINGS))
 class SubmittedAidReaderTests(SubmittedAidReaderFixture, TestCase):
+    def test_signed_annual_plan_publishes_scoped_revisions_and_renders_history(self):
+        year = AcademicYear.objects.create(school=self.school, name="Next fictional year",
+            start_date=self.year.start_date + timedelta(days=366), end_date=self.year.end_date + timedelta(days=366))
+        url = reverse("jireh_workspace_school_plan", args=(self.school.pk, year.pk))
+        first_url = reverse("jireh_workspace_school_plan_history", args=(self.school.pk, year.pk, 1))
+        second_url = reverse("jireh_workspace_school_plan_history", args=(self.school.pk, year.pk, 2))
+        plan_url = reverse("jireh_workspace_school_plan", args=(self.school.pk, self.year.pk))
+        scopes = (*settings.JIREH_FINANCIAL_FIXTURE_SCOPES, (self.school.pk, self.household.pk, year.pk))
+        with self.settings(JIREH_FINANCIAL_FIXTURE_SCOPES=scopes):
+            self.assertContains(self.get(self.director_client, plan_url), "published school policy pins")
+            page = self.get(self.director_client, url)
+            self.assertContains(page, "Publish annual plan")
+            self.assertIn("no-store", page["Cache-Control"])
+            fields = {**page.context["school_plan_form"].initial, "postal_code": "15145", "budget": "250000.00",
+                "required_fee": "500.00", "sibling_discount": "10.25", "confirmed": "yes",
+                "plan-band-TOTAL_FORMS": 1, "plan-band-INITIAL_FORMS": 0,
+                "plan-band-MIN_NUM_FORMS": 1, "plan-band-MAX_NUM_FORMS": 32,
+                "plan-band-0-code": "elementary", "plan-band-0-label": "K–5", "plan-band-0-capacity": 120,
+                "plan-band-0-enrolled": 100, "plan-band-0-tuition": "12243.89"}
+            for broken in ({"plan-band-0-enrolled": 121}, {"budget": "-0.01"}, {"budget": ["5", "6"]}):
+                self.assertEqual(self.html_post(url, fields | broken).status_code, 400)
+            self.assertEqual(self.html_post(url, fields, csrf=False).status_code, 403)
+            self.assertEqual(self.html_post(url, fields, client=self.family_client).status_code, 403)
+            self.assertEqual(self.html_post(url, fields).url, first_url)
+            self.assertEqual(self.html_post(url, fields).url, first_url)
+            self.assertEqual(self.html_post(url, fields | {"budget": "270000"}).status_code, 409)
+            self.assertEqual(self.html_post(url, fields | {"action_id": uuid4()}).status_code, 409)
+            successor = fields | {"action_id": uuid4(), "expected_revision": 1, "budget": "260000",
+                "plan-band-INITIAL_FORMS": 1}
+            self.assertEqual(self.html_post(url, successor).url, second_url)
+            self.assertEqual(self.html_post(first_url, fields).status_code, 405)
+            self.assertContains(self.get(self.director_client, first_url), "$250,000.00")
+            self.assertContains(self.get(self.director_client, first_url), second_url)
+            self.assertContains(self.get(self.director_client, second_url), "$260,000.00")
+            plans = FictionalSchoolPlanRevision.objects.filter(academic_year=year).order_by("revision")
+            self.assertEqual(list(plans.values_list("created_by_id", "revision")), [(self.actor.pk, 1), (self.actor.pk, 2)])
+            plan = plans.last().as_plan()
+            self.assertEqual((plan.sibling_discount_bps, plan.grade_bands[0].tuition_cents), (1025, 1224389))
+            with self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE=False):
+                self.assertEqual(self.get(self.director_client, url).status_code, 404)
+        self.assertEqual(self.get(self.director_client, url).status_code, 404)
+
     def test_signed_policy_limit_publication_preserves_plan_and_history(self):
         url = reverse("jireh_workspace_school_policy", args=(self.school.pk, self.year.pk))
         history = reverse("jireh_workspace_school_policy_history", args=(self.school.pk, self.year.pk, 1))

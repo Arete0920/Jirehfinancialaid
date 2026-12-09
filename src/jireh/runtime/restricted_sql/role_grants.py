@@ -43,6 +43,7 @@ financial_aid_syntheticamendmentreceipt
 financial_aid_syntheticamendmentproposal
 financial_aid_syntheticamendmentdecision
 financial_aid_fictionalneeddecision
+financial_aid_fictionalschoolplanrevision
 financial_aid_fictionalincomeevidencereview
 financial_aid_syntheticpaymentevent
 financial_aid_syntheticintakewindow
@@ -78,7 +79,7 @@ CUSTOMER = {
     **_reads("""
     auth_permission django_content_type auth_group auth_user_user_permissions
     auth_user_groups auth_group_permissions schools_student schools_householdstudent
-    financial_aid_syntheticaidsubmission financial_aid_fictionalschoolplanrevision
+    financial_aid_syntheticaidsubmission
     """),
     **{table: TableGrant(purpose="Protected historical read; mutations only through the fixed operations.")
        for table in PROTECTED_TABLES},
@@ -243,6 +244,9 @@ JOURNAL_OWNER = {
     "financial_aid_syntheticamendmentdecision": _write(
         insert="id created_at updated_at submission_id action_id request_id reviewer_user_id reviewer_grant_id outcome applied_version reason_ciphertext",
         purpose="Append separately authorized amendment review."),
+    "financial_aid_fictionalschoolplanrevision": _write(
+        insert="id created_at updated_at school_id academic_year_id created_by_id revision plan_payload",
+        purpose="Append a validated annual plan revision before school policy publication."),
     "financial_aid_syntheticaidpolicyrevision": _write(
         insert="id created_at updated_at action_id school_id academic_year_id plan_id revision version created_by_id actor_grant_id policy_payload policy_sha256",
         purpose="Append explicit school-year policy revision."),
@@ -288,6 +292,7 @@ OPERATION_SIGNATURES = (
     "public.jireh_restricted_need_decide_v1(uuid,integer,uuid,integer,uuid,integer,uuid,integer,uuid,bigint,bigint)",
     "public.jireh_restricted_income_review_v1(uuid,integer,uuid,integer,integer,uuid)",
     "public.jireh_restricted_contributor_decide_v1(uuid,integer,uuid,uuid,text)",
+    "public.jireh_restricted_plan_publish_v1(uuid,integer,uuid,uuid,integer,jsonb)",
     "public.jireh_restricted_policy_publish_v1(uuid,uuid,integer,uuid,uuid,uuid,integer,text,jsonb)",
     "public.jireh_restricted_assessment_append_v1(uuid,uuid,integer,uuid,integer,uuid,uuid,integer,timestamp with time zone,timestamp with time zone,bytea,jsonb)",
     "public.jireh_restricted_geographic_assessment_append_v1(uuid,uuid,integer,uuid,integer,uuid,uuid,integer,timestamp with time zone,timestamp with time zone,bytea,jsonb,uuid,uuid,text)",

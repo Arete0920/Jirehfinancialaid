@@ -803,6 +803,95 @@ BEGIN
 END;
 """))
 
+OPERATIONS.append(operation("plan_publish", (
+    ("p_action_id", "uuid"), ("p_actor_id", "integer"), ("p_school_id", "uuid"),
+    ("p_academic_year_id", "uuid"), ("p_expected_revision", "integer"), ("p_payload", "jsonb")), r"""
+DECLARE v_prior public.financial_aid_fictionalschoolplanrevision; v_revision integer;
+    v_band jsonb; v_codes text[] := ARRAY[]::text[]; v_committed numeric; v_now timestamptz;
+BEGIN
+    IF NOT public.jireh_restricted_lock_authority_v1(p_actor_id,p_school_id,'CONFIGURE_POLICY') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted annual plan authority unavailable';
+    END IF;
+    PERFORM 1 FROM public.schools_academicyear WHERE id=p_academic_year_id AND school_id=p_school_id FOR UPDATE;
+    IF NOT FOUND OR p_action_id IS NULL OR p_action_id='00000000-0000-0000-0000-000000000000'::uuid
+       OR p_expected_revision IS NULL OR NOT (p_expected_revision BETWEEN 0 AND 2147483646)
+       OR pg_catalog.jsonb_typeof(p_payload) IS DISTINCT FROM 'object'
+       OR pg_catalog.octet_length(p_payload::text)>65536 THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted annual plan scope or input unavailable';
+    END IF;
+    IF p_payload - ARRAY['postal_code','grade_bands','required_fee_cents','sibling_discount_bps',
+                         'annual_aid_budget_cents'] <> '{}'::jsonb
+       OR (pg_catalog.jsonb_typeof(p_payload->'postal_code')='string'
+           AND p_payload->>'postal_code' ~ '^[0-9]{5}$') IS NOT TRUE
+       OR pg_catalog.jsonb_typeof(p_payload->'grade_bands') IS DISTINCT FROM 'array'
+       OR (p_payload->'required_fee_cents')::text !~ '^[0-9]{1,19}$'
+       OR (p_payload->'annual_aid_budget_cents')::text !~ '^[0-9]{1,19}$'
+       OR (p_payload->'sibling_discount_bps')::text !~ '^[0-9]{1,5}$' THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted annual plan payload invalid';
+    END IF;
+    IF NOT (p_payload ?& ARRAY['postal_code','grade_bands','required_fee_cents','sibling_discount_bps',
+                              'annual_aid_budget_cents'])
+       OR NOT (pg_catalog.jsonb_array_length(p_payload->'grade_bands') BETWEEN 1 AND 32)
+       OR (p_payload->>'required_fee_cents')::numeric>9223372036854775807
+       OR (p_payload->>'annual_aid_budget_cents')::numeric>9223372036854775807
+       OR (p_payload->>'sibling_discount_bps')::integer>10000 THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted annual plan amounts invalid';
+    END IF;
+    FOR v_band IN SELECT value FROM pg_catalog.jsonb_array_elements(p_payload->'grade_bands') LOOP
+        IF pg_catalog.jsonb_typeof(v_band) IS DISTINCT FROM 'object' THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted annual plan grade band invalid';
+        END IF;
+        IF v_band - ARRAY['code','label','capacity','enrolled','tuition_cents'] <> '{}'::jsonb
+           OR NOT (v_band ?& ARRAY['code','label','capacity','enrolled','tuition_cents'])
+           OR pg_catalog.jsonb_typeof(v_band->'code') IS DISTINCT FROM 'string'
+           OR pg_catalog.jsonb_typeof(v_band->'label') IS DISTINCT FROM 'string'
+           OR v_band->>'code' ~ '^[[:space:]]*$' OR pg_catalog.char_length(v_band->>'code')>64
+           OR v_band->>'label' ~ '^[[:space:]]*$' OR pg_catalog.char_length(v_band->>'label')>120
+           OR (v_band->'capacity')::text !~ '^[0-9]{1,10}$'
+           OR (v_band->'enrolled')::text !~ '^[0-9]{1,10}$'
+           OR (v_band->'tuition_cents')::text !~ '^[0-9]{1,19}$' THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted annual plan grade band invalid';
+        END IF;
+        IF (v_band->>'capacity')::numeric NOT BETWEEN 1 AND 2147483647
+           OR (v_band->>'enrolled')::numeric>(v_band->>'capacity')::numeric
+           OR (v_band->>'tuition_cents')::numeric NOT BETWEEN 1 AND 9223372036854775807
+           OR v_band->>'code'=ANY(v_codes) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted annual plan grade band amounts invalid';
+        END IF;
+        v_codes:=pg_catalog.array_append(v_codes,v_band->>'code');
+    END LOOP;
+    SELECT * INTO v_prior FROM public.financial_aid_fictionalschoolplanrevision WHERE id=p_action_id;
+    IF FOUND THEN
+        IF ROW(v_prior.school_id,v_prior.academic_year_id,v_prior.created_by_id,v_prior.revision,v_prior.plan_payload)
+           IS DISTINCT FROM ROW(p_school_id,p_academic_year_id,p_actor_id,p_expected_revision+1,p_payload) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted annual plan action conflict';
+        END IF;
+        RETURN v_prior.id;
+    END IF;
+    SELECT COALESCE(MAX(revision),0) INTO v_revision FROM public.financial_aid_fictionalschoolplanrevision
+      WHERE school_id=p_school_id AND academic_year_id=p_academic_year_id;
+    IF v_revision<>p_expected_revision OR EXISTS (
+        SELECT 1 FROM public.financial_aid_syntheticaidpolicyrevision
+        WHERE school_id=p_school_id AND academic_year_id=p_academic_year_id
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted annual plan revision or policy changed';
+    END IF;
+    SELECT COALESCE(SUM(x.amount_cents),0) INTO v_committed FROM (
+      SELECT DISTINCT ON (d.application_id) d.amount_cents FROM public.financial_aid_fictionalneeddecision d
+      JOIN public.financial_aid_aidapplication a ON a.id=d.application_id
+      WHERE a.school_id=p_school_id AND a.academic_year_id=p_academic_year_id
+      ORDER BY d.application_id,d.revision DESC) x;
+    IF (p_payload->>'annual_aid_budget_cents')::numeric<v_committed THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted annual plan budget below commitments';
+    END IF;
+    v_now:=pg_catalog.clock_timestamp();
+    INSERT INTO public.financial_aid_fictionalschoolplanrevision
+      (id,created_at,updated_at,school_id,academic_year_id,created_by_id,revision,plan_payload)
+      VALUES(p_action_id,v_now,v_now,p_school_id,p_academic_year_id,p_actor_id,v_revision+1,p_payload);
+    RETURN p_action_id;
+END;
+"""))
+
 OPERATIONS.append(operation("policy_publish", (
     ("p_policy_id", "uuid"), ("p_action_id", "uuid"), ("p_actor_id", "integer"), ("p_school_id", "uuid"),
     ("p_academic_year_id", "uuid"), ("p_plan_id", "uuid"), ("p_expected_revision", "integer"),
@@ -1958,7 +2047,7 @@ def _durable_scope_boundary(routine):
     elif name in _DURABLE_RECEIPT_OPERATIONS:
         parameter = _DURABLE_RECEIPT_OPERATIONS[name]
         joins, predicate, required = _DURABLE_RECEIPT_JOIN, f"r.id={parameter}", (parameter,)
-    elif name == "policy_publish":
+    elif name in ("plan_publish", "policy_publish"):
         predicate, required = ("admission.school_id=p_school_id AND admission.academic_year_id=p_academic_year_id",
                                ("p_school_id", "p_academic_year_id"))
     elif name == "redeem_household":

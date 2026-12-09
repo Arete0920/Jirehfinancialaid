@@ -29,7 +29,7 @@ from .test_submitted_aid_readers import SubmittedAidReaderFixture
 from .test_synthetic_tax_income import TAX_INCOME_SETTINGS, TaxIncomeFixture
 from .annual_school_plan import FICTIONAL_15145_PLAN
 from .models import (
-    AidApplication, FictionalNeedDecision, SyntheticAidOffer, SyntheticAidSubmission,
+    AidApplication, FictionalNeedDecision, FictionalSchoolPlanRevision, SyntheticAidOffer, SyntheticAidSubmission,
     SyntheticAmendmentDecision, SyntheticPaymentEvent,
     SyntheticApplicationReview, SyntheticFinalSubmission, SyntheticFinalSubmissionAudit,
     SyntheticIntakeWindow, SyntheticPendingPayment, SyntheticQuestionnaireDraft,
@@ -308,6 +308,47 @@ class AuthenticatedFinancialBrowserAcceptance(TransactionTestCase):
                 expect(page.locator("#document-page-status")).to_have_text("Page 1 of 1 · 25 saved versions")
                 expect(page.locator('[data-document-version="1"]')).to_have_count(0)
                 self.assertEqual(page.goto(url + "?page=2").status, 404)
+                self.assertFalse(errors, errors)
+            finally:
+                browser.close()
+
+    @override_settings(JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE=True)
+    def test_signed_annual_plan_publication(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        self.actor.user_permissions.add(Permission.objects.get(content_type__app_label="financial_aid",
+            codename="configure_synthetic_aid_policy"))
+        plan_path = reverse("jireh_workspace_school_plan", args=(self.school.pk, self.year.pk))
+        url = fixtures.ORIGIN + plan_path
+        case = fixtures.ORIGIN + reverse("jireh_customer_case", args=(self.school.pk, self.year.pk, self.draft.pk))
+        with _https_server(fixtures.RP) as (port, pin, _), sync_playwright() as playwright:
+            browser, context, page, errors = _financial_browser(playwright, port, pin)
+            try:
+                self._director_login(context, page, expect, case)
+                self.assertEqual(page.goto(url).status, 200)
+                page.set_viewport_size({"width": 320, "height": 900})
+                expect(page.get_by_role("heading", name="Annual school plan")).to_be_visible()
+                page.get_by_role("button", name="Add grade band").press("Enter")
+                added = page.get_by_role("group", name="Additional grade band")
+                added.get_by_label("Grade band code").fill("upper")
+                added.get_by_label("Grade band name").fill("Upper school")
+                added.get_by_label("Capacity").fill("90")
+                added.get_by_label("Enrolled").fill("73")
+                added.get_by_label("Tuition (USD)").fill("14605.25")
+                page.get_by_label("Annual aid budget (USD)").fill("260000.00")
+                page.get_by_role("checkbox", name="Publish these fictional planning values", exact=False).check()
+                page.get_by_role("button", name="Publish annual plan", exact=True).click()
+                expect(page.get_by_role("heading", name="Historical plan")).to_be_visible()
+                expect(page.get_by_role("cell", name="Upper school")).to_be_visible()
+                expect(page.get_by_text("$260,000.00", exact=True)).to_be_visible()
+                page.get_by_role("link", name="Previous revision").click()
+                expect(page.get_by_text("$250,000.00", exact=True)).to_be_visible()
+                expect(page.get_by_role("cell", name="Upper school")).to_have_count(0)
+                for width in (320, 390, 768, 1280, 1920):
+                    page.set_viewport_size({"width": width, "height": 900})
+                    self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+                self.assertEqual(_database_readback(lambda: FictionalSchoolPlanRevision.objects.get(
+                    academic_year=self.year, revision=2).as_plan().grade_bands[-1].tuition_cents), 1460525)
                 self.assertFalse(errors, errors)
             finally:
                 browser.close()

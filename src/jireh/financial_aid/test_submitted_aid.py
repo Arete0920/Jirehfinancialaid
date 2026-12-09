@@ -3618,6 +3618,47 @@ class DurableGeographicPublicationTests(GeographicCustomerLoginFixture, Transact
               connection.schema_editor() as editor):
             migration.remove_guard(apps, editor)
 
+    def test_customer_login_publishes_annual_plans_only_inside_current_authority(self):
+        from psycopg.errors import CheckViolation, InsufficientPrivilege
+        from psycopg.types.json import Jsonb
+        from jireh.schools.models import AcademicYear, SyntheticFinancialScopeAdmission
+        from .school_plan_revisions import school_plan_payload
+        from .submitted_aid import publish_school_plan
+
+        school, old_year, household = (self.fixture[k] for k in ("school_a", "year_a", "household_a"))
+        year = AcademicYear.objects.create(school=school, name="Next fictional year",
+            start_date=old_year.start_date + timedelta(days=366), end_date=old_year.end_date + timedelta(days=366))
+        actor = self.fixture["director_a"]
+        scope = dict(user=actor, school_id=school.pk, academic_year_id=year.pk)
+        plan = self.assessment_plan()
+        payload = school_plan_payload(plan)
+        first_action = uuid4()
+        sql = "SELECT public.jireh_restricted_plan_publish_v1(%s,%s,%s,%s,%s,%s)"
+        args = (first_action, actor.pk, school.pk, year.pk, 0, Jsonb(payload))
+        with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+            customer.execute(sql, args)
+        SyntheticFinancialScopeAdmission.objects.create(school=school, household=household, academic_year=year,
+            evidence_sha256="a" * 64)
+        with self.assertRaises(InsufficientPrivilege), self.customer_connection() as customer:
+            customer.execute("INSERT INTO public.financial_aid_fictionalschoolplanrevision DEFAULT VALUES")
+        for invalid in (args[:1] + (self.fixture["director_b"].pk, *args[2:]),
+                        args[:4] + (1, args[-1]),
+                        args[:-1] + (Jsonb(payload | {"annual_aid_budget_cents": "90000"}),),
+                        args[:-1] + (Jsonb(payload | {"grade_bands": payload["grade_bands"] * 2}),)):
+            with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+                customer.execute(sql, invalid)
+        second_plan = replace(plan, annual_aid_budget_cents=plan.annual_aid_budget_cents + 100)
+        with self.actual_customer(settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY):
+            first = publish_school_plan(**scope, action_id=first_action, expected_revision=0, plan=plan)
+            second = publish_school_plan(**scope, action_id=uuid4(), expected_revision=1, plan=second_plan)
+            self.assertEqual((first.pk, first.revision, second.revision), (first_action, 1, 2))
+        with self.customer_connection() as customer:
+            self.assertEqual(customer.execute(sql, args).fetchone(), (first_action,))
+        with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+            customer.execute(sql, args[:-1] + (Jsonb(school_plan_payload(second_plan)),))
+        self.assertEqual(list(FictionalSchoolPlanRevision.objects.filter(academic_year=year)
+            .order_by("revision").values_list("plan_payload", flat=True)), [payload, school_plan_payload(second_plan)])
+
     def test_customer_login_geographic_assessment_and_award_with_durable_admission(self):
         self.exercise_geographic_journey()
 
