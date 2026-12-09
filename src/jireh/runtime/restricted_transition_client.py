@@ -40,7 +40,7 @@ def _execute(name, values):
     operation = _OPERATIONS[name]
     _require(len(values) == len(operation.argument_types))
     nullable = {("submit", 9), ("amend_propose", 6), ("private_contributor_collect_read", 10)}
-    zero_revisions = {("need_decide", 3), ("policy_publish", 6), ("student_decide", 7),
+    zero_revisions = {("need_decide", 3), ("policy_publish", 6), ("plan_publish", 4), ("student_decide", 7),
                       ("private_contributor_collect_append", 12), ("geographic_student_decide", 7)}
     encoded = list(values)
     for index, (value, kind) in enumerate(zip(values, operation.argument_types)):
@@ -245,6 +245,10 @@ def lock_authority(*, actor_id, school_id, authority):
 
 def contributor_decide(*, decision_id, actor_id, application_id, academic_year_id, outcome):
     return _execute("contributor_decide", (decision_id, actor_id, application_id, academic_year_id, outcome))
+
+
+def plan_publish(*, action_id, actor_id, school_id, academic_year_id, expected_revision, plan_payload):
+    return _execute("plan_publish", (action_id, actor_id, school_id, academic_year_id, expected_revision, plan_payload))
 
 
 def policy_publish(*, policy_id, action_id, actor_id, school_id, academic_year_id,

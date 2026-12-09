@@ -55,9 +55,14 @@ def record_fictional_school_plan(*, user, school_id, academic_year_id, plan):
                .order_by("-revision").first())
     if current is not None and current.as_plan() == plan:
         return current
-    payload = asdict(plan)
-    payload["grade_bands"] = list(payload["grade_bands"])
     return FictionalSchoolPlanRevision.objects.create(
         school_id=year.school_id, academic_year=year, created_by=user,
-        revision=1 if current is None else current.revision + 1, plan_payload=payload,
+        revision=1 if current is None else current.revision + 1, plan_payload=school_plan_payload(plan),
     )
+
+
+def school_plan_payload(plan):
+    """Serialize validated planning values using the existing revision shape."""
+    payload = asdict(plan)
+    payload["grade_bands"] = list(payload["grade_bands"])
+    return payload

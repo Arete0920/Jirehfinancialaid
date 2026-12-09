@@ -13,6 +13,9 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect, ensure_csrf_cookie
 from django.views.decorators.http import require_POST, require_http_methods, require_safe
 
+from jireh.financial_aid.annual_school_plan import (
+    AnnualSchoolPlanError, FictionalAnnualSchoolPlan, FictionalGradeBand,
+)
 from jireh.financial_aid.buckets import AidBucket
 from jireh.financial_aid.questionnaire_validation import QuestionnaireValidationError
 from jireh.financial_aid.submission_contract import SubmissionContractError
@@ -219,6 +222,105 @@ def _policy_plan_readback(record, plan):
             "sibling_discount": f"{Decimal(plan.sibling_discount_bps) / 100:.2f}%",
             "grade_bands": [{"label": band.label, "capacity": band.capacity, "enrolled": band.enrolled,
                              "tuition": _money(band.tuition_cents)} for band in plan.grade_bands]}
+
+
+class _AnnualPlanForm(forms.Form):
+    action_id = forms.UUIDField(widget=forms.HiddenInput())
+    expected_revision = forms.IntegerField(min_value=0, max_value=2147483646, widget=forms.HiddenInput())
+    postal_code = forms.RegexField(r"\A[0-9]{5}\Z", label="School ZIP code", max_length=5)
+    required_fee = forms.DecimalField(label="Required fee (USD)", min_value=0,
+        max_value=Decimal(MAX_CENTS) / 100, max_digits=19, decimal_places=2)
+    sibling_discount = forms.DecimalField(label="Sibling discount (%)", min_value=0, max_value=100, decimal_places=2)
+    budget = forms.DecimalField(label="Annual aid budget (USD)", min_value=0,
+        max_value=Decimal(MAX_CENTS) / 100, max_digits=19, decimal_places=2)
+    confirmed = forms.BooleanField(label="Publish these fictional planning values as a new annual plan revision.",
+                                   widget=forms.CheckboxInput(attrs={"value": "yes"}))
+
+
+class _AnnualPlanGradeBand(forms.Form):
+    code = forms.CharField(max_length=64, label="Grade band code")
+    label = forms.CharField(max_length=120, label="Grade band name")
+    capacity = forms.IntegerField(min_value=1, max_value=2147483647)
+    enrolled = forms.IntegerField(min_value=0, max_value=2147483647)
+    tuition = forms.DecimalField(label="Tuition (USD)", min_value=Decimal("0.01"),
+        max_value=Decimal(MAX_CENTS) / 100, max_digits=19, decimal_places=2)
+
+
+_PlanGradeBands = forms.formset_factory(_AnnualPlanGradeBand, extra=1, can_delete=True, can_delete_extra=False,
+    min_num=1, max_num=32, absolute_max=32, validate_min=True, validate_max=True)
+
+
+def _plan_forms(row, data=None):
+    plan = row.as_plan() if row else None
+    initial = {"action_id": uuid4(), "expected_revision": row.revision if row else 0}
+    bands = []
+    if plan:
+        initial.update(postal_code=plan.postal_code, required_fee=Decimal(plan.required_fee_cents) / 100,
+            sibling_discount=Decimal(plan.sibling_discount_bps) / 100, budget=Decimal(plan.annual_aid_budget_cents) / 100)
+        bands = [{"code": band.code, "label": band.label, "capacity": band.capacity, "enrolled": band.enrolled,
+                  "tuition": Decimal(band.tuition_cents) / 100} for band in plan.grade_bands]
+    return _AnnualPlanForm(data, initial=initial), _PlanGradeBands(data, initial=bands, prefix="plan-band")
+
+
+def _valid_plan_post(request, form, bands):
+    data = request.POST
+    single_fields = set(form.fields) | {field.html_name for field in bands.management_form}
+    band_fields = {field.html_name for row in bands.forms for field in row if field.name != "DELETE"}
+    delete_fields = {row["DELETE"].html_name for row in bands.initial_forms if "DELETE" in row.fields}
+    keys = set(data) - {"csrfmiddlewaretoken"}
+    return (request.content_type == "application/x-www-form-urlencoded"
+            and data.get("confirmed") == "yes" and all(len(data.getlist(key)) == 1 for key in data)
+            and single_fields | band_fields <= keys <= single_fields | band_fields | delete_fields
+            and form.is_valid() and bands.is_valid())
+
+
+@ensure_csrf_cookie
+@csrf_protect
+@require_http_methods(["GET", "HEAD", "POST"])
+def workspace_school_plan(request, school_id, academic_year_id, revision=None):
+    service = _service()
+    scope = dict(user=request.user, school_id=school_id, academic_year_id=academic_year_id)
+    if request.GET:
+        return HttpResponse("Query parameters are not accepted.", status=400)
+    if request.method == "POST" and revision is not None:
+        return HttpResponse("Historical plan revisions are read-only.", status=405, headers={"Allow": "GET, HEAD"})
+    try:
+        configuration = service.read_school_plan_configuration(**scope, revision=revision)
+        row = configuration["plan"]
+        policy = configuration["policy"]
+        form = bands = None
+        if request.method == "POST":
+            # An exact retry can still succeed after a newer revision or policy
+            # is published. The service checks the original actor and values.
+            form, bands = _plan_forms(None, request.POST)
+            if not _valid_plan_post(request, form, bands):
+                return HttpResponse("Invalid annual plan. Check the amounts and complete each grade band.", status=400)
+            data = form.cleaned_data
+            grade_bands = tuple(FictionalGradeBand(band["code"], band["label"], band["capacity"],
+                band["enrolled"], int(band["tuition"] * 100)) for band in bands.cleaned_data
+                if band and not band.get("DELETE"))
+            plan = FictionalAnnualSchoolPlan(data["postal_code"], grade_bands, int(data["required_fee"] * 100),
+                int(data["sibling_discount"] * 100), int(data["budget"] * 100))
+            saved = service.publish_school_plan(**scope, action_id=data["action_id"],
+                expected_revision=data["expected_revision"], plan=plan)
+            return redirect("jireh_workspace_school_plan_history", school_id=school_id,
+                            academic_year_id=academic_year_id, revision=saved.revision)
+        if revision is None and policy is None:
+            form, bands = _plan_forms(row)
+        response = _page(request, "school-plan", school=configuration["school"], year=configuration["year"],
+            school_plan=_policy_plan_readback(row, row.as_plan() if row else None),
+            school_plan_form=form, school_plan_bands=bands, max_questionnaire_rows=32,
+            school_plan_historical=revision is not None, school_plan_policy_bound=policy is not None,
+            school_plan_previous=row.revision - 1 if row and row.revision > 1 else None,
+            school_plan_next=row.revision + 1 if row and row.revision < configuration["latest_revision"] else None)
+        response["Referrer-Policy"] = "same-origin"
+        return response
+    except AnnualSchoolPlanError:
+        return HttpResponse("Invalid annual plan. Check grade band codes, enrollment and capacity.", status=400)
+    except (service.SubmittedAidError, ValidationError, IntegrityError, OSError) as exc:
+        if str(exc) == "submitted_aid_plan_bound_to_policy":
+            return HttpResponse("The school policy already pins an annual plan for this year.", status=409)
+        return _failure(exc, reading=request.method != "POST")
 
 
 @ensure_csrf_cookie

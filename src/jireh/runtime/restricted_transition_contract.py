@@ -106,6 +106,8 @@ SUBMITTED_AID_OPERATIONS = (
     Operation("jireh_restricted_residence_review_append_v1",
         ("uuid", "uuid", "integer", "uuid", "integer", "uuid", "text", "text"),
         protected_tables=("financial_aid_syntheticresidencereview",)),
+    Operation("jireh_restricted_plan_publish_v1", ("uuid", "integer", "uuid", "uuid", "integer", "jsonb"),
+        protected_tables=("financial_aid_fictionalschoolplanrevision",)),
     Operation("jireh_restricted_policy_publish_v1",
         ("uuid", "uuid", "integer", "uuid", "uuid", "uuid", "integer", "text", "jsonb"),
         protected_tables=("financial_aid_syntheticaidpolicyrevision",)),
@@ -195,6 +197,8 @@ CORE_TRIGGERS = (
 # binding metadata is inventoried, without claiming a new routine-body pin or
 # rewriting their implementation as part of the transition installer.
 BASELINE_TRIGGER_SOURCES = (
+    (_trigger("financial_aid_fictionalschoolplanrevision", "jireh_school_plan_revision_guard"),
+        "src/jireh/financial_aid/migrations/0010_fictional_school_plan_revision.py"),
     (_trigger("financial_aid_syntheticgeographicassessmentadmission", "jireh_geographic_assessment_admission_guard"),
         "src/jireh/financial_aid/migrations/0039_durable_geographic_assessment.py"),
     (_trigger("financial_aid_synthetictaxpackadmission", "jireh_tax_pack_admission_guard"),

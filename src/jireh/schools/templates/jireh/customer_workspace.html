@@ -659,11 +659,44 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <dl class="profile-readback"><div><dt>Annual aid budget</dt><dd>{{ school_policy_plan.budget }}</dd></div><div><dt>Required fee</dt><dd>{{ school_policy_plan.required_fee }}</dd></div><div><dt>Sibling discount</dt><dd>{{ school_policy_plan.sibling_discount }}</dd></div></dl>
 <div class="table-wrap"><table><thead><tr><th>Grade band</th><th>Capacity</th><th>Enrolled</th><th>Tuition</th></tr></thead><tbody>{% for band in school_policy_plan.grade_bands %}<tr><td>{{ band.label }}</td><td>{{ band.capacity }}</td><td>{{ band.enrolled }}</td><td>{{ band.tuition }}</td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p>No annual plan is recorded.</p>{% endif %}
-<p class="muted">Plan readback only. This screen does not create or change a school plan.</p></section>
+<p><a href="{% url 'jireh_workspace_school_plan' school.pk year.pk %}">Annual plan and revision history</a></p></section>
 {% if school_policy_form %}
 <section class="panel"><h2>Publish a limit revision</h2>
 <p>Use fictional values only. Publishing creates a new policy revision on the same plan and calculation basis. Existing assessments may require renewed evidence; prior decisions and budget commitments are not automatically changed.</p>
 <form method="post" action="{% url 'jireh_workspace_school_policy' school.pk year.pk %}">{% csrf_token %}{{ school_policy_form.as_p }}<button type="submit">Publish policy revision</button></form></section>
+{% endif %}
+{% elif mode == "school-plan" %}
+<p><a href="{% url 'jireh_workspace_school_policy' school.pk year.pk %}">School aid policy</a></p>
+<h1>Annual school plan</h1><p>{{ school.name }} · {{ year.name }}</p>
+<section class="panel" aria-labelledby="annual-plan-revision-heading">
+<h2 id="annual-plan-revision-heading">{% if school_plan_historical %}Historical plan{% else %}Latest plan{% endif %}</h2>
+{% if school_plan %}
+<p>Plan revision {{ school_plan.revision }} · ZIP {{ school_plan.postal_code }}</p>
+<dl class="profile-readback"><div><dt>Annual aid budget</dt><dd>{{ school_plan.budget }}</dd></div><div><dt>Required fee</dt><dd>{{ school_plan.required_fee }}</dd></div><div><dt>Sibling discount</dt><dd>{{ school_plan.sibling_discount }}</dd></div></dl>
+<div class="table-wrap"><table><thead><tr><th>Grade band</th><th>Capacity</th><th>Enrolled</th><th>Tuition</th></tr></thead><tbody>{% for band in school_plan.grade_bands %}<tr><td>{{ band.label }}</td><td>{{ band.capacity }}</td><td>{{ band.enrolled }}</td><td>{{ band.tuition }}</td></tr>{% endfor %}</tbody></table></div>
+{% else %}<p>No annual plan is recorded.</p>{% endif %}
+{% if school_plan_historical %}<p><a href="{% url 'jireh_workspace_school_plan' school.pk year.pk %}">Latest annual plan</a></p>{% endif %}
+{% if school_plan_previous or school_plan_next %}<nav class="questionnaire-controls" aria-label="Annual plan revisions">
+{% if school_plan_previous %}<a href="{% url 'jireh_workspace_school_plan_history' school.pk year.pk school_plan_previous %}">Previous revision</a>{% endif %}
+{% if school_plan_next %}<a href="{% url 'jireh_workspace_school_plan_history' school.pk year.pk school_plan_next %}">Next revision</a>{% endif %}
+</nav>{% endif %}
+{% if school_plan_policy_bound and not school_plan_historical %}<p>The published school policy pins an annual plan for this year.</p>{% endif %}
+</section>
+{% if school_plan_form %}
+<section class="panel" aria-labelledby="publish-annual-plan-heading">
+<h2 id="publish-annual-plan-heading">Publish an annual plan revision</h2>
+<form method="post" action="{% url 'jireh_workspace_school_plan' school.pk year.pk %}">{% csrf_token %}
+{{ school_plan_form.as_p }}
+<fieldset data-financial-section="plan-band"><legend>Grade bands</legend>
+{{ school_plan_bands.management_form }}
+<div data-financial-rows>
+{% for band in school_plan_bands %}<fieldset class="financial-row"><legend>Grade band {{ forloop.counter }}</legend>{{ band.as_p }}</fieldset>{% endfor %}
+</div>
+<template data-empty-row><fieldset class="financial-row"><legend>Additional grade band</legend>{{ school_plan_bands.empty_form.as_p }}</fieldset></template>
+<button type="button" class="secondary" data-add-row>Add grade band</button>
+</fieldset>
+<button type="submit">Publish annual plan</button></form>
+</section>
 {% endif %}
 {% elif mode == "director" %}
 <p><a href="{% url 'jireh_workspace' %}">Your workspace</a></p>

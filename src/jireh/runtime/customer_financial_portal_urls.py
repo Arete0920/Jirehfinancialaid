@@ -26,7 +26,7 @@ from jireh.schools.workspace_amendments import (
 from jireh.schools.workspace_submitted_aid import (
     workspace_record_submitted_assessment, workspace_review_submitted_residence,
     workspace_submitted_assessment, workspace_submitted_residence_document, workspace_student_aid_decision,
-    workspace_school_policy,
+    workspace_school_plan, workspace_school_policy,
 )
 from jireh.schools.workspace_tax_review import workspace_tax_document, workspace_tax_review
 from .customer_contributor_evidence import contributor_evidence
@@ -113,7 +113,7 @@ def signed_submitted_assessment(view):
 
 @portal_only
 @transaction.atomic
-def signed_school_policy(request, school_id, academic_year_id, revision=None):
+def signed_school_policy(request, school_id, academic_year_id, revision=None, *, plan=False):
     from jireh.financial_aid.submitted_aid import aid_authorized
     from jireh.financial_aid.submitted_aid_policy import PERMISSIONS
 
@@ -122,7 +122,8 @@ def signed_school_policy(request, school_id, academic_year_id, revision=None):
         raise Http404()
     if not _director_allowed(request, school_id) or not aid_authorized(request.user, school_id, PERMISSIONS["configure"]):
         raise PermissionDenied()
-    response = workspace_school_policy(request, school_id, academic_year_id, revision=revision)
+    view = workspace_school_plan if plan else workspace_school_policy
+    response = view(request, school_id, academic_year_id, revision=revision)
     if not _director_allowed(request, school_id) or not aid_authorized(request.user, school_id, PERMISSIONS["configure"]):
         raise PermissionDenied()
     return response
@@ -135,6 +136,10 @@ urlpatterns = [*portal_patterns,
          signed_school_policy, name="jireh_workspace_school_policy"),
     path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/policy/<int:revision>/",
          signed_school_policy, name="jireh_workspace_school_policy_history"),
+    path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/annual-plan/",
+         signed_school_policy, {"plan": True}, name="jireh_workspace_school_plan"),
+    path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/annual-plan/<int:revision>/",
+         signed_school_policy, {"plan": True}, name="jireh_workspace_school_plan_history"),
     path("customer/contributor/<uuid:grant_id>/login/", portal_only(contributor_login, contributor_endpoint=True),
          name="jireh_customer_contributor_login"),
     path("customer/contributor/<uuid:grant_id>/logout/", portal_only(contributor_logout, contributor_endpoint=True),

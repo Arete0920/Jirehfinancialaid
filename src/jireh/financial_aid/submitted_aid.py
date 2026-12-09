@@ -28,11 +28,13 @@ from jireh.runtime.customer_financial_policy import (
 from jireh.schools.models import AcademicYear, HouseholdAccess, School, SchoolStaffAccess
 from jireh.schools.workspace_contributor_exception import contributor_review_pending
 
+from .annual_school_plan import FictionalAnnualSchoolPlan
 from .geographic_context import GEOGRAPHIC_CONTEXT
 from .models import (
     AidApplication, AidApplicationStudent, FinancialDocument, FictionalSchoolPlanRevision, SyntheticAidPolicyRevision,
     SyntheticResidenceReview, SyntheticSubmittedAssessment, SyntheticStudentAidDecision, SyntheticStudentAidDecisionAudit,
 )
+from .school_plan_revisions import school_plan_payload
 from .submitted_aid_policy import (
     BUCKETS, PERMISSIONS, SubmittedAidError, SubmittedAidFixture, canonical, digest_value, evaluate_fixture,
     exact, fail, fixture_digest, fixture_from_json, fixture_json, household_cost_supported, integer, instant, policy_digest,
@@ -1169,6 +1171,77 @@ def validate_decision_audit_record(row):
         fail("audit_invalid")
     if canonical(row.metadata) != canonical(_decision_checks(decision, _key())):
         fail("audit_invalid")
+
+
+def _school_plans(school_id, academic_year_id):
+    return FictionalSchoolPlanRevision.objects.filter(
+        school_id=school_id, academic_year_id=academic_year_id).order_by("-revision")
+
+
+@transaction.atomic
+def read_school_plan_configuration(*, user, school_id, academic_year_id, revision=None):
+    _enabled()
+    school, _, _ = _actor(user, school_id, PERMISSIONS["configure"])
+    year = _year(school_id, academic_year_id)
+    plans = _school_plans(school_id, academic_year_id)
+    latest = plans.first()
+    row = latest
+    if revision is not None:
+        if type(revision) is not int or not 1 <= revision <= 2147483647:
+            raise Http404()
+        row = plans.filter(revision=revision).first()
+        if row is None:
+            raise Http404()
+    return dict(school=school, year=year, plan=row, latest_revision=latest.revision if latest else 0,
+                policy=_policy_head(school_id, academic_year_id))
+
+
+@transaction.atomic
+def publish_school_plan(*, user, school_id, academic_year_id, action_id, expected_revision, plan):
+    """Publish a planning revision before a policy is bound to the year."""
+    from jireh.schools.fictional_need_decisions import decision_budget_for_plan
+
+    _enabled()
+    _, current, _ = _actor(user, school_id, PERMISSIONS["configure"])
+    _year(school_id, academic_year_id)
+    uuid_value(action_id)
+    integer(expected_revision, 0, 2147483646)
+    if type(plan) is not FictionalAnnualSchoolPlan:
+        fail("plan_invalid")
+    integer(plan.required_fee_cents)
+    integer(plan.annual_aid_budget_cents)
+    if len(plan.grade_bands) > 32:
+        fail("plan_invalid")
+    for band in plan.grade_bands:
+        if len(band.code) > 64 or len(band.label) > 120 or "\x00" in band.code or "\x00" in band.label:
+            fail("plan_invalid")
+        integer(band.capacity, 1, 2147483647)
+        integer(band.tuition_cents, 1)
+
+    row = FictionalSchoolPlanRevision(id=action_id, school_id=school_id, academic_year_id=academic_year_id,
+        created_by=current, revision=expected_revision + 1, plan_payload=school_plan_payload(plan))
+    plans = _school_plans(school_id, academic_year_id)
+    prior = plans.filter(pk=action_id).first()
+    if prior is not None:
+        if (prior.revision != row.revision or prior.created_by_id != row.created_by_id
+                or prior.plan_payload != row.plan_payload):
+            fail("action_conflict")
+        return prior
+    latest = plans.first()
+    if expected_revision != (latest.revision if latest else 0):
+        fail("revision_changed")
+    if _policy_head(school_id, academic_year_id) is not None:
+        fail("plan_bound_to_policy")
+    if decision_budget_for_plan(row)["overallocated"]:
+        fail("budget_exceeded")
+    row.full_clean()
+    transitions = _restricted_client()
+    if transitions is not None:
+        identity = transitions.plan_publish(action_id=action_id, actor_id=current.pk, school_id=school_id,
+            academic_year_id=academic_year_id, expected_revision=expected_revision, plan_payload=row.plan_payload)
+        return _reload_restricted(row, identity)
+    row.save(force_insert=True)
+    return row
 
 
 @transaction.atomic
