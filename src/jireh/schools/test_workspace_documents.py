@@ -154,6 +154,41 @@ class WorkspaceDocumentTests(TestCase):
         self.draft.refresh_from_db()
         self.assertEqual(self.draft.status, AidApplication.STATUS_DRAFT)
 
+    def test_document_pages_preserve_scope_and_lifetime_limit(self):
+        client = self._client()
+        key = str(uuid4())
+        first = self._upload(client, _ALLOWED_FIXTURES[0], key=key)
+        self.assertEqual(first.status_code, 200, first.content)
+        for version in range(2, 51):
+            created = self._upload(client, _ALLOWED_FIXTURES[0])
+            self.assertEqual(created.status_code, 200, created.content)
+            self.assertEqual(created.json()["version"], version)
+        self.assertEqual(self._upload(client, _ALLOWED_FIXTURES[0]).status_code, 409)
+        self.assertEqual(self._upload(client, _ALLOWED_FIXTURES[0], key=key).json(), first.json())
+        self.assertEqual(FinancialDocument.objects.count(), 50)
+        url = self._url("documents")
+        recent = client.get(url, secure=True)
+        older = client.get(url + "?page=2", secure=True)
+        self.assertContains(recent, "Page 1 of 2 · 50 saved versions")
+        self.assertContains(older, "Page 2 of 2 · 50 saved versions")
+        for version in range(1, 51):
+            marker = f'data-document-version="{version}"'
+            self.assertContains(older if version <= 25 else recent, marker, count=1)
+            self.assertNotContains(recent if version <= 25 else older, marker)
+        for query in ("?page=0", "?page=01", "?page=-1", "?page=1&page=2",
+                      "?page=9999999999", "?page=2&other=1"):
+            self.assertEqual(client.get(url + query, secure=True).status_code, 400)
+        self.assertEqual(client.get(url + "?page=3", secure=True).status_code, 404)
+        outsider = self._client(user=self.separate_parent)
+        self.assertEqual(outsider.get(url + "?page=2", secure=True).status_code, 404)
+        pk = first.json()["document_id"]
+        self.assertEqual(self._get(client, "document_read", pk).content, _ALLOWED_FIXTURES[0])
+        self.assertEqual(client.get(self._url("document_read", pk) + "?page=2", secure=True).status_code, 400)
+        self.assertEqual(self._remove(client, pk).status_code, 200)
+        self.assertEqual(self._get(client, "document_read", pk).status_code, 404)
+        self.assertContains(client.get(url + "?page=2", secure=True), "Page 2 of 2 · 49 saved versions")
+        self.assertEqual(self._upload(client, _ALLOWED_FIXTURES[0]).status_code, 409)
+
     def test_reject_unsafe_bytes_and_csrf_without_persisting(self):
         client = self._client()
         for data, media in (
