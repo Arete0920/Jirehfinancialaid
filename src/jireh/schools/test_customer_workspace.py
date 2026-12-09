@@ -93,6 +93,7 @@ class CustomerWorkspaceTests(TestCase):
         family = self._client("parent")
         page = self._get(family, "jireh_workspace_family", *self.scope)
         self.assertContains(page, "No draft exists")
+        self.assertContains(page, 'href="#application-status-panel">Get started</a>')
         self.assertContains(page, "Sample data — fictional records only.")
         self.assertContains(page, "Real financial data, documents, final submission, binding awards and payments are prohibited.")
         self.assertNotContains(page, "Estrella")
@@ -104,6 +105,8 @@ class CustomerWorkspaceTests(TestCase):
         self.assertEqual(self._post(family, "jireh_workspace_draft", *self.scope).json(),
                          draft.json())
         self.assertEqual(AidApplication.objects.count(), 1)
+        self.assertContains(self._get(family, "jireh_workspace_family", *self.scope),
+                            'href="#children-included">Go to student selection</a>')
         for child in Student.objects.filter(school_id=self.scope[0]):
             self.assertEqual(self._post(
                 family, "jireh_workspace_select", *self.scope, child.pk,
@@ -118,6 +121,12 @@ class CustomerWorkspaceTests(TestCase):
         case = self._get(director, "jireh_workspace_case",
                          self.scope[0], self.scope[2], draft.json()["id"])
         self.assertContains(case, 'id="case-child-count">2</strong>')
+        self.assertContains(case, 'aria-label="Application review sections"')
+        self.assertContains(case, 'href="#director-case-overview">Case overview</a>')
+        self.assertLess(page.content.index(b'id="director-draft-activity"'),
+                        page.content.index(b'id="application-records-heading"'))
+        self.assertLess(case.content.index(b'id="director-case-overview"'),
+                        case.content.index(b'aria-label="Application review sections"'))
 
     def test_director_case_navigation_and_filter_readback(self):
         for number in range(101):

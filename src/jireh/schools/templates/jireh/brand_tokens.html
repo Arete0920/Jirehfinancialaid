@@ -96,3 +96,47 @@ fieldset { min-inline-size: 0; }
   .buyer-shell .buyer-action-panel a { flex-basis: 100%; }
 }
 @media(max-width: 420px) { .buyer-shell .persona button { min-height: 108px; } }
+
+/* Workspace hierarchy: the approved palette, with distinct navigation, action and evidence surfaces. */
+.buyer-shell main { max-width: 1280px; }
+.buyer-shell--auth main { max-width: 660px; }
+.buyer-shell h1 { color: var(--jireh-primary); font-weight: 750; }
+.buyer-shell .panel, .buyer-shell .card { box-shadow: 0 4px 18px #25384A12; }
+.buyer-shell .panel > h2:first-child { padding-bottom: 12px; border-bottom: 1px solid var(--jireh-border); }
+.buyer-shell .notice { border-inline-start: 4px solid var(--jireh-warning); }
+.buyer-shell .buyer-intro { background: var(--jireh-surface); border: 1px solid var(--jireh-border); border-radius: var(--jireh-card-radius); padding: clamp(16px, 3vw, 32px); }
+.buyer-shell .buyer-role-icon { box-sizing: content-box; padding: 8px; border-radius: 10px; background: var(--jireh-accent); color: var(--jireh-primary); }
+.buyer-shell .persona button.selected .buyer-role-icon { background: var(--jireh-surface); }
+.buyer-shell .persona button { box-shadow: 0 2px 6px #25384A0D; }
+.buyer-shell .buyer-nav { background: var(--jireh-surface); border: 1px solid var(--jireh-border); border-radius: var(--jireh-control-radius); padding: 8px; gap: 4px; }
+.buyer-shell .buyer-nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 12px; border-radius: var(--jireh-control-radius); text-decoration: none; }
+.buyer-shell .buyer-nav a:hover, .buyer-shell .buyer-nav a:focus-visible { background: var(--jireh-accent); }
+.buyer-shell .buyer-action-panel { background: var(--jireh-primary-hover); color: var(--jireh-surface); border-color: var(--jireh-primary-hover); padding: clamp(16px, 3vw, 24px); }
+.buyer-shell .buyer-action-panel p, .buyer-shell .buyer-action-panel .buyer-section-label { color: var(--jireh-accent); }
+.buyer-shell .buyer-action-panel .button { background: var(--jireh-surface); color: var(--jireh-primary); }
+.buyer-shell .buyer-action-panel :focus-visible { outline-color: var(--jireh-surface); }
+.buyer-shell .buyer-roadmap li[data-state="saved"] { border-inline-start: 4px solid var(--jireh-success); }
+.buyer-shell .buyer-roadmap li[data-state="next"] { border-inline-start: 4px solid var(--jireh-primary); background: var(--jireh-accent); }
+.buyer-shell .buyer-roadmap li[data-state="next"] span { color: var(--jireh-primary); }
+.buyer-shell .metric { background: var(--jireh-surface); border-top: 3px solid var(--jireh-primary); padding: 16px; }
+.buyer-shell .metric strong { font-size: clamp(22px, 3vw, 30px); line-height: 1.2; margin-bottom: 5px; }
+.buyer-shell .table-wrap th { background: var(--jireh-accent); color: var(--jireh-text); }
+.buyer-shell .table-wrap tbody tr:nth-child(even) { background: var(--jireh-background); }
+.buyer-shell .table-wrap a { font-weight: 650; }
+.buyer-shell .buyer-upload { border: 2px dashed var(--jireh-control-border); border-radius: var(--jireh-card-radius); padding: 16px; background: var(--jireh-background); margin-block: 16px; }
+.buyer-shell .buyer-upload input { background: var(--jireh-surface); }
+.buyer-shell .buyer-upload input::file-selector-button { font: inherit; font-weight: 650; color: var(--jireh-primary); background: var(--jireh-accent); border: 0; border-radius: 6px; padding: 8px; margin-inline-end: 8px; }
+.buyer-shell .buyer-budget-meter, .buyer-shell .buyer-section-progress { display: block; width: 100%; height: 16px; accent-color: var(--jireh-primary); }
+.buyer-shell .buyer-section-progress[hidden] { display: none; }
+.buyer-shell .buyer-budget-meter { margin-block: 8px; }
+.buyer-shell .buyer-budget-meter::-webkit-meter-optimum-value { background: var(--jireh-primary); }
+.buyer-shell .buyer-budget-meter::-moz-meter-bar { background: var(--jireh-primary); }
+.buyer-shell #questionnaire-navigation { border-top: 4px solid var(--jireh-primary); }
+.buyer-shell .buyer-section-progress { margin: 0 0 16px; }
+.buyer-shell .questionnaire-steps button { min-height: 44px; }
+.buyer-shell .questionnaire-steps button[aria-current="step"] { box-shadow: inset 0 -3px 0 var(--jireh-accent); }
+.buyer-shell .buyer-case-context { border-top: 4px solid var(--jireh-primary); }
+@media(max-width: 600px) {
+  .buyer-shell .buyer-nav a { flex: 1 1 130px; }
+  .buyer-shell .buyer-upload { padding: 12px; }
+}
