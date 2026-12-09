@@ -1,8 +1,10 @@
 """Pure school-question version contracts for disposable fictional fixtures."""
 
 from dataclasses import dataclass
+from hashlib import sha256
+import json
 import re
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from .questionnaire_validation import (
     QuestionnaireValidationError,
@@ -26,6 +28,7 @@ class FictionalSchoolQuestionDefinition:
     version: str
     answer_type: str
     enum_options: tuple[str, ...] | None = None
+    label: str | None = None
 
     def __post_init__(self):
         if any(type(value) is not UUID or value.int == 0
@@ -35,6 +38,8 @@ class FictionalSchoolQuestionDefinition:
                 or type(self.version) is not str or _VERSION.fullmatch(self.version) is None):
             raise QuestionnaireValidationError("question_definition_identity_invalid")
         validate_typed_question_definition(answer_type=self.answer_type, enum_options=self.enum_options)
+        if self.label is not None:
+            _catalog_text(self.label, 120)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -92,3 +97,62 @@ class FictionalSchoolQuestionCatalog:
             enum_options=definition.enum_options,
         )
         return ValidatedSchoolQuestionAnswer(definition=definition, value=value)
+
+def _catalog_text(value, maximum):
+    if (type(value) is not str or not 1 <= len(value) <= maximum or value != value.strip()
+            or any(ord(char) < 32 or 127 <= ord(char) < 160 for char in value)):
+        raise QuestionnaireValidationError("school_question_catalog_invalid")
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        raise QuestionnaireValidationError("school_question_catalog_invalid") from None
+    return value
+
+
+def normalize_question_catalog(payload):
+    """Explicit, bounded synthetic boolean/enum definitions; no free-text responses."""
+    if type(payload) is not dict or set(payload) != {"questions"}:
+        raise QuestionnaireValidationError("school_question_catalog_invalid")
+    questions = payload["questions"]
+    if type(questions) is not list or len(questions) > 32:
+        raise QuestionnaireValidationError("school_question_catalog_invalid")
+    seen = set()
+    normalized = []
+    for row in questions:
+        if type(row) is not dict or set(row) != {"question_key", "label", "answer_type", "enum_options"}:
+            raise QuestionnaireValidationError("school_question_catalog_invalid")
+        key = row["question_key"]
+        if type(key) is not str or _QUESTION_KEY.fullmatch(key) is None or key in seen:
+            raise QuestionnaireValidationError("school_question_catalog_invalid")
+        seen.add(key)
+        label = _catalog_text(row["label"], 120)
+        options = row["enum_options"]
+        if options is not None:
+            if type(options) is not list or not 1 <= len(options) <= 16:
+                raise QuestionnaireValidationError("school_question_catalog_invalid")
+            options = [_catalog_text(option, 80) for option in options]
+        validate_typed_question_definition(answer_type=row["answer_type"],
+            enum_options=tuple(options) if options is not None else None)
+        normalized.append(dict(question_key=key, label=label, answer_type=row["answer_type"], enum_options=options))
+    result = {"questions": normalized}
+    if len(json.dumps(result, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > 60000:
+        raise QuestionnaireValidationError("school_question_catalog_invalid")
+    return result
+
+
+def school_question_catalog_digest(payload):
+    content = normalize_question_catalog(payload)
+    return sha256(json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                             allow_nan=False).encode("utf-8")).hexdigest()
+
+
+def school_question_catalog_definitions(payload, *, school_id, academic_year_id, revision):
+    if (type(revision) is not int or not 1 <= revision <= 2147483647
+            or any(type(value) is not UUID or value.int == 0 for value in (school_id, academic_year_id))):
+        raise QuestionnaireValidationError("school_question_catalog_invalid")
+    # Preserve the existing fixture definition UUID namespace for matching keys.
+    return tuple(FictionalSchoolQuestionDefinition(school_id=school_id, academic_year_id=academic_year_id,
+        definition_id=uuid5(academic_year_id, "jireh-fixture:" + row["question_key"]),
+        question_key=row["question_key"], version=f"school-r{revision}", answer_type=row["answer_type"],
+        enum_options=tuple(row["enum_options"]) if row["enum_options"] is not None else None,
+        label=row["label"]) for row in normalize_question_catalog(payload)["questions"])
