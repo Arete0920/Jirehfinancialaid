@@ -821,6 +821,17 @@ class ThreeStudentSubmittedAidBrowserAcceptance(
                     row = _database_readback(lambda: SyntheticAidPolicyRevision.objects.get(academic_year=year))
                     self.assertEqual((row.revision, row.plan_id, row.created_by_id, row.policy_payload, row.policy_sha256),
                                      (1, plan.pk, self.actor.pk, self.payload, policy_digest(self.payload)))
+                    question_url = fixtures.ORIGIN + reverse("jireh_workspace_school_questions",
+                        args=(self.school.pk, year.pk))
+                    self.assertEqual(page.goto(question_url).status, 200)
+                    payload = {"questions": [{"question_key": "fictional-checklist",
+                        "label": "Include fictional checklist?", "answer_type": "boolean", "enum_options": None}]}
+                    page.get_by_label("Reviewed school question catalog JSON").fill(json.dumps(payload))
+                    page.get_by_role("checkbox", name="Publish these reviewed synthetic questions", exact=False).check()
+                    page.get_by_role("button", name="Publish question catalog", exact=True).press("Enter")
+                    expect(page.get_by_role("heading", name="Historical question catalog")).to_be_visible()
+                    expect(page.get_by_text("Include fictional checklist?", exact=True)).to_be_visible()
+                    expect(page.get_by_role("button", name="Publish question catalog", exact=True)).to_have_count(0)
                     self.assertEqual(errors, [])
                 finally:
                     browser.close()
