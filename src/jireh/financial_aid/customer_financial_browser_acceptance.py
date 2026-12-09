@@ -808,8 +808,8 @@ class ThreeStudentSubmittedAidBrowserAcceptance(
                     for width in (320, 390, 768, 1280, 1920):
                         page.set_viewport_size({"width": width, "height": 900})
                         self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
-                    page.get_by_label("Policy version", exact=True).fill("browser-first-fictional-policy")
-                    page.get_by_label("Reviewed policy JSON", exact=True).fill(json.dumps(self.payload))
+                    page.get_by_label("Policy version:", exact=True).fill("browser-first-fictional-policy")
+                    page.get_by_label("Reviewed policy JSON:", exact=True).fill(json.dumps(self.payload))
                     page.get_by_role("checkbox", name="Publish this reviewed fictional policy", exact=False).check()
                     page.get_by_role("button", name="Publish first policy", exact=True).press("Enter")
                     expect(page.locator("#school-policy-revision")).to_have_text("Revision 1 · browser-first-fictional-policy")
