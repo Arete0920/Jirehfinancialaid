@@ -168,7 +168,13 @@ footer{max-width:1080px;margin:auto;padding:12px 22px 35px;font-size:12px;color:
     });
   };
   const cookie = name => (document.cookie.split("; ").find(v=>v.startsWith(name+"="))||"").split("=").slice(1).join("=");
-  const log = (msg, good=true) => { const d=document.createElement("div"); d.className=good?"good":"bad";d.textContent=new Date().toLocaleTimeString()+"  "+msg;$("events").prepend(d); };
+  const log = (msg, good=true) => {
+    const d=document.createElement("div");
+    d.className=good?"good":"bad";
+    d.textContent=new Date().toLocaleTimeString()+"  "+msg;
+    $("events").prepend(d);
+    if(!good)$("presenter-activity").open=true;
+  };
   const api = async (path, method="GET", csrf=true, payload=null) => {
     const options={method, credentials:"same-origin", headers:{}};
     if(method!=="GET"&&csrf)options.headers["X-CSRFToken"]=decodeURIComponent(cookie("csrftoken"));

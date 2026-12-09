@@ -710,6 +710,7 @@ def main():
             expect(page.locator("#draft-status")).to_have_text("Verification required")
             expect(page.get_by_role("button", name="Create / resume annual draft")).to_be_disabled()
             expect(page.locator("#events")).to_contain_text("independent saved-record verification")
+            expect(page.locator("#presenter-activity")).to_have_attribute("open", "")
             # A separate GET confirms no annual draft was created. Only then
             # may the family attempt the actual write again.
             page.unroute("**/aid-application/draft/", phantom_draft)
