@@ -102,9 +102,75 @@ jobs:
           export PATH="$work/build-venv/bin:$PATH"
           test "$(command -v maturin)" = "$work/build-venv/bin/maturin"
           maturin --version > report/maturin-version.txt
+          # Use a fresh registry cache and retain the exact verified source inputs.
+          mkdir -m 700 cargo-home
+          export CARGO_HOME="$work/cargo-home"
+          tar -xzf cryptography-51.0.1.tar.gz --no-same-owner --no-same-permissions
+          printf '%s  %s\n' a88e4acb862ce365fc3053e6cad4aa4f238c3cea01d61e584f5466f2d70cbd99 cryptography-51.0.1/Cargo.lock > report/cargo-lock.sha256
+          sha256sum --strict -c report/cargo-lock.sha256
+          CARGO_NET_OFFLINE=false cargo fetch --locked --manifest-path cryptography-51.0.1/Cargo.toml
+          sha256sum --strict -c report/cargo-lock.sha256
+          "$py" - <<'PYTHON'
+          import hashlib
+          import json
+          import pathlib
+          import re
+          import shutil
+          import tomllib
+          
+          root = pathlib.Path.cwd()
+          lock = root / "cryptography-51.0.1/Cargo.lock"
+          lock_bytes = lock.read_bytes()
+          expected = {}
+          for package in tomllib.loads(lock_bytes.decode("utf-8"))["package"]:
+              if "source" not in package:
+                  continue  # Workspace members are retained in the verified sdist.
+              name, version = package["name"], package["version"]
+              digest = package.get("checksum", "")
+              if (package["source"] != "registry+https://github.com/rust-lang/crates.io-index"
+                      or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name)
+                      or not re.fullmatch(r"[0-9][0-9A-Za-z.+-]*", version)
+                      or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+                  raise ValueError("Unsupported or unpinned Cargo source")
+              filename = f"{name}-{version}.crate"
+              if filename in expected:
+                  raise ValueError("Duplicate locked crate")
+              expected[filename] = digest
+          if not expected:
+              raise ValueError("Missing locked registry sources")
+          actual = {}
+          cache = root / "cargo-home/registry/cache"
+          for path in cache.glob("*/*.crate"):
+              if (path.is_symlink() or path.parent.is_symlink() or not path.is_file()
+                      or path.name in actual or not 0 < path.stat().st_size <= 64 * 1024 * 1024):
+                  raise ValueError("Unsafe or duplicate cached crate")
+              actual[path.name] = path
+          if set(actual) != set(expected):
+              raise ValueError("Cargo cache does not exactly cover locked registry sources")
+          for name, digest in expected.items():
+              with actual[name].open("rb") as stream:
+                  if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                      raise ValueError("Locked crate digest mismatch: " + name)
+          output = root / "report/rust-source-custody"
+          output.mkdir(mode=0o700)
+          (output / "Cargo.lock").write_bytes(lock_bytes)
+          for name, digest in sorted(expected.items()):
+              with actual[name].open("rb") as source, (output / name).open("xb") as dest:
+                  shutil.copyfileobj(source, dest)
+              with (output / name).open("rb") as stream:
+                  if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                      raise ValueError("Retained crate digest mismatch: " + name)
+          receipt = {"schema": 1, "cargo_lock_sha256": hashlib.sha256(lock_bytes).hexdigest(),
+                     "registry_archives_sha256": dict(sorted(expected.items())),
+                     "commercial_release_authorized": False}
+          (output / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+          print(f"Retained and verified {len(expected)} locked registry source archives")
+          PYTHON
+          export CARGO_NET_OFFLINE=true
           OPENSSL_DIR="$work/openssl" OPENSSL_STATIC=1 \
             "$py" -m pip wheel --disable-pip-version-check --no-cache-dir --no-build-isolation --no-deps --no-index \
-              --wheel-dir "$work/wheels" cryptography-51.0.1.tar.gz
+              --wheel-dir "$work/wheels" "$work/cryptography-51.0.1"
+          sha256sum --strict -c report/cargo-lock.sha256
           shopt -s nullglob
           wheels=("$work"/wheels/cryptography-51.0.1-*.whl)
           test "${#wheels[@]}" -eq 1
