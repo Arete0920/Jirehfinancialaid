@@ -57,20 +57,20 @@ jobs:
           mkdir -p "$work" "$work/report" "$work/wheels"
           cd "$work"
           curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 180 \
-            https://github.com/openssl/openssl/releases/download/openssl-4.0.4/openssl-4.0.4.tar.gz \
-            -o openssl-4.0.4.tar.gz
+            https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz \
+            -o openssl-4.1.1.tar.gz
           curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 180 \
-            https://files.pythonhosted.org/packages/9d/af/182eb91b0df3fe75c4d9f26fe70684569566745f6ba7e5c9c73a862c5252/cryptography-50.0.2.tar.gz \
-            -o cryptography-50.0.2.tar.gz
+            https://files.pythonhosted.org/packages/e5/a7/3c9b78fd33e9c264b88fb9233dba784eb3516c892386b404f93e4cb5c68b/cryptography-51.0.1.tar.gz \
+            -o cryptography-51.0.1.tar.gz
           curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 180 \
-            https://raw.githubusercontent.com/pyca/cryptography/4dda5c7fe4ae71b8925f2551910a0ef959df9c7a/.github/requirements/build-requirements.txt \
+            https://raw.githubusercontent.com/pyca/cryptography/0221b028c126b682abadbc37f56f6ca2a2a453f3/.github/requirements/build-requirements.txt \
             -o build-requirements.txt
           printf '%s  %s\n' \
-            88224ea8adb1e1802465e2c9095decc7ab8b44b55b9bcf734745bfc2acfa4cd2 openssl-4.0.4.tar.gz \
-            7b46165bb56eb4704e2eaaf86f3c940d19154535d9b0ca7d6d590b04060e00d5 cryptography-50.0.2.tar.gz \
+            cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62 openssl-4.1.1.tar.gz \
+            1f763c5bcb70bd3edcf94ba085ea576de3e1f8ca77703b7c06838a67762d7483 cryptography-51.0.1.tar.gz \
             > report/source-checksums.txt
           sha256sum -c report/source-checksums.txt
-          test "$(git hash-object build-requirements.txt)" = 5d3d08703eadd110dfece070ef03d6fefc414429
+          test "$(git hash-object build-requirements.txt)" = aa8eec541120609bb53ea415fed2b192ff06c3ae
           cp build-requirements.txt report/upstream-build-requirements.txt
           { cat /etc/os-release; uname -m; python --version; rustc --version; cargo --version; gcc --version; perl -v; } > report/build-environment.txt
           pkg-config --exists libffi
@@ -80,15 +80,15 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/jireh-native-evidence"
           cd "$work"
-          tar -xzf openssl-4.0.4.tar.gz --no-same-owner --no-same-permissions
-          cd openssl-4.0.4
+          tar -xzf openssl-4.1.1.tar.gz --no-same-owner --no-same-permissions
+          cd openssl-4.1.1
           ./config no-shared -fPIC --prefix="$work/openssl" --libdir=lib
           make -j "$(nproc)"
           make install_sw
           test -f "$work/openssl/lib/libcrypto.a"
           test -f "$work/openssl/lib/libssl.a"
           "$work/openssl/bin/openssl" version -a > "$work/report/openssl-build-version.txt"
-          grep -q '^OpenSSL 4\.0\.4 ' "$work/report/openssl-build-version.txt"
+          grep -q '^OpenSSL 4\.1\.1 ' "$work/report/openssl-build-version.txt"
       - name: Build an experimental source wheel using upstream locked tooling
         shell: bash
         run: |
@@ -102,11 +102,77 @@ jobs:
           export PATH="$work/build-venv/bin:$PATH"
           test "$(command -v maturin)" = "$work/build-venv/bin/maturin"
           maturin --version > report/maturin-version.txt
+          # Use a fresh registry cache and retain the exact verified source inputs.
+          mkdir -m 700 cargo-home
+          export CARGO_HOME="$work/cargo-home"
+          tar -xzf cryptography-51.0.1.tar.gz --no-same-owner --no-same-permissions
+          printf '%s  %s\n' a88e4acb862ce365fc3053e6cad4aa4f238c3cea01d61e584f5466f2d70cbd99 cryptography-51.0.1/Cargo.lock > report/cargo-lock.sha256
+          sha256sum --strict -c report/cargo-lock.sha256
+          CARGO_NET_OFFLINE=false cargo fetch --locked --manifest-path cryptography-51.0.1/Cargo.toml
+          sha256sum --strict -c report/cargo-lock.sha256
+          "$py" - <<'PYTHON'
+          import hashlib
+          import json
+          import pathlib
+          import re
+          import shutil
+          import tomllib
+          
+          root = pathlib.Path.cwd()
+          lock = root / "cryptography-51.0.1/Cargo.lock"
+          lock_bytes = lock.read_bytes()
+          expected = {}
+          for package in tomllib.loads(lock_bytes.decode("utf-8"))["package"]:
+              if "source" not in package:
+                  continue  # Workspace members are retained in the verified sdist.
+              name, version = package["name"], package["version"]
+              digest = package.get("checksum", "")
+              if (package["source"] != "registry+https://github.com/rust-lang/crates.io-index"
+                      or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name)
+                      or not re.fullmatch(r"[0-9][0-9A-Za-z.+-]*", version)
+                      or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+                  raise ValueError("Unsupported or unpinned Cargo source")
+              filename = f"{name}-{version}.crate"
+              if filename in expected:
+                  raise ValueError("Duplicate locked crate")
+              expected[filename] = digest
+          if not expected:
+              raise ValueError("Missing locked registry sources")
+          actual = {}
+          cache = root / "cargo-home/registry/cache"
+          for path in cache.glob("*/*.crate"):
+              if (path.is_symlink() or path.parent.is_symlink() or not path.is_file()
+                      or path.name in actual or not 0 < path.stat().st_size <= 64 * 1024 * 1024):
+                  raise ValueError("Unsafe or duplicate cached crate")
+              actual[path.name] = path
+          if set(actual) != set(expected):
+              raise ValueError("Cargo cache does not exactly cover locked registry sources")
+          for name, digest in expected.items():
+              with actual[name].open("rb") as stream:
+                  if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                      raise ValueError("Locked crate digest mismatch: " + name)
+          output = root / "report/rust-source-custody"
+          output.mkdir(mode=0o700)
+          (output / "Cargo.lock").write_bytes(lock_bytes)
+          for name, digest in sorted(expected.items()):
+              with actual[name].open("rb") as source, (output / name).open("xb") as dest:
+                  shutil.copyfileobj(source, dest)
+              with (output / name).open("rb") as stream:
+                  if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                      raise ValueError("Retained crate digest mismatch: " + name)
+          receipt = {"schema": 1, "cargo_lock_sha256": hashlib.sha256(lock_bytes).hexdigest(),
+                     "registry_archives_sha256": dict(sorted(expected.items())),
+                     "commercial_release_authorized": False}
+          (output / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+          print(f"Retained and verified {len(expected)} locked registry source archives")
+          PYTHON
+          export CARGO_NET_OFFLINE=true
           OPENSSL_DIR="$work/openssl" OPENSSL_STATIC=1 \
             "$py" -m pip wheel --disable-pip-version-check --no-cache-dir --no-build-isolation --no-deps --no-index \
-              --wheel-dir "$work/wheels" cryptography-50.0.2.tar.gz
+              --wheel-dir "$work/wheels" "$work/cryptography-51.0.1"
+          sha256sum --strict -c report/cargo-lock.sha256
           shopt -s nullglob
-          wheels=("$work"/wheels/cryptography-50.0.2-*.whl)
+          wheels=("$work"/wheels/cryptography-51.0.1-*.whl)
           test "${#wheels[@]}" -eq 1
           sha256sum "${wheels[0]}" | sed "s|$work/||" > report/experimental-wheel-checksum.txt
       - name: Acquire and verify upstream source and build inputs
@@ -122,21 +188,24 @@ jobs:
           curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 180 \
             https://download.postgresql.org/pub/source/v16.16/postgresql-16.16.tar.bz2 -o postgresql-16.16.tar.bz2
           curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 60 \
-            https://files.pythonhosted.org/packages/58/53/bf15aa48cd6f0ad0039b9f48681d2e76e8564d413af47b13fab50dd03555/psycopg_c-3.3.6.tar.gz -o psycopg_c-3.3.6.tar.gz
+            https://files.pythonhosted.org/packages/fe/00/4f16c92d5f4779a39a8dbae36f07f152f5429f74a931e42ea5791d7ec6fc/psycopg_c-3.3.10.tar.gz -o psycopg_c-3.3.10.tar.gz
           printf '%s  %s\n' \
             809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03 openssl-3.5.10.tar.gz \
-            29c568426ad61c1b702c7d73505c43ca2c9fc5d97a8431d8d9049e731e319ff8 psycopg_c-3.3.6.tar.gz \
+            6591572660e5e7d34bfc8eacad1886414feed3d11ba6e5fb9a6278e1ffc4ee3c psycopg_c-3.3.10.tar.gz \
             > report/source-checksums.txt
+          curl --fail --location --silent --show-error --proto '=https' --retry 2 --max-time 180 \
+            https://download.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.bz2 -o postgresql-18.7.tar.bz2
           printf '%s  %s\n' 9d5cd8633043b75740d5d59749c6b7365e6aeb53c47098b1a5e80bb18f87881a postgresql-16.16.tar.bz2 >> report/source-checksums.txt
+          printf '%s  %s\n' 441dfae4280cae3e0425e5f876f80559fb0731c140f1aae22b3e5a54d0411bfd postgresql-18.7.tar.bz2 >> report/source-checksums.txt
           sha256sum --strict -c report/source-checksums.txt
           { cat /etc/os-release; uname -m; python --version; gcc --version; make --version; } > report/build-environment.txt
           cat > report/build-requirements.txt <<'EOF'
-          setuptools==83.0.0 --hash=sha256:29b23c360f22f414dc7336bb39178cc7bcbf6021ed2733cde173f09dba19abb3
+          setuptools==84.1.0 --hash=sha256:5231689c6ac8156cd155cfb98c3fd6fb252c3e7e9bd3d78b64d3c55f132624c9
           wheel==0.48.0 --hash=sha256:3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab
           packaging==26.2 --hash=sha256:5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e
           EOF
           cat > report/driver-requirements.txt <<'EOF'
-          psycopg==3.3.6 --hash=sha256:a1db9f7148b06a28606767efaca51fa6f9398c5c0a3810519be69d7000bdb631
+          psycopg==3.3.10 --hash=sha256:a0c6910e905c0bf28ece8a5c6374ecacdb21c32938dc376090add4b59b433440
           typing-extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
           EOF
       - name: Build OpenSSL in a temporary private prefix
@@ -232,7 +301,7 @@ jobs:
           LDFLAGS="-L$work/openssl/lib -Wl,-rpath,$work/openssl/lib" \
           PKG_CONFIG_PATH="$work/openssl/lib/pkgconfig" \
           LD_LIBRARY_PATH="$work/openssl/lib" \
-            ./configure --prefix="$work/pgsql" --with-ssl=openssl --without-icu --without-readline || {
+            ./configure --prefix="$work/pgsql" --with-ssl=openssl --without-icu --without-readline --without-gssapi --without-ldap --without-pam || {
               cp config.log "$work/report/postgresql-config.log"
               exit 1
             }
@@ -242,10 +311,41 @@ jobs:
           "$work/pgsql/bin/pg_config" --version > "$work/report/postgresql-version.txt"
           "$work/pgsql/bin/pg_config" --configure > "$work/report/postgresql-configure.txt"
           grep -qx 'PostgreSQL 16.16' "$work/report/postgresql-version.txt"
-          ldd "$work/pgsql/lib/libpq.so.5" > "$work/report/libpq-linkage.txt"
+      - name: Build separate PostgreSQL 18.7 TLS client without optional GSSAPI or LDAP
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jireh-libpq-evidence"
+          cd "$work"
+          sha256sum --strict -c report/source-checksums.txt
+          tar -xjf postgresql-18.7.tar.bz2 --no-same-owner --no-same-permissions
+          cd postgresql-18.7
+          CPPFLAGS="-I$work/openssl/include" \
+          LDFLAGS="-L$work/openssl/lib -Wl,-rpath,$work/openssl/lib" \
+          PKG_CONFIG_PATH="$work/openssl/lib/pkgconfig" \
+          LD_LIBRARY_PATH="$work/openssl/lib" \
+            ./configure --prefix="$work/pgsql-client" --with-ssl=openssl --without-icu --without-readline --without-gssapi --without-ldap --without-pam
+          make -j "$(nproc)" -C src/interfaces/libpq
+          make -j "$(nproc)" -C src/bin/pg_config
+          make -j "$(nproc)" -C src/include
+          make -C src/interfaces/libpq install
+          make -C src/bin/pg_config install
+          make -C src/include install
+          export LD_LIBRARY_PATH="$work/pgsql-client/lib:$work/openssl/lib"
+          "$work/pgsql-client/bin/pg_config" --version > "$work/report/libpq-version.txt"
+          grep -qx 'PostgreSQL 18.7' "$work/report/libpq-version.txt"
+          "$work/pgsql-client/bin/pg_config" --configure > "$work/report/libpq-configure.txt"
+          ldd "$work/pgsql-client/lib/libpq.so.5" > "$work/report/libpq-linkage.txt"
+          readelf -d "$work/pgsql-client/lib/libpq.so.5" > "$work/report/libpq-dynamic.txt"
           grep -F "=> $work/openssl/lib/libssl.so.3 " "$work/report/libpq-linkage.txt"
           grep -F "=> $work/openssl/lib/libcrypto.so.3 " "$work/report/libpq-linkage.txt"
-          sha256sum "$work/pgsql/lib/libpq.so.5" "$work/openssl/lib/libssl.so.3" "$work/openssl/lib/libcrypto.so.3" > "$work/report/native-checksums.txt"
+          if grep -Ei 'not found|lib(gssapi|krb5|k5crypto|gssrpc|kadm5|kdb5|ldap|lber|sasl2|com_err|keyutils|pam)' "$work/report/libpq-linkage.txt" "$work/report/libpq-dynamic.txt"; then
+            echo "Unexpected or unresolved client native dependency" >&2
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+          sha256sum "$work/pgsql-client/lib/libpq.so.5" "$work/openssl/lib/libssl.so.3" "$work/openssl/lib/libcrypto.so.3" > "$work/report/native-checksums.txt"
       - name: Build existing Psycopg C driver against the isolated client
         shell: bash
         run: |
@@ -255,12 +355,12 @@ jobs:
           python -m venv build-venv
           py="$work/build-venv/bin/python"
           "$py" -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r report/build-requirements.txt
-          export PATH="$work/build-venv/bin:$work/pgsql/bin:$PATH"
-          export LD_LIBRARY_PATH="$work/pgsql/lib:$work/openssl/lib"
-          test "$(command -v pg_config)" = "$work/pgsql/bin/pg_config"
-          "$py" -m pip wheel --disable-pip-version-check --no-build-isolation --no-deps --no-index --wheel-dir wheels psycopg_c-3.3.6.tar.gz
+          export PATH="$work/build-venv/bin:$work/pgsql-client/bin:$PATH"
+          export LD_LIBRARY_PATH="$work/pgsql-client/lib:$work/openssl/lib"
+          test "$(command -v pg_config)" = "$work/pgsql-client/bin/pg_config"
+          "$py" -m pip wheel --disable-pip-version-check --no-build-isolation --no-deps --no-index --wheel-dir wheels psycopg_c-3.3.10.tar.gz
           shopt -s nullglob
-          wheels=(wheels/psycopg_c-3.3.6-*.whl)
+          wheels=(wheels/psycopg_c-3.3.10-*.whl)
           test "${#wheels[@]}" -eq 1
           sha256sum "${wheels[0]}" > report/local-driver-wheel-checksum.txt
           python -m venv probe-venv
@@ -305,23 +405,23 @@ jobs:
               files = list(directory.glob(pattern))
               assert len(files) == 1, files
               return files[0]
-          cw = single(crypto / "wheels", "cryptography-50.0.2-*.whl")
-          pw = single(work / "wheels", "psycopg_c-3.3.6-*.whl")
+          cw = single(crypto / "wheels", "cryptography-51.0.1-*.whl")
+          pw = single(work / "wheels", "psycopg_c-3.3.10-*.whl")
           for wheel in (cw, pw):
               shutil.copyfile(wheel, work / "combined-wheelhouse" / wheel.name)
           core = (root / "requirements.txt").read_text()
-          assert core.count("psycopg[binary]==3.3.6") == 1
-          core = core.replace("psycopg[binary]==3.3.6", "psycopg==3.3.6")
-          core, removed = re.subn(r"(?m)^psycopg-binary==3\.3\.6(?:[^\n]*\\\n)*[^\n]*\n", "", core)
+          assert core.count("psycopg[binary]==3.3.10") == 1
+          core = core.replace("psycopg[binary]==3.3.10", "psycopg==3.3.10")
+          core, removed = re.subn(r"(?m)^psycopg-binary==3\.3\.10(?:[^\n]*\\\n)*[^\n]*\n", "", core)
           assert removed == 1 and "psycopg-binary==" not in core
           extra = (root / "requirements-webauthn-ci.txt").read_text()
-          old = "cryptography==50.0.2 --hash=sha256:4061c0079120205fb760c58acab6443e217307dcf05e3702cf970e0689972856"
+          old = "cryptography==51.0.1 --hash=sha256:da039a0be9bf0d9f45d9993dc73335791f254049fb0acedf83b8af86d6dd99d4"
           assert extra.count(old) == 1
           downloads = core + "\n" + extra.replace(old, "")
           (work / "download-lock.txt").write_text(downloads)
           final = downloads + "\n"
-          final += "cryptography==50.0.2 --hash=sha256:" + hashlib.sha256(cw.read_bytes()).hexdigest() + "\n"
-          final += "psycopg-c==3.3.6 --hash=sha256:" + hashlib.sha256(pw.read_bytes()).hexdigest() + "\n"
+          final += "cryptography==51.0.1 --hash=sha256:" + hashlib.sha256(cw.read_bytes()).hexdigest() + "\n"
+          final += "psycopg-c==3.3.10 --hash=sha256:" + hashlib.sha256(pw.read_bytes()).hexdigest() + "\n"
           (work / "report/combined-experimental-lock.txt").write_text(final)
           (work / "report/combined-source-sha.txt").write_text(os.environ["SOURCE_SHA"] + "\n")
           PY
@@ -338,7 +438,7 @@ jobs:
           umask 077
           work="$RUNNER_TEMP/jireh-libpq-evidence"
           cd "$work"
-          export LD_LIBRARY_PATH="$work/pgsql/lib:$work/openssl/lib"
+          export LD_LIBRARY_PATH="$work/pgsql-client/lib:$work/openssl/lib"
           export PSYCOPG_IMPL=c
           python - <<'PY'
           import pathlib
@@ -382,13 +482,13 @@ jobs:
           from psycopg import pq
 
           root = pathlib.Path.cwd()
-          assert psycopg.__version__ == "3.3.6"
+          assert psycopg.__version__ == "3.3.10"
           assert pq.__impl__ == "c"
-          assert pq.version() == 160016, pq.version()
+          assert pq.version() == 180007, pq.version()
           assert importlib.util.find_spec("psycopg_binary") is None
           assert ssl.OPENSSL_VERSION.startswith("OpenSSL 3.5.10 "), ssl.OPENSSL_VERSION
-          assert cryptography.__version__ == "50.0.2"
-          assert backend.openssl_version_text().startswith("OpenSSL 4.0.4 "), backend.openssl_version_text()
+          assert cryptography.__version__ == "51.0.1"
+          assert backend.openssl_version_text().startswith("OpenSSL 4.1.1 "), backend.openssl_version_text()
           cipher = AESGCM(AESGCM.generate_key(bit_length=256))
           nonce = b"fictional-12"
           plaintext = b"synthetic combined runtime test"
@@ -425,10 +525,11 @@ jobs:
               except psycopg.OperationalError:
                   pass
           maps = pathlib.Path("/proc/self/maps").read_text()
+          assert not re.search(r"/lib(?:gssapi|krb5|k5crypto|gssrpc|kadm5|kdb5|ldap|lber|sasl2|com_err|keyutils|pam)[^\s/]*\.so(?:\.\S+)?", maps, re.I), "Unexpected optional native library loaded"
           observed = {str(pathlib.Path(line.split()[-1]).resolve()) for line in maps.splitlines()
                       if re.search(r"/lib(?:pq|ssl|crypto)\.so(?:\.\S+)?$", line.split()[-1])}
           expected_libs = {str((root / path).resolve()) for path in
-                           ("pgsql/lib/libpq.so.5", "openssl/lib/libssl.so.3", "openssl/lib/libcrypto.so.3")}
+                           ("pgsql-client/lib/libpq.so.5", "openssl/lib/libssl.so.3", "openssl/lib/libcrypto.so.3")}
           assert observed == expected_libs, (observed, expected_libs)
           report = {"purpose": "combined native runtime feasibility, not a deployable build",
                     "source_commit": os.environ["SOURCE_SHA"],
@@ -477,12 +578,13 @@ jobs:
           cp -r "$work/combined-wheelhouse" "$pkg/wheels"
           cp "$work/report/combined-experimental-lock.txt" "$pkg/requirements-candidate.txt"
           mkdir "$pkg/native" "$pkg/notices"
-          install -m 644 "$work/pgsql/lib/libpq.so.5" "$pkg/native/libpq.so.5"
+          install -m 644 "$work/pgsql-client/lib/libpq.so.5" "$pkg/native/libpq.so.5"
           install -m 644 "$work/openssl/lib/libssl.so.3" "$pkg/native/libssl.so.3"
           install -m 644 "$work/openssl/lib/libcrypto.so.3" "$pkg/native/libcrypto.so.3"
           cp "$work/openssl-3.5.10/LICENSE.txt" "$pkg/notices/openssl-3.5.10-LICENSE.txt"
-          cp "$crypto/openssl-4.0.4/LICENSE.txt" "$pkg/notices/openssl-4.0.4-LICENSE.txt"
+          cp "$crypto/openssl-4.1.1/LICENSE.txt" "$pkg/notices/openssl-4.1.1-LICENSE.txt"
           cp "$work/postgresql-16.16/COPYRIGHT" "$pkg/notices/postgresql-16.16-COPYRIGHT"
+          cp "$work/postgresql-18.7/COPYRIGHT" "$pkg/notices/postgresql-18.7-COPYRIGHT"
           printf '%s\n' 'EXPERIMENTAL FICTIONAL ACCEPTANCE ONLY. NOT AUTHORIZED FOR DISTRIBUTION.' \
             'Use only the candidate lock and extracted native library directory.' \
             'Do not use the historical embedded application requirements for this alternate configuration.' \
@@ -565,12 +667,14 @@ jobs:
           root = pathlib.Path.cwd()
           manifest = json.loads((root / "candidate-manifest.json").read_text())
           assert ssl.OPENSSL_VERSION.startswith("OpenSSL 3.5.10 "), ssl.OPENSSL_VERSION
-          assert cryptography.__version__ == "50.0.2"
-          assert backend.openssl_version_text().startswith("OpenSSL 4.0.4 ")
-          assert psycopg.__version__ == "3.3.6" and pq.__impl__ == "c" and pq.version() == 160016
+          assert cryptography.__version__ == "51.0.1"
+          assert backend.openssl_version_text().startswith("OpenSSL 4.1.1 ")
+          assert psycopg.__version__ == "3.3.10" and pq.__impl__ == "c" and pq.version() == 180007
           assert importlib.util.find_spec("psycopg_binary") is None
+          maps = pathlib.Path("/proc/self/maps").read_text()
+          assert not re.search(r"/lib(?:gssapi|krb5|k5crypto|gssrpc|kadm5|kdb5|ldap|lber|sasl2|com_err|keyutils|pam)[^\s/]*\.so(?:\.\S+)?", maps, re.I), "Unexpected optional native library loaded"
           expected = {str((root / "native" / name).resolve()) for name in manifest["native_sha256"]}
-          observed = {str(pathlib.Path(line.split()[-1]).resolve()) for line in pathlib.Path("/proc/self/maps").read_text().splitlines()
+          observed = {str(pathlib.Path(line.split()[-1]).resolve()) for line in maps.splitlines()
                       if re.search(r"/lib(?:pq|ssl|crypto)\.so(?:\.\S+)?$", line.split()[-1])}
           assert observed == expected, (observed, expected)
           for name, sha in manifest["native_sha256"].items():
@@ -665,5 +769,12 @@ jobs:
           path: |
             ${{ runner.temp }}/jireh-libpq-evidence/report/
             ${{ runner.temp }}/jireh-native-evidence/report/
+            ${{ runner.temp }}/jireh-native-evidence/openssl-4.1.1.tar.gz
+            ${{ runner.temp }}/jireh-native-evidence/cryptography-51.0.1.tar.gz
+            ${{ runner.temp }}/jireh-native-evidence/build-requirements.txt
+            ${{ runner.temp }}/jireh-libpq-evidence/openssl-3.5.10.tar.gz
+            ${{ runner.temp }}/jireh-libpq-evidence/postgresql-16.16.tar.bz2
+            ${{ runner.temp }}/jireh-libpq-evidence/postgresql-18.7.tar.bz2
+            ${{ runner.temp }}/jireh-libpq-evidence/psycopg_c-3.3.10.tar.gz
           retention-days: 7
           if-no-files-found: error
