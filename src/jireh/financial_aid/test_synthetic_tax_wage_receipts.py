@@ -1,6 +1,7 @@
 """Durable fictional tax wage review receipts, integrity and replay."""
 from contextlib import ExitStack, contextmanager
 from datetime import timedelta
+from hashlib import sha256
 from unittest import skipUnless
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -20,7 +21,8 @@ from jireh.schools.test_restricted_redemption import RestrictedPostgresLoginMixi
 from .models import SyntheticTaxWageReview, SyntheticSubmittedAssessment, SyntheticStudentAidDecision
 from .synthetic_document_views import _backend
 from .synthetic_tax_wage_documents import (
-    _review_case, build_durable_tax_pack_admission, store_fictional_tax_wage_document,
+    _review_case, build_durable_tax_pack_admission, read_submitted_tax_document,
+    store_fictional_tax_wage_document,
 )
 from .synthetic_tax_wage_receipts import (
     _receipt, read_current_tax_wage_review, read_submitted_tax_review_panel, record_submitted_tax_wage_review,
@@ -42,6 +44,25 @@ class SyntheticTaxWageReceiptTests(TaxWageDocumentFixture, TestCase):
     def read_receipt(self, receipt, **changes):
         return read_current_tax_wage_review(**(self.director_scope | {
             "source_version": 1, "receipt_id": receipt.receipt_id} | changes))
+
+    def test_document_read_uses_admitted_evidence_without_startup_pack(self):
+        scope = self.director_scope | {"source_version": 1}
+        for row in self.tax_rows:
+            self.assertEqual(sha256(read_submitted_tax_document(**scope,
+                document_id=row.pk)).hexdigest(), row.sha256)
+        module = "jireh.financial_aid.synthetic_tax_wage_documents."
+        with patch(module + "durable_scope_mode", return_value=True), patch(
+                module + "financial_school_allowed", return_value=True), patch(
+                module + "_durable_case_pack", return_value=self.pack), patch(
+                module + "_configured_pack", side_effect=Http404):
+            for row in self.tax_rows:
+                self.assertEqual(sha256(read_submitted_tax_document(**scope,
+                    document_id=row.pk)).hexdigest(), row.sha256)
+            with self.assertRaises(Http404):
+                read_submitted_tax_document(**scope, document_id=uuid4())
+            with patch.object(_backend(), "get", return_value=b"wrong"), self.assertRaisesRegex(
+                    TaxWageReconciliationError, "^tax_wage_document_integrity_failed$"):
+                read_submitted_tax_document(**scope, document_id=self.tax_rows[0].pk)
 
     def test_receipt_is_encrypted_idempotent_and_does_not_authorize_awards(self):
         first = self.record_review()
@@ -396,6 +417,12 @@ class DurableTaxReviewPostgresTests(DurableTaxReviewFixture, TransactionTestCase
 
         with self.actual_customer(self.config, self.backend):
             original = self.read_case()
+            for form in original.forms:
+                self.assertEqual(sha256(read_submitted_tax_document(**self.director_scope,
+                    source_version=1, document_id=form.source.document_id)).hexdigest(),
+                    form.source.document_sha256)
+            with self.assertRaises(Http404):
+                read_submitted_tax_document(**self.director_scope, source_version=1, document_id=uuid4())
             first = self.record_current(1, original.review_digest)
             self.assertEqual(read_current_tax_wage_review(**self.director_scope,
                 source_version=1, receipt_id=first.receipt_id), first)
@@ -407,6 +434,10 @@ class DurableTaxReviewPostgresTests(DurableTaxReviewFixture, TransactionTestCase
             with self.assertRaisesRegex(TaxWageReconciliationError, "tax_wage_source_changed"):
                 self.read_case()
             current = self.read_case(source_version=2)
+            for form in current.forms:
+                self.assertEqual(sha256(read_submitted_tax_document(**self.director_scope,
+                    source_version=2, document_id=form.source.document_id)).hexdigest(),
+                    form.source.document_sha256)
             self.assertEqual(original.scope.submission_id, current.scope.submission_id)
             self.assertEqual(original.forms[0].source.document_id, current.forms[0].source.document_id)
             self.assertNotEqual(original.scope.submission_sha256, current.scope.submission_sha256)
@@ -421,6 +452,9 @@ class DurableTaxReviewPostgresTests(DurableTaxReviewFixture, TransactionTestCase
         with self.actual_customer(self.config, self.backend):
             with self.assertRaises(Http404):
                 self.read_case(source_version=2)
+            with self.assertRaises(Http404):
+                read_submitted_tax_document(**self.director_scope, source_version=2,
+                    document_id=current.forms[0].source.document_id)
         with self.customer_connection() as customer, customer.cursor() as cursor, self.assertRaises(CheckViolation):
             cursor.execute("SELECT public.jireh_restricted_tax_review_read_v1(%s,%s,%s,%s)",
                 [self.director_scope["user"].pk, self.original.pk, self.policy_record.pk, current.review_digest])

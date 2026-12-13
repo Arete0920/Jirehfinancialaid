@@ -652,8 +652,22 @@ def read_submitted_tax_document(*, document_id, **scope):
     admitted = next((form.source for form in case.forms if form.source.document_id == document_id), None)
     if admitted is None:
         raise Http404()
-    # _review_case has authenticated these exact bytes against encrypted storage.
-    return next(form.data for form in _forms(_configured_pack()) if form.logical_form_id == admitted.logical_form_id)
+    # Re-read only the exact scoped document authenticated by _review_case.
+    # Durable admissions deliberately have no startup fixture pack.
+    from .synthetic_document_views import PrivateDocumentStorageError, _backend
+
+    stored = FinancialDocument.objects.select_for_update().filter(
+        pk=admitted.document_id, application_id=case.scope.application_id,
+        school_id=case.scope.school_id, household_id=case.scope.household_id,
+        state=FinancialDocument.STATE_ACTIVE, category=CATEGORY,
+        version=admitted.document_revision, sha256=admitted.document_sha256,
+        detected_media_type="application/pdf").first()
+    if stored is None:
+        _deny("tax_wage_document_integrity_failed")
+    try:
+        return _verified_document_content(_backend(), stored.object_key, stored.byte_count, stored.sha256)
+    except (DocumentLifecycleError, PrivateDocumentStorageError, OSError):
+        _deny("tax_wage_document_integrity_failed")
 
 
 @transaction.atomic
