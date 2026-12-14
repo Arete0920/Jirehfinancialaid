@@ -161,6 +161,10 @@ OPERATOR = {
 }
 
 JOURNAL_OWNER = {
+    "financial_aid_syntheticinformationrequestevent": _write(
+        insert="id created_at updated_at submission_id actor_user_id grant_epoch request_id action_id revision stage "
+               "source_version source_digest payload_ciphertext director_grant_id household_grant_id",
+        purpose="Read and append scoped fictional information request events."),
     "financial_aid_syntheticdirectorawardsessionevent": _write(
         insert="id created_at updated_at action_id session_id revision stage payload_ciphertext academic_year_id actor_grant_id actor_user_id school_id",
         purpose="Scoped fictional director cycle reads and immutable event append."),
@@ -282,6 +286,8 @@ JOURNAL_OWNER = {
 ROLE_GRANTS = {"customer": CUSTOMER, "operator": OPERATOR, "journal_owner": JOURNAL_OWNER}
 
 OPERATION_SIGNATURES = (
+    "public.jireh_restricted_information_request_read_v1(integer,uuid,uuid,timestamp with time zone,uuid,text,text)",
+    "public.jireh_restricted_information_request_append_v1(integer,uuid,uuid,timestamp with time zone,uuid,text,uuid,uuid,integer,text,integer,text,bytea)",
     "public.jireh_restricted_director_session_read_v1(integer,uuid,uuid,uuid,uuid,text,uuid,integer)",
     "public.jireh_restricted_director_session_append_v1(integer,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,bytea)",
     "public.jireh_restricted_tax_review_read_v1(integer,uuid,uuid,text)",

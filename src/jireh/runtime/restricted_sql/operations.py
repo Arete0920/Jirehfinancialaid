@@ -2119,6 +2119,102 @@ END;
 """),
 ))
 
+_INFORMATION_SCOPE = (
+    ("p_actor_id", "integer"), ("p_submission_id", "uuid"), ("p_grant_id", "uuid"),
+    ("p_epoch", T), ("p_request_id", "uuid"), ("p_role", "text"),
+)
+_INFORMATION_AUTHORITY = """
+    IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Information request scope unavailable';
+    END IF;
+    SELECT app.school_id, app.household_id INTO v_school, v_household
+        FROM public.financial_aid_syntheticfinalsubmission f
+        JOIN public.financial_aid_aidapplication app ON app.id=f.application_id
+        WHERE f.id=p_submission_id;
+    PERFORM 1 FROM public.schools_school WHERE id=v_school AND is_active FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Information request scope unavailable';
+    END IF;
+    IF p_role='FAMILY' THEN
+        PERFORM 1 FROM public.schools_householdaccess g JOIN public.auth_user u ON u.id=g.user_id
+            WHERE g.id=p_grant_id AND u.id=p_actor_id AND g.updated_at=p_epoch FOR UPDATE OF g,u;
+        IF NOT FOUND OR public.jireh_amendment_family(p_submission_id,p_grant_id,p_actor_id,
+                p_epoch,pg_catalog.clock_timestamp()) IS DISTINCT FROM true THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Information request authority unavailable';
+        END IF;
+    ELSIF p_role='DIRECTOR' THEN
+        IF public.jireh_restricted_lock_authority_v1(p_actor_id,v_school,'AMENDMENT_REVIEW') IS DISTINCT FROM true
+           OR public.jireh_amendment_reviewer(p_submission_id,p_grant_id,p_actor_id) IS DISTINCT FROM true
+           OR NOT EXISTS (SELECT 1 FROM public.schools_schoolstaffaccess WHERE id=p_grant_id AND updated_at=p_epoch)
+           OR EXISTS (SELECT 1 FROM public.schools_householdaccess
+                      WHERE user_id=p_actor_id AND household_id=v_household AND is_active)
+           OR EXISTS (SELECT 1 FROM public.financial_aid_syntheticfinalsubmission
+                      WHERE id=p_submission_id AND actor_user_id=p_actor_id) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Information request authority unavailable';
+        END IF;
+    ELSE
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Information request authority unavailable';
+    END IF;
+    PERFORM public.jireh_amendment_scope(p_submission_id,false);
+"""
+
+OPERATIONS.extend((
+    operation("information_request_read", (*_INFORMATION_SCOPE, ("p_mode", "text")), """
+DECLARE v_school uuid; v_household uuid; v_events jsonb;
+BEGIN
+""" + _INFORMATION_AUTHORITY + """
+    IF p_mode='list' THEN
+        SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('request_id',request_id,'stage',stage)
+                                    ORDER BY created_at DESC,request_id) INTO v_events
+        FROM (
+            SELECT * FROM (
+                SELECT DISTINCT ON (request_id) request_id, stage, created_at
+                FROM public.financial_aid_syntheticinformationrequestevent
+                WHERE submission_id=p_submission_id AND (p_role='DIRECTOR' OR stage<>'DRAFT')
+                ORDER BY request_id,revision DESC
+            ) latest ORDER BY created_at DESC,request_id LIMIT 25
+        ) recent;
+        RETURN pg_catalog.jsonb_build_object('receipt',
+            pg_catalog.jsonb_build_object('requests',COALESCE(v_events,'[]'::jsonb)));
+    ELSIF p_mode IS DISTINCT FROM 'history' THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Information request lookup unavailable';
+    END IF;
+    SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+        'id', id, 'action_id', action_id, 'stage', stage, 'actor_user_id', actor_user_id,
+        'revision', revision, 'source_version', source_version, 'source_digest', source_digest,
+        'grant_epoch', grant_epoch, 'director_grant_id', director_grant_id,
+        'household_grant_id', household_grant_id, 'ciphertext', pg_catalog.encode(payload_ciphertext,'hex'))
+        ORDER BY revision) INTO v_events
+    FROM public.financial_aid_syntheticinformationrequestevent
+    WHERE submission_id=p_submission_id AND request_id=p_request_id
+      AND (p_role='DIRECTOR' OR EXISTS (
+        SELECT 1 FROM public.financial_aid_syntheticinformationrequestevent
+        WHERE submission_id=p_submission_id AND request_id=p_request_id AND stage='PUBLISH'));
+    RETURN pg_catalog.jsonb_build_object('receipt',
+        pg_catalog.jsonb_build_object('events',COALESCE(v_events,'[]'::jsonb)));
+END;
+""", result_type="jsonb"),
+    operation("information_request_append", (*_INFORMATION_SCOPE, ("p_event_id", "uuid"),
+        ("p_action_id", "uuid"), ("p_revision", "integer"), ("p_stage", "text"),
+        ("p_source_version", "integer"), ("p_source_digest", "text"), ("p_payload", "bytea")), """
+DECLARE v_school uuid; v_household uuid; v_now timestamptz;
+BEGIN
+""" + _INFORMATION_AUTHORITY + """
+    IF p_role IS DISTINCT FROM (CASE WHEN p_stage='RESPOND' THEN 'FAMILY' ELSE 'DIRECTOR' END) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Information request authority unavailable';
+    END IF;
+    v_now := pg_catalog.clock_timestamp();
+    INSERT INTO public.financial_aid_syntheticinformationrequestevent
+        (id,created_at,updated_at,submission_id,actor_user_id,grant_epoch,request_id,action_id,
+         revision,stage,source_version,source_digest,payload_ciphertext,director_grant_id,household_grant_id)
+    VALUES (p_event_id,v_now,v_now,p_submission_id,p_actor_id,p_epoch,p_request_id,p_action_id,
+            p_revision,p_stage,p_source_version,p_source_digest,p_payload,
+            CASE WHEN p_role='DIRECTOR' THEN p_grant_id END, CASE WHEN p_role='FAMILY' THEN p_grant_id END);
+    RETURN p_event_id;
+END;
+"""),
+))
+
 # The dedicated runtime login is identifiable by PostgreSQL SESSION_USER.
 # Configuration, SET ROLE and application-provided flags cannot opt it out.
 # Existing fixture logins retain the reviewed legacy transition semantics.
@@ -2140,6 +2236,8 @@ _DURABLE_APPLICATION_OPERATIONS = frozenset((
     "private_contributor_reconciliation_current",
 ))
 _DURABLE_SUBMISSION_OPERATIONS = frozenset((
+    "information_request_read",
+    "information_request_append",
     "amend_collect",
     "amend_propose",
     "amend_correct",

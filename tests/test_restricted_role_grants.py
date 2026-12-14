@@ -199,7 +199,7 @@ class RoleGrantsTests(unittest.TestCase):
                          | {"schools_householdaccess", "schools_schoolinvitationevent", "financial_aid_syntheticresidencereview",
                             "financial_aid_synthetictaxwagereview", "financial_aid_syntheticcontributorevidencereview",
                             "financial_aid_syntheticcontributorevidence", "financial_aid_syntheticcontributorreconciliation",
-                            "financial_aid_syntheticdirectorawardsessionevent"})
+                            "financial_aid_syntheticdirectorawardsessionevent", "financial_aid_syntheticinformationrequestevent"})
         self.assertEqual({table for table, grant in JOURNAL_OWNER.items() if grant.delete}, set())
 
     def test_director_award_events_are_scoped_journal_only(self):
@@ -237,8 +237,8 @@ class RoleGrantsTests(unittest.TestCase):
     def test_operations_are_exact_and_only_customer_gets_execute(self):
         statements = acl_statements(**ROLES)
         execute = [sql for sql in statements if sql.startswith("GRANT EXECUTE")]
-        self.assertEqual(len(execute), 34)
-        self.assertEqual(len(set(OPERATION_SIGNATURES)), 34)
+        self.assertEqual(len(execute), 36)
+        self.assertEqual(len(set(OPERATION_SIGNATURES)), 36)
         self.assertEqual(set(execute), {
             f'GRANT EXECUTE ON FUNCTION {signature} TO "fixture_customer";'
             for signature in OPERATION_SIGNATURES
