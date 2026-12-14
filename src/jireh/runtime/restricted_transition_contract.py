@@ -202,10 +202,12 @@ CORE_TRIGGERS = (
 BASELINE_TRIGGER_SOURCES = (
     (_trigger("financial_aid_fictionalschoolplanrevision", "jireh_school_plan_revision_guard"),
         "src/jireh/financial_aid/migrations/0010_fictional_school_plan_revision.py"),
+    # Migration 0041 replaces these routine bodies without recreating their
+    # triggers. Binding provenance therefore remains with the original DDL.
     (_trigger("financial_aid_syntheticschoolquestionrevision", "jireh_school_question_revision_guard"),
-        "src/jireh/financial_aid/migrations/0041_conditional_school_questions.py"),
+        "src/jireh/financial_aid/migrations/0040_school_question_catalog.py"),
     (_trigger("financial_aid_syntheticapplicationreview", "jireh_syn_review_guard"),
-        "src/jireh/financial_aid/migrations/0041_conditional_school_questions.py"),
+        "src/jireh/financial_aid/migrations/0009_synthetic_application_review.py"),
     (_trigger("financial_aid_syntheticgeographicassessmentadmission", "jireh_geographic_assessment_admission_guard"),
         "src/jireh/financial_aid/migrations/0039_durable_geographic_assessment.py"),
     (_trigger("financial_aid_synthetictaxpackadmission", "jireh_tax_pack_admission_guard"),
