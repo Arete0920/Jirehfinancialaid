@@ -198,8 +198,23 @@ class RoleGrantsTests(unittest.TestCase):
                          (PROTECTED_TABLES - {"financial_aid_syntheticpaymentevent", "financial_aid_syntheticintakewindow"})
                          | {"schools_householdaccess", "schools_schoolinvitationevent", "financial_aid_syntheticresidencereview",
                             "financial_aid_synthetictaxwagereview", "financial_aid_syntheticcontributorevidencereview",
-                            "financial_aid_syntheticcontributorevidence", "financial_aid_syntheticcontributorreconciliation"})
+                            "financial_aid_syntheticcontributorevidence", "financial_aid_syntheticcontributorreconciliation",
+                            "financial_aid_syntheticdirectorawardsessionevent"})
         self.assertEqual({table for table, grant in JOURNAL_OWNER.items() if grant.delete}, set())
+
+    def test_director_award_events_are_scoped_journal_only(self):
+        table = "financial_aid_syntheticdirectorawardsessionevent"
+        self.assertNotIn(table, CUSTOMER)
+        self.assertNotIn(table, OPERATOR)
+        grant = JOURNAL_OWNER[table]
+        self.assertTrue(grant.select)
+        self.assertIn("payload_ciphertext", grant.insert)
+        self.assertFalse(grant.update)
+        self.assertFalse(grant.delete)
+        routine = next(row for row in routines() if row.name == "jireh_director_session_event_guard")
+        self.assertFalse(routine.security_definer)
+        self.assertIn("prior.stage='PREVIEWED' AND NEW.stage='COMMITTED'", routine.body)
+        self.assertIn("prior.stage='COMMITTED' AND NEW.stage='VERIFIED'", routine.body)
 
     def test_session_columns_and_roles_are_isolated(self):
         statements = acl_statements(**ROLES)
@@ -222,8 +237,8 @@ class RoleGrantsTests(unittest.TestCase):
     def test_operations_are_exact_and_only_customer_gets_execute(self):
         statements = acl_statements(**ROLES)
         execute = [sql for sql in statements if sql.startswith("GRANT EXECUTE")]
-        self.assertEqual(len(execute), 32)
-        self.assertEqual(len(set(OPERATION_SIGNATURES)), 32)
+        self.assertEqual(len(execute), 34)
+        self.assertEqual(len(set(OPERATION_SIGNATURES)), 34)
         self.assertEqual(set(execute), {
             f'GRANT EXECUTE ON FUNCTION {signature} TO "fixture_customer";'
             for signature in OPERATION_SIGNATURES

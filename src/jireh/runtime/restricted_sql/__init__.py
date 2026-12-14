@@ -92,6 +92,14 @@ _CATALOG_GUARD_CHANGES = {
 }
 
 
+def _director_session_guard():
+    from ...financial_aid.director_award_guard import GUARD, guard_definition
+
+    source = guard_definition(complete=True)
+    return Routine(GUARD, (), "trigger", source.split("$body$")[1], security_definer=False,
+                   provenance="src/jireh/financial_aid/director_award_guard.py")
+
+
 def routines():
     captured = json.loads(_SNAPSHOT_PATH.read_text(encoding="utf-8"))
     guards = []
@@ -112,7 +120,7 @@ def routines():
             body = body.replace("public.jireh_restricted_private_contributor_hold_v1(NEW.actor_user_id,a.id)",
                                 contributor_unresolved("NEW.actor_user_id", "a.id"))
         guards.append(replace(routine, body=body))
-    result = (*guards, *OPERATIONS)
+    result = (*guards, _director_session_guard(), *OPERATIONS)
     if len({routine.signature for routine in result}) != len(result):
         raise ValueError("Duplicate reviewed routine signature")
     return result
@@ -145,7 +153,7 @@ def installation_statements(*, journal_role):
 
 def manifest():
     """Expected hashes derive from installer source, never pg_proc or a live DB."""
-    from ..restricted_transition_contract import BASELINE_TRIGGER_SOURCES
+    from ..restricted_transition_contract import BASELINE_TRIGGER_SOURCES, DIRECTOR_SESSION_TRIGGER
 
     captured = json.loads(_SNAPSHOT_PATH.read_text(encoding="utf-8"))
     result = {}
@@ -159,7 +167,8 @@ def manifest():
             variadic=False, argument_defaults=0, parallel="u", leakproof=False, planner_support=False,
             provenance=routine.provenance)
     return dict(contract_version=CONTRACT_VERSION, source_head=captured["source_head"],
-        source_files=captured["source_files"], routines=result, triggers=captured["triggers"],
+        source_files=captured["source_files"], routines=result,
+        triggers=[*captured["triggers"], asdict(DIRECTOR_SESSION_TRIGGER) | {"update_columns": []}],
         baseline_trigger_bindings=[dict(asdict(trigger), update_columns=list(trigger.update_columns),
             source_file=path, source_file_sha256=sha256(files("jireh").joinpath(
                 *path.removeprefix("src/jireh/").split("/")).read_bytes()).hexdigest())

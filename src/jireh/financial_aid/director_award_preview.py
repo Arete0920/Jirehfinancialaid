@@ -65,6 +65,7 @@ class DirectorPreviewScope:
     allocation_sha256: str
     budget_cents: int
     allocated_cents: int
+    authority_epoch: str | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -83,6 +84,7 @@ class DirectorStagedAward:
     amount_cents: int
     # Hash of the exact stored encrypted staged evidence containing the rationale.
     reason_ciphertext_sha256: str
+    historical_policy_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -129,6 +131,9 @@ def build_director_award_preview(*, scope, buckets, awards):
     _digest(scope.allocation_sha256)
     _integer(scope.budget_cents)
     _integer(scope.allocated_cents)
+    if scope.authority_epoch is not None and (type(scope.authority_epoch) is not str
+            or fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{6})?\+00:00", scope.authority_epoch) is None):
+        _fail("authority_epoch_invalid")
     if (type(buckets) is not tuple or not buckets
             or any(type(bucket) is not str or bucket not in _BUCKETS for bucket in buckets)
             or len(set(buckets)) != len(buckets)):
@@ -145,6 +150,8 @@ def build_director_award_preview(*, scope, buckets, awards):
             _uuid(getattr(award, name))
         _digest(award.assessment_evidence_sha256)
         _digest(award.reason_ciphertext_sha256)
+        if award.historical_policy_id is not None:
+            _uuid(award.historical_policy_id)
         _integer(award.source_version, minimum=1)
         _integer(award.expected_revision)
         _integer(award.previous_amount_cents)
@@ -168,12 +175,40 @@ def build_director_award_preview(*, scope, buckets, awards):
     if previous_total > scope.allocated_cents:
         _fail("allocation_inconsistent")
     _integer(projected)
-    payload = {"schema": _SCHEMA, "scope": _wire(scope), "buckets": buckets,
-               "awards": [_wire(award) for award in awards],
+    payload = {"schema": _SCHEMA, **director_preview_snapshot(scope, buckets, awards),
                "projected_allocated_cents": projected}
     digest = sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"),
                                ensure_ascii=False, allow_nan=False).encode("utf-8")).hexdigest()
     return DirectorAwardPreview(scope, buckets, awards, projected, digest)
+
+
+def director_preview_snapshot(scope, buckets, awards):
+    wire_awards = []
+    for award in awards:
+        row = _wire(award)
+        if row["historical_policy_id"] is None:
+            del row["historical_policy_id"]
+        wire_awards.append(row)
+    wire_scope = _wire(scope)
+    if wire_scope["authority_epoch"] is None:
+        del wire_scope["authority_epoch"]
+    return {"scope": wire_scope, "buckets": buckets, "awards": wire_awards}
+
+
+def restore_director_award_preview(snapshot):
+    def hydrate(model, data, ids):
+        return model(**{name: UUID(value) if name in ids and value is not None else value
+                        for name, value in data.items()})
+
+    try:
+        scope = hydrate(DirectorPreviewScope, snapshot["scope"],
+                        {"session_id", "school_id", "academic_year_id", "actor_grant_id", "policy_id", "plan_id"})
+        awards = tuple(hydrate(DirectorStagedAward, row,
+            {"action_id", "application_id", "submission_id", "assessment_id", "selection_id",
+             "previous_decision_id", "historical_policy_id"}) for row in snapshot["awards"])
+        return build_director_award_preview(scope=scope, buckets=tuple(snapshot["buckets"]), awards=awards)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        _fail("preview_invalid")
 
 
 def require_current_director_preview(*, saved, current, expected_digest, confirm):
@@ -235,7 +270,7 @@ def verify_director_decision_readback(*, preview, decisions):
                 award.application_id, award.submission_id, award.assessment_id, award.source_version,
                 award.selection_id, award.bucket, award.expected_revision + 1,
                 award.previous_decision_id, award.previous_amount_cents, award.amount_cents,
-                scope.actor_id, scope.actor_grant_id, scope.policy_id):
+                scope.actor_id, scope.actor_grant_id, award.historical_policy_id or scope.policy_id):
             _fail("readback_mismatch")
         result.append(row.decision_id)
     return tuple(result)

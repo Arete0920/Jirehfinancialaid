@@ -1409,6 +1409,71 @@
     ],
     "model": "financial_aid.SyntheticContributorReconciliation"
   },
+  "financial_aid_syntheticdirectorawardsessionevent": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "session_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "school_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "academic_year_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "actor_grant_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "stage",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "payload_ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      }
+    ],
+    "model": "financial_aid.SyntheticDirectorAwardSessionEvent"
+  },
   "financial_aid_syntheticfinalsubmission": {
     "columns": [
       {

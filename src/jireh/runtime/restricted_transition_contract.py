@@ -95,7 +95,15 @@ CORE_OPERATIONS = (
     Operation("jireh_restricted_lock_authority_v1", ("integer", "uuid", "text"), "boolean"),
 )
 
+DIRECTOR_SESSION_TABLE = "financial_aid_syntheticdirectorawardsessionevent"
+
 SUBMITTED_AID_OPERATIONS = (
+    Operation("jireh_restricted_director_session_read_v1",
+        ("integer", "uuid", "uuid", "uuid", "uuid", "text", "uuid", "integer"), "jsonb",
+        protected_tables=(DIRECTOR_SESSION_TABLE,)),
+    Operation("jireh_restricted_director_session_append_v1",
+        ("integer", "uuid", "uuid", "uuid", "uuid", "uuid", "uuid", "integer", "text", "bytea"),
+        protected_tables=(DIRECTOR_SESSION_TABLE,)),
     Operation("jireh_restricted_tax_review_read_v1", ("integer", "uuid", "uuid", "text"), "jsonb",
         protected_tables=("financial_aid_synthetictaxwagereview",)),
     Operation("jireh_restricted_tax_review_append_v1",
@@ -163,7 +171,11 @@ def _trigger(table, routine, *, name=None, trigger_type=31, deferred=False, upda
     return Trigger(table, name or routine, f"{SCHEMA}.{routine}()", trigger_type, deferred, update_columns)
 
 
+DIRECTOR_SESSION_TRIGGER = _trigger(DIRECTOR_SESSION_TABLE, "jireh_director_session_event_guard")
+
+
 CORE_TRIGGERS = (
+    DIRECTOR_SESSION_TRIGGER,
     _trigger("financial_aid_syntheticfinalsubmission", "jireh_final_snapshot_guard"),
     _trigger("financial_aid_syntheticfinalsubmission", "jireh_final_commit_guard", trigger_type=5, deferred=True),
     _trigger("financial_aid_syntheticfinalsubmissionaudit", "jireh_final_audit_guard"),

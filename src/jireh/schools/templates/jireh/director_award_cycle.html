@@ -1,0 +1,84 @@
+<p><a href="{% url 'jireh_workspace_director' school.pk year.pk %}">Back to director workload</a></p>
+{% if mode == "award-cycles" %}
+<h1>Fictional award cycles</h1>
+<p>{{ school.name }} · {{ year.name }}</p>
+<section class="panel" aria-labelledby="recent-award-cycles">
+<h2 id="recent-award-cycles">Recent saved cycles</h2>
+{% if cycles %}
+<ul>{% for saved in cycles %}<li><a href="{% url 'jireh_workspace_award_cycle' school.pk year.pk saved.session_id %}">Open cycle {{ saved.session_id }}</a> · {{ saved.label }}</li>{% endfor %}</ul>
+{% else %}<p>No saved cycles for this school year.</p>{% endif %}
+<form method="post">{% csrf_token %}
+<input type="hidden" name="operation" value="configure"><input type="hidden" name="revision" value="0">
+<input type="hidden" name="action_id" value="{{ action_id }}"><input type="hidden" name="session_id" value="{{ session_id }}">
+<button type="submit">Configure new cycle</button></form>
+</section>
+{% elif mode == "stage-award" %}
+<p><a href="{% url 'jireh_workspace_case' school.pk year.pk application_id %}">Return to application case</a></p>
+<h1>Stage a fictional decision</h1>
+<p>{{ student.first_name }} {{ student.last_name }} · {{ slot.label }}</p>
+{% if available %}
+<section class="panel"><form method="post">{% csrf_token %}{{ form.as_p }}
+<button type="submit">Stage decision</button></form></section>
+{% else %}
+<p>No eligible cycle is ready for this category. <a href="{% url 'jireh_workspace_award_cycles' school.pk year.pk %}">Open award cycles</a> to save its categories.</p>
+{% endif %}
+{% else %}
+<p><a href="{% url 'jireh_workspace_award_cycles' school.pk year.pk %}">All recent award cycles</a></p>
+<h1>Fictional award cycle</h1>
+<p>{{ school.name }} · {{ year.name }}</p>
+<ol aria-label="Award cycle stages">{% for step in stages %}
+<li{% if step.code == cycle.stage %} aria-current="step"{% endif %}>{{ step.label }}</li>
+{% endfor %}</ol>
+<p role="status" id="award-cycle-stage">{{ stage_label }}</p>
+<section class="panel" aria-labelledby="cycle-details">
+<h2 id="cycle-details">Cycle details</h2>
+{% if editable or can_stage or cycle.stage == "COMMITTED" %}
+<form method="post">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ cycle.revision }}">
+<input type="hidden" name="action_id" value="{{ action_id }}"><input type="hidden" name="session_id" value="{{ session_id }}">
+{% if editable %}
+<fieldset><legend>Aid categories</legend>
+{% for bucket in bucket_choices %}<label><input type="checkbox" name="buckets" value="{{ bucket.code }}"{% if bucket.selected %} checked{% endif %}> {{ bucket.label }}</label>{% endfor %}
+</fieldset>
+{% if awards %}<p>Saving categories clears the staged decisions.</p>{% endif %}
+<button type="submit" name="operation" value="buckets">Save categories</button>
+{% endif %}
+{% if can_stage %}
+<p><a href="{% url 'jireh_workspace_director' school.pk year.pk %}?status=SUBMITTED#application-records-heading">Find submitted cases to stage decisions</a></p>
+{% if not awards and cycle.stage == "BUCKETS_SAVED" %}
+<button type="submit" name="operation" value="empty">Stage an empty cycle</button>
+{% endif %}
+{% if cycle.stage != "BUCKETS_SAVED" %}
+<button type="submit" name="operation" value="preview">{% if cycle.preview_digest %}Refresh preview{% else %}Preview cycle{% endif %}</button>
+{% endif %}
+{% endif %}
+{% if cycle.stage == "PREVIEWED" %}
+<input type="hidden" name="digest" value="{{ cycle.preview_digest }}">
+<p>Projected recorded school total <strong>{{ projected }}</strong></p>
+{% if budget %}<p>Pinned annual school budget <strong>{{ budget }}</strong></p>{% endif %}
+<label><input type="checkbox" name="confirm" value="yes"> Confirm this exact fictional preview</label>
+<button type="submit" name="operation" value="commit">Commit cycle</button>
+{% elif cycle.stage == "COMMITTED" %}
+<input type="hidden" name="digest" value="{{ cycle.commit_digest }}">
+<button type="submit" name="operation" value="verify">Verify recorded decisions</button>
+{% endif %}
+</form>
+{% endif %}
+{% if awards %}
+<h3>Decisions in this cycle</h3>
+<div class="table-wrap"><table><thead><tr><th>Application</th><th>Category</th><th>Amount</th>{% if editable %}<th>Action</th>{% endif %}</tr></thead><tbody>
+{% for award in awards %}<tr><td><a href="{% url 'jireh_workspace_case' school.pk year.pk award.application_id %}">Open application {{ award.application_id }}</a></td>
+<td>{{ award.label }}</td><td>{{ award.amount }}</td>
+{% if editable %}<td><form method="post">{% csrf_token %}
+<input type="hidden" name="revision" value="{{ cycle.revision }}"><input type="hidden" name="action_id" value="{{ action_id }}">
+<input type="hidden" name="session_id" value="{{ session_id }}"><input type="hidden" name="award_action_id" value="{{ award.action_id }}">
+<button type="submit" name="operation" value="remove" aria-label="Remove decision {{ forloop.counter }}">Remove decision</button></form></td>{% endif %}
+</tr>{% endfor %}
+</tbody></table></div>
+{% elif cycle.stage == "AWARDS_STAGED" or cycle.preview_digest %}<p>This is an empty cycle with zero decisions.</p>{% endif %}
+{% if cycle.commit_digest %}
+<p>Recorded decisions <strong>{{ cycle.decision_ids|length }}</strong></p>
+<p>Commit receipt <code class="buyer-admin-reference">{{ cycle.commit_digest }}</code></p>
+{% endif %}
+</section>
+{% endif %}

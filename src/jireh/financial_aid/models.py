@@ -1894,17 +1894,15 @@ class SyntheticContributorReconciliation(UUIDStampedModel):
 
 
 class SyntheticDirectorAwardSessionEvent(_SyntheticSubmittedAidRecord):
-    """Immutable pre-commit director session history; no award authority.
-
-    This initial session implementation is confined to disposable synthetic
-    contexts. Restricted customer SQL/ACL admission is a separate requirement.
-    """
+    """Immutable events for a fictional director award cycle."""
 
     CONFIGURED = "CONFIGURED"
     BUCKETS_SAVED = "BUCKETS_SAVED"
     AWARDS_STAGED = "AWARDS_STAGED"
     PREVIEWED = "PREVIEWED"
-    STAGES = (CONFIGURED, BUCKETS_SAVED, AWARDS_STAGED, PREVIEWED)
+    COMMITTED = "COMMITTED"
+    VERIFIED = "VERIFIED"
+    STAGES = (CONFIGURED, BUCKETS_SAVED, AWARDS_STAGED, PREVIEWED, COMMITTED, VERIFIED)
     MAX_CIPHERTEXT_BYTES = 262172
 
     session_id = models.UUIDField()
@@ -1921,7 +1919,7 @@ class SyntheticDirectorAwardSessionEvent(_SyntheticSubmittedAidRecord):
             models.UniqueConstraint(fields=("session_id", "revision"),
                                     name="jireh_dir_session_revision"),
             models.CheckConstraint(condition=Q(revision__gt=0, stage__in=(
-                "CONFIGURED", "BUCKETS_SAVED", "AWARDS_STAGED", "PREVIEWED")),
+                "CONFIGURED", "BUCKETS_SAVED", "AWARDS_STAGED", "PREVIEWED", "COMMITTED", "VERIFIED")),
                 name="jireh_dir_session_stage"),
         ]
 

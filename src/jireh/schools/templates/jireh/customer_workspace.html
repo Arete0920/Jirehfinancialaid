@@ -73,7 +73,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <div class="buyer-admin-layout">
 {% if mode == "director" %}
 <nav class="buyer-nav buyer-admin-nav" aria-label="Director dashboard sections">
-<p class="buyer-admin-nav-title">School workspace</p><a href="#director-draft-activity">Saved workload</a><a href="#application-records-heading">Application queue</a>{% if submitted_aid_summary.visible %}<a href="#submitted-aid-summary-heading">Submitted decision totals</a>{% endif %}{% if fictional_summary %}<a href="#fictional-report-heading">Fictional decision reporting</a>{% endif %}{% if decision_budget %}<a href="#director-budget">Simulated budget</a>{% endif %}{% if school_policy_configurable %}<a href="{% url 'jireh_workspace_school_policy' school.pk year.pk %}">Manage school aid policy</a>{% endif %}
+<p class="buyer-admin-nav-title">School workspace</p>{% if submitted_aid_summary.policy %}{% url 'jireh_workspace_award_cycles' school.pk year.pk as award_cycles_url %}{% if award_cycles_url %}<a href="{{ award_cycles_url }}">Fictional award cycles</a>{% endif %}{% endif %}<a href="#director-draft-activity">Saved workload</a><a href="#application-records-heading">Application queue</a>{% if submitted_aid_summary.visible %}<a href="#submitted-aid-summary-heading">Submitted decision totals</a>{% endif %}{% if fictional_summary %}<a href="#fictional-report-heading">Fictional decision reporting</a>{% endif %}{% if decision_budget %}<a href="#director-budget">Simulated budget</a>{% endif %}{% if school_policy_configurable %}<a href="{% url 'jireh_workspace_school_policy' school.pk year.pk %}">Manage school aid policy</a>{% endif %}
 </nav>
 {% else %}
 <nav class="buyer-nav buyer-admin-nav" aria-label="Application review sections">
@@ -715,6 +715,8 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if amendment_detail.decision %}<section class="panel"><h2>Recorded review decision</h2><p class="tag">{{ amendment_detail.decision.outcome }}</p><p>{{ amendment_detail.decision_reason|linebreaksbr }}</p>{% if amendment_detail.decision.applied_version %}<p>Applied version {{ amendment_detail.decision.applied_version }}</p>{% endif %}</section>{% endif %}
 {% if amendment_actions_available %}<section class="panel"><h2>Record review decision</h2><p>Approval changes the effective version only when the request still matches it. A stale pending request can be rejected. No fee or aid decision is changed here.</p><form method="post">{% csrf_token %}{{ decision_form.as_p }}<button type="submit">Record amendment review</button></form></section>
 {% elif not amendment_detail.decision %}<p>Review action unavailable. A requester cannot review their own request.</p>{% endif %}
+{% elif mode == "award-cycles" or mode == "award-cycle" or mode == "stage-award" %}
+{% include "jireh/director_award_cycle.html" %}
 {% elif mode == "school-policy" %}
 <p><a href="{% url 'jireh_workspace_director' school.pk year.pk %}">Return to director workload</a></p>
 <h1>School aid policy</h1><p>{{ school.name }} · {{ year.name }}</p>
@@ -871,7 +873,10 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p>Latest recorded amount: {% if aid_slot.has_decision %}{{ aid_slot.amount }} · revision {{ aid_slot.revision }}{% else %}Not recorded{% endif %}.</p>
 <p><a href="{% url 'jireh_workspace_submitted_assessment' school.pk year.pk application_id assessment_view.id %}">Read the exact saved assessment</a></p>
 {% if aid_zero_release %}<p class="notice">This historical assessment permits only an explicit zero release. Enter 0.00 to release the recorded amount; no release occurs automatically.</p>{% endif %}
-{% if aid_action_available %}<section class="panel"><form method="post">{% csrf_token %}{{ decision_form.as_p }}<button type="submit">Record fictional school decision</button></form></section>{% else %}<p>Decision action unavailable. Current evidence and separate school authority are required.</p>{% endif %}
+{% if aid_action_available %}
+{% url 'jireh_workspace_stage_award' school.pk year.pk application_id assessment_view.id aid_student.selection_id aid_slot.bucket as stage_award_url %}
+{% if stage_award_url %}<p><a class="button" href="{{ stage_award_url }}">Stage this decision in an award cycle</a></p>{% endif %}
+<section class="panel"><form method="post">{% csrf_token %}{{ decision_form.as_p }}<button type="submit">Record fictional school decision</button></form></section>{% else %}<p>Decision action unavailable. Current evidence and separate school authority are required.</p>{% endif %}
 <p class="muted">This action appends a school decision or adjustment. It does not change the saved recommendation or create a binding award, payment or tuition credit.</p>
 {% elif mode == "need_projection" %}
 <p><a href="{% url 'jireh_workspace_case' school.pk year.pk application_id %}">Return to application review</a></p>
