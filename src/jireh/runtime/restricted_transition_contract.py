@@ -98,14 +98,24 @@ CORE_OPERATIONS = (
 DIRECTOR_SESSION_TABLE = "financial_aid_syntheticdirectorawardsessionevent"
 
 INFORMATION_REQUEST_TABLE = "financial_aid_syntheticinformationrequestevent"
+_INFORMATION_REQUEST_SCOPE = ("integer", "uuid", "uuid", TIMESTAMP, "uuid", "text")
+_INFORMATION_REQUEST_APPEND = ("uuid", "uuid", "integer", "text", "integer", "text", "bytea")
+INFORMATION_REQUEST_OPERATIONS = (
+    Operation("jireh_restricted_information_request_hold_v1", ("uuid", "integer"), "boolean",
+        protected_tables=(INFORMATION_REQUEST_TABLE,)),
+    Operation("jireh_restricted_information_request_read_v1", (*_INFORMATION_REQUEST_SCOPE, "text"), "jsonb",
+        protected_tables=(INFORMATION_REQUEST_TABLE,)),
+    Operation("jireh_restricted_information_request_recipient_v1", _INFORMATION_REQUEST_SCOPE, "jsonb",
+        protected_tables=(INFORMATION_REQUEST_TABLE,)),
+    Operation("jireh_restricted_information_request_append_v1", (*_INFORMATION_REQUEST_SCOPE, *_INFORMATION_REQUEST_APPEND),
+        protected_tables=(INFORMATION_REQUEST_TABLE,)),
+    Operation("jireh_restricted_information_request_append_evidence_v1",
+        (*_INFORMATION_REQUEST_SCOPE, *_INFORMATION_REQUEST_APPEND, "uuid", "text", "text"),
+        protected_tables=(INFORMATION_REQUEST_TABLE,)),
+)
 
 SUBMITTED_AID_OPERATIONS = (
-    Operation("jireh_restricted_information_request_read_v1",
-        ("integer", "uuid", "uuid", TIMESTAMP, "uuid", "text", "text"), "jsonb",
-        protected_tables=(INFORMATION_REQUEST_TABLE,)),
-    Operation("jireh_restricted_information_request_append_v1",
-        ("integer", "uuid", "uuid", TIMESTAMP, "uuid", "text", "uuid", "uuid",
-         "integer", "text", "integer", "text", "bytea"), protected_tables=(INFORMATION_REQUEST_TABLE,)),
+    *INFORMATION_REQUEST_OPERATIONS,
     Operation("jireh_restricted_director_session_read_v1",
         ("integer", "uuid", "uuid", "uuid", "uuid", "text", "uuid", "integer"), "jsonb",
         protected_tables=(DIRECTOR_SESSION_TABLE,)),
@@ -183,6 +193,7 @@ DIRECTOR_SESSION_TRIGGER = _trigger(DIRECTOR_SESSION_TABLE, "jireh_director_sess
 
 
 INFORMATION_REQUEST_TRIGGER = _trigger(INFORMATION_REQUEST_TABLE, "jireh_information_request_event_guard")
+
 
 CORE_TRIGGERS = (
     INFORMATION_REQUEST_TRIGGER,

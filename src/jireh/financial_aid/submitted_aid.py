@@ -30,6 +30,7 @@ from jireh.schools.workspace_contributor_exception import contributor_review_pen
 
 from .annual_school_plan import FictionalAnnualSchoolPlan
 from .geographic_context import GEOGRAPHIC_CONTEXT
+from .information_request_storage import correspondence_holds_assessment
 from .models import (
     AidApplication, AidApplicationStudent, FinancialDocument, FictionalSchoolPlanRevision, SyntheticAidPolicyRevision,
     SyntheticResidenceReview, SyntheticSchoolQuestionRevision, SyntheticSubmittedAssessment,
@@ -1464,6 +1465,8 @@ def record_submitted_assessment(*, user, school_id, academic_year_id, applicatio
                 fail("action_conflict")
         _assessment_evidence(prior, key, configured=geographic)
         return prior
+    if correspondence_holds_assessment(original, current, state["version"]):
+        fail("submitted_aid_correspondence_pending")
     fixture = _registry_fixture(fixture_id, original=original, state=state, policy=policy,
                                 revision=expected_fixture_revision)
     selected_digest = fixture_digest(fixture)
@@ -1768,6 +1771,8 @@ def _case_projection(original, user, key, *, director):
                 unavailable_reason = None
     else:
         unavailable_reason = _assessment_blocker(original, state, head, key)
+    if assessment_authorized and correspondence_holds_assessment(original, user, state["version"]):
+        unavailable_reason = "submitted_aid_correspondence_pending"
     can_assess = assessment_authorized and unavailable_reason is None
     geographic_decision_ready = False
     if (decide and expose_geographic and latest and latest["current"] and latest["ready"]

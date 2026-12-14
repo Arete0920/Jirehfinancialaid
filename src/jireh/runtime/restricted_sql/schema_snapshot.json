@@ -1755,6 +1755,21 @@
         "name": "payload_ciphertext",
         "primary_key": false,
         "type": "BinaryField"
+      },
+      {
+        "name": "delivery_attempt_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "recipient_binding_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "delivery_outcome",
+        "primary_key": false,
+        "type": "CharField"
       }
     ],
     "model": "financial_aid.SyntheticInformationRequestEvent"

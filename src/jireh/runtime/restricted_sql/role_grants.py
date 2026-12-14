@@ -9,6 +9,8 @@ import json
 from importlib.resources import files
 import re
 
+from ..restricted_transition_contract import INFORMATION_REQUEST_OPERATIONS
+
 
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}\Z")
 _SCHEMA_PATH = files(__package__).joinpath("schema_snapshot.json")
@@ -161,10 +163,14 @@ OPERATOR = {
 }
 
 JOURNAL_OWNER = {
+    "schools_verifiedrecoverycontact": TableGrant(
+        select=_columns("id user_id proof_id email superseded_at"),
+        purpose="Resolve the current synthetic mailbox from a scoped correspondence operation."),
     "financial_aid_syntheticinformationrequestevent": _write(
-        insert="id created_at updated_at submission_id actor_user_id grant_epoch request_id action_id revision stage "
-               "source_version source_digest payload_ciphertext director_grant_id household_grant_id",
-        purpose="Read and append scoped fictional information request events."),
+        insert="id created_at updated_at submission_id request_id action_id revision stage source_version source_digest "
+               "actor_user_id grant_epoch director_grant_id household_grant_id payload_ciphertext "
+               "delivery_attempt_id recipient_binding_digest delivery_outcome",
+        purpose="Authorized correspondence history reads and immutable event append."),
     "financial_aid_syntheticdirectorawardsessionevent": _write(
         insert="id created_at updated_at action_id session_id revision stage payload_ciphertext academic_year_id actor_grant_id actor_user_id school_id",
         purpose="Scoped fictional director cycle reads and immutable event append."),
@@ -178,8 +184,8 @@ JOURNAL_OWNER = {
         select=_columns("id application_id user_id member_id questionnaire_revision expires_at binding_sha256 revoked_at"),
         purpose="Independently verify current contributor grant; no issuance or revocation."),
     "schools_syntheticfinancialscopeadmission": TableGrant(
-        select=_columns("id school_id household_id academic_year_id revoked_at"),
-        purpose="Check current durable scope at journal entry; no evidence contents or receipt mutation."),
+        select=_columns("id school_id household_id academic_year_id revoked_at"), update=_columns("id"),
+        purpose="Check and lock current durable scope; the guard prevents identity edits."),
     "financial_aid_synthetictaxwagereview": _write(
         insert="id created_at updated_at action_id submission_id policy_id reviewer_id reviewer_grant_id source_version tax_year confirmation_digest reviewed_at review_ciphertext",
         purpose="Append authenticated original fictional tax review; immutable private history."),
@@ -286,8 +292,7 @@ JOURNAL_OWNER = {
 ROLE_GRANTS = {"customer": CUSTOMER, "operator": OPERATOR, "journal_owner": JOURNAL_OWNER}
 
 OPERATION_SIGNATURES = (
-    "public.jireh_restricted_information_request_read_v1(integer,uuid,uuid,timestamp with time zone,uuid,text,text)",
-    "public.jireh_restricted_information_request_append_v1(integer,uuid,uuid,timestamp with time zone,uuid,text,uuid,uuid,integer,text,integer,text,bytea)",
+    *(operation.signature for operation in INFORMATION_REQUEST_OPERATIONS),
     "public.jireh_restricted_director_session_read_v1(integer,uuid,uuid,uuid,uuid,text,uuid,integer)",
     "public.jireh_restricted_director_session_append_v1(integer,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,bytea)",
     "public.jireh_restricted_tax_review_read_v1(integer,uuid,uuid,text)",

@@ -1933,7 +1933,7 @@ class SyntheticDirectorAwardSessionEvent(_SyntheticSubmittedAidRecord):
 class SyntheticInformationRequestEvent(UUIDStampedModel):
     """Append-only confidential correspondence on a submitted fictional case."""
 
-    STAGES = ("DRAFT", "PUBLISH", "RESPOND", "RESUME")
+    STAGES = ("DRAFT", "PUBLISH", "RESPOND", "RESUME", "DELIVERY_ATTEMPT", "DELIVERY_OUTCOME")
     MAX_CIPHERTEXT_BYTES = 65564
 
     submission = models.ForeignKey(SyntheticFinalSubmission, on_delete=models.PROTECT)
@@ -1949,15 +1949,30 @@ class SyntheticInformationRequestEvent(UUIDStampedModel):
     grant_epoch = models.DateTimeField()
     payload_ciphertext = models.BinaryField(max_length=MAX_CIPHERTEXT_BYTES, editable=False)
 
+    delivery_attempt_id = models.UUIDField(null=True, blank=True)
+    recipient_binding_digest = models.CharField(max_length=64, null=True, blank=True)
+    delivery_outcome = models.CharField(max_length=16, null=True, blank=True)
+
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=("request_id", "revision"), name="jireh_info_request_revision"),
             models.CheckConstraint(condition=Q(revision__gt=0, source_version__gt=0,
                 source_digest__regex=r"^[0-9a-f]{64}$"), name="jireh_info_request_metadata"),
             models.CheckConstraint(condition=(
-                Q(stage__in=("DRAFT", "PUBLISH", "RESUME"), director_grant__isnull=False, household_grant__isnull=True)
+                Q(stage__in=("DRAFT", "PUBLISH", "RESUME", "DELIVERY_ATTEMPT", "DELIVERY_OUTCOME"), director_grant__isnull=False, household_grant__isnull=True)
                 | Q(stage="RESPOND", director_grant__isnull=True, household_grant__isnull=False)),
                 name="jireh_info_request_role"),
+            models.CheckConstraint(condition=(
+                Q(stage__in=("DRAFT", "PUBLISH", "RESPOND", "RESUME"), delivery_attempt_id__isnull=True,
+                  recipient_binding_digest__isnull=True, delivery_outcome__isnull=True)
+                | (Q(delivery_attempt_id__isnull=False, recipient_binding_digest__isnull=False,
+                     recipient_binding_digest__regex=r"^[0-9a-f]{64}$")
+                   & (Q(stage="DELIVERY_ATTEMPT", delivery_outcome__isnull=True)
+                      | Q(stage="DELIVERY_OUTCOME", delivery_outcome__isnull=False,
+                          delivery_outcome__in=("SMTP_ACCEPTED", "FAILED", "AMBIGUOUS", "CONFIRMED", "BOUNCED"))))),
+                name="jireh_info_delivery_fields"),
+            models.UniqueConstraint(fields=("delivery_attempt_id",), condition=Q(stage="DELIVERY_ATTEMPT"),
+                name="jireh_info_delivery_attempt"),
         ]
 
     def clean(self):
