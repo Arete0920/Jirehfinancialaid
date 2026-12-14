@@ -59,6 +59,12 @@ class RoleGrantsTests(unittest.TestCase):
         self.assertTrue(all(sql.endswith('TO "fixture_journal";') for sql in grants))
 
 
+    def test_private_correspondence_is_journal_only(self):
+        self._assert_private_receipt_is_journal_only("financial_aid_syntheticinformationrequestevent")
+        self.assertNotIn("schools_verifiedrecoverycontact", CUSTOMER)
+        self.assertNotIn("schools_verifiedrecoverycontact", OPERATOR)
+        self.assertEqual(JOURNAL_OWNER["schools_verifiedrecoverycontact"].update, ())
+
     def test_private_tax_receipt_is_journal_only(self):
         self._assert_private_receipt_is_journal_only("financial_aid_synthetictaxwagereview")
 
@@ -78,12 +84,13 @@ class RoleGrantsTests(unittest.TestCase):
         self.assertNotIn(table, OPERATOR)
         journal = JOURNAL_OWNER[table]
         self.assertEqual(journal.select, ("id", "school_id", "household_id", "academic_year_id", "revoked_at"))
-        self.assertEqual((journal.insert, journal.update, journal.delete), ((), (), False))
+        self.assertEqual((journal.insert, journal.update, journal.delete), ((), ("id",), False))
         statements = acl_statements(**ROLES)
         grants = [sql for sql in statements if sql.startswith("GRANT") and f'ON TABLE "public"."{table}"' in sql]
         self.assertEqual(grants, [
             f'GRANT SELECT ON TABLE "public"."{table}" TO "fixture_customer";',
-            f'GRANT SELECT ("id", "school_id", "household_id", "academic_year_id", "revoked_at") ON TABLE "public"."{table}" TO "fixture_journal";',
+            'GRANT SELECT ("id", "school_id", "household_id", "academic_year_id", "revoked_at"), UPDATE ("id") '
+            f'ON TABLE "public"."{table}" TO "fixture_journal";',
         ])
 
     def test_tax_pack_customer_reads_and_journal_reads_only_inventory_metadata(self):
@@ -237,8 +244,8 @@ class RoleGrantsTests(unittest.TestCase):
     def test_operations_are_exact_and_only_customer_gets_execute(self):
         statements = acl_statements(**ROLES)
         execute = [sql for sql in statements if sql.startswith("GRANT EXECUTE")]
-        self.assertEqual(len(execute), 36)
-        self.assertEqual(len(set(OPERATION_SIGNATURES)), 36)
+        self.assertEqual(len(execute), 39)
+        self.assertEqual(len(set(OPERATION_SIGNATURES)), 39)
         self.assertEqual(set(execute), {
             f'GRANT EXECUTE ON FUNCTION {signature} TO "fixture_customer";'
             for signature in OPERATION_SIGNATURES
