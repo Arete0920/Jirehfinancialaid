@@ -1,21 +1,25 @@
 """Fictional persisted correspondence reuses the admitted submitted case."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest import skipUnless
 from unittest.mock import patch
 from uuid import uuid4
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError, connection, transaction
+from django.conf import settings
+from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.http import Http404
-from django.test import TestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings
 
 from jireh.schools.models import HouseholdAccess
 
 from .information_request_contract import Action, InformationRequestError, Role
 from .information_request_storage import (
-    draft_information_request, publish_information_request, read_information_request,
+    draft_information_request, list_information_requests, publish_information_request, read_information_request,
     respond_to_information_request, resume_information_request_review,
 )
 from .models import SyntheticInformationRequestEvent as Record
+from .test_submitted_aid import GeographicCustomerLoginFixture, _SETTINGS
 from .test_synthetic_amendments import AmendmentFixture, _AMENDMENT_SETTINGS
 
 
@@ -171,3 +175,98 @@ class InformationRequestStorageTests(AmendmentFixture, TestCase):
         with self.assertRaises(IntegrityError), transaction.atomic():
             Record.objects.filter(pk=initial.event_id).delete()
         self.assertEqual(Record.objects.count(), 1)
+
+
+@skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL restricted customer login required")
+@override_settings(**(_SETTINGS | {"JIREH_SYNTHETIC_INFORMATION_REQUEST_ACCEPTANCE": True}))
+class RestrictedInformationRequestTests(GeographicCustomerLoginFixture, TransactionTestCase):
+    from jireh.runtime.restricted_transition_contract import DURABLE_CUSTOMER_ROLE_PREFIX as customer_role_prefix
+
+    durable_geographic = True
+
+    def test_current_admitted_director_and_family_use_allowlisted_operations(self):
+        from psycopg.errors import InsufficientPrivilege
+        from jireh.runtime import restricted_transition_client as journal
+        from jireh.schools.models import SchoolStaffAccess, SyntheticFinancialScopeAdmission
+
+        user = self.director_scope["user"]
+        user.user_permissions.add(self.review_permission_for_request())
+        director_grant = SchoolStaffAccess.objects.get(user=user, school_id=self.scope["school_id"])
+        family_grant = HouseholdAccess.objects.get(user=self.scope["user"], household_id=self.scope["household_id"])
+        request_id = uuid4()
+        director = self.director_scope | {"request_id": request_id}
+        family = self.scope | {"application_id": self.draft.pk, "request_id": request_id}
+        key = settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY
+        first = dict(action_id=uuid4(), expected_revision=0, text="Synthetic request")
+        with self.actual_customer(key), self.assertRaises(IntegrityError):
+            draft_information_request(**director, **first)
+        SyntheticFinancialScopeAdmission.objects.create(school_id=self.scope["school_id"],
+            household_id=self.scope["household_id"], academic_year_id=self.scope["academic_year_id"],
+            evidence_sha256="a" * 64)
+        with self.actual_customer(key):
+            draft = draft_information_request(**director, **first)
+            family_journal = dict(actor_id=family["user"].pk, submission_id=self.original.pk,
+                grant_id=family_grant.pk, epoch=family_grant.updated_at, request_id=request_id, role="FAMILY")
+            with transaction.atomic():
+                self.assertEqual(journal.information_request_read(**family_journal), {"events": []})
+            with self.assertRaises(Http404):
+                read_information_request(**family, role=Role.FAMILY)
+            self.assertEqual(list_information_requests(role=Role.FAMILY,
+                **{name: value for name, value in family.items() if name != "request_id"}), [])
+            published = publish_information_request(**director, action_id=uuid4(), expected_revision=1,
+                expected_digest=draft.request_digest)
+            response = respond_to_information_request(**family, action_id=uuid4(), expected_revision=2,
+                text="Synthetic response")
+            final = resume_information_request_review(**director, action_id=uuid4(), expected_revision=3,
+                expected_digest=response.response_digest, confirmed=True)
+            self.assertEqual(final.stage, Action.RESUME)
+            self.assertEqual(read_information_request(**family, role=Role.FAMILY),
+                (final, "Synthetic request", "Synthetic response"))
+            self.assertEqual(draft_information_request(**director, **first), draft)
+            self.assertEqual(published.stage, Action.PUBLISH)
+            self.assertEqual(list_information_requests(role=Role.FAMILY,
+                **{name: value for name, value in family.items() if name != "request_id"}),
+                [{"request_id": str(request_id), "stage": "RESUME"}])
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                journal.information_request_read(**(family_journal | {"grant_id": director_grant.pk}))
+            for command in ("SELECT * FROM {}", "INSERT INTO {} DEFAULT VALUES",
+                            "UPDATE {} SET revision=revision", "DELETE FROM {}"):
+                with self.assertRaises(DatabaseError) as denied, transaction.atomic(), connection.cursor() as cursor:
+                    cursor.execute(command.format(Record._meta.db_table))
+                self.assertIsInstance(denied.exception.__cause__, InsufficientPrivilege)
+        self.assertEqual(Record.objects.filter(request_id=request_id).count(), 4)
+
+    def review_permission_for_request(self):
+        from django.contrib.auth.models import Permission
+
+        return Permission.objects.get(content_type__app_label="financial_aid",
+            content_type__model="syntheticamendmentdecision", codename="review_synthetic_submission_amendment")
+
+
+@skipUnless(connection.vendor == "postgresql", "PostgreSQL concurrent connections required")
+@override_settings(**(_AMENDMENT_SETTINGS | {"JIREH_SYNTHETIC_INFORMATION_REQUEST_ACCEPTANCE": True}))
+class InformationRequestConcurrencyTests(AmendmentFixture, TransactionTestCase):
+    def setUp(self):
+        self.setUpTestData()
+        super().setUp()
+
+    def test_concurrent_publication_retries_share_one_receipt(self):
+        scope = dict(user=self.fixture["director_a"], school_id=self.scope["school_id"],
+            academic_year_id=self.scope["academic_year_id"], application_id=self.draft.pk, request_id=uuid4())
+        draft = draft_information_request(**scope, action_id=uuid4(), expected_revision=0, text="Synthetic request")
+        args = dict(scope, action_id=uuid4(), expected_revision=1, expected_digest=draft.request_digest)
+        barrier = Barrier(2)
+
+        def publish():
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SET lock_timeout = '5s'")
+                barrier.wait(timeout=10)
+                return publish_information_request(**args)
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = [pool.submit(publish) for _ in range(2)]
+            self.assertEqual(first.result(timeout=20), second.result(timeout=20))
+        self.assertEqual(Record.objects.filter(request_id=scope["request_id"]).count(), 2)

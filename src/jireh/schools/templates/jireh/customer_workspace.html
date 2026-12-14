@@ -291,6 +291,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if draft %}
 {% if submitted %}<p class="tag" id="draft-state">{% if submission_withdrawn %}WITHDRAWN — history retained{% else %}SUBMITTED — read-only{% endif %}</p><p class="muted">Reference: {{ draft.id }}</p>
 <p>Your fictional application was submitted. The information shown reflects effective version {{ effective_version }}; the original receipt remains available.</p>
+{% if request_correspondence %}{% url 'jireh_family_information_requests' household.school_id household.pk year.pk draft.id as correspondence_url %}{% if correspondence_url %}<p><a href="{{ correspondence_url }}">Information requests</a></p>{% endif %}{% endif %}
 {% else %}
 <p class="tag" id="draft-state">DRAFT — saved</p><p class="muted">Reference: {{ draft.id }}</p>
 <p>This is a saved household draft, not a submitted application.</p>
@@ -715,6 +716,8 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if amendment_detail.decision %}<section class="panel"><h2>Recorded review decision</h2><p class="tag">{{ amendment_detail.decision.outcome }}</p><p>{{ amendment_detail.decision_reason|linebreaksbr }}</p>{% if amendment_detail.decision.applied_version %}<p>Applied version {{ amendment_detail.decision.applied_version }}</p>{% endif %}</section>{% endif %}
 {% if amendment_actions_available %}<section class="panel"><h2>Record review decision</h2><p>Approval changes the effective version only when the request still matches it. A stale pending request can be rejected. No fee or aid decision is changed here.</p><form method="post">{% csrf_token %}{{ decision_form.as_p }}<button type="submit">Record amendment review</button></form></section>
 {% elif not amendment_detail.decision %}<p>Review action unavailable. A requester cannot review their own request.</p>{% endif %}
+{% elif mode == "information-requests" %}
+{% include "jireh/information_requests.html" %}
 {% elif mode == "award-cycles" or mode == "award-cycle" or mode == "stage-award" %}
 {% include "jireh/director_award_cycle.html" %}
 {% elif mode == "school-policy" %}
@@ -822,7 +825,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% if inventory.applications %}
 <div class="table-wrap"><table class="application-records" aria-label="Saved application records"><thead><tr><th>Application reference</th><th>Status</th><th>Review</th></tr></thead><tbody>
 {% for case in inventory.applications %}
-<tr><td class="buyer-admin-reference">{{ case.id }}</td><td><span class="tag buyer-case-status" data-status="{{ case.status }}">{{ case.status }}</span></td><td><a class="button buyer-case-open" href="{% url 'jireh_workspace_case' school.pk year.pk case.id %}">Open case</a></td></tr>
+<tr><td class="buyer-admin-reference">{{ case.id }}</td><td><span class="tag buyer-case-status" data-status="{{ case.status }}">{{ case.status }}</span></td><td><a class="button buyer-case-open" href="{% url 'jireh_workspace_case' school.pk year.pk case.id %}">Open case</a>{% if request_correspondence and case.status == "SUBMITTED" %}{% url 'jireh_director_information_requests' school.pk year.pk case.id as correspondence_url %}{% if correspondence_url %} <a href="{{ correspondence_url }}">Information requests</a>{% endif %}{% endif %}</td></tr>
 {% endfor %}
 </tbody></table></div>
 {% else %}<p>No application records match these filters.</p>{% endif %}
@@ -894,6 +897,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% else %}<p id="projection-unavailable">Projection unavailable. Evidence may have changed, review may be pending, or the proposal may exceed calculated need or the scenario budget. Return to the current case before trying again.</p>{% endif %}
 <p class="muted">This is an unrecorded fictional planning scenario, not a recommendation, award, actual commitment or payment. No funds have been allocated.</p></section>
 {% elif mode == "case" %}
+{% if request_correspondence and case.status == "SUBMITTED" %}{% url 'jireh_director_information_requests' school.pk year.pk case.application_id as correspondence_url %}{% if correspondence_url %}<p><a href="{{ correspondence_url }}">Information requests</a></p>{% endif %}{% endif %}
 {% if amendment_review_allowed %}<section class="panel" aria-labelledby="director-amendments-heading"><h2 id="director-amendments-heading">Submitted corrections and withdrawal</h2><a href="{% url 'jireh_workspace_amendment_requests' school.pk year.pk case.application_id %}">Review submitted application requests</a><p class="muted">Pending answers and reasons require separate amendment review authority.</p></section>{% endif %}
 {% with evidence=case.financial_evidence %}
 {% if evidence %}

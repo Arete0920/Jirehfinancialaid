@@ -1,11 +1,10 @@
 """Persist E07 portal correspondence using authenticated submitted-case authority.
 
-Only the disposable fictional profile is admitted. Restricted-runtime journal
-operations, document response admission, transport and signed HTTP routes are
-separate integration boundaries; this service never sends mail or edits awards.
+The fictional profile uses scoped PostgreSQL operations under restricted
+customer admission. The text exchange has no mail or award side effects.
 """
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, datetime
 from hashlib import sha256
 import json
 import os
@@ -17,16 +16,19 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import OuterRef, Subquery
 from django.http import Http404
 
 from jireh.runtime.customer_family_sessions import nonprivileged_family_account
-from jireh.runtime.restricted_admission import restricted_profile_requested
+from jireh.runtime.restricted_admission import restricted_profile_configured, restricted_profile_requested
 
 from .information_request_contract import (
     Action, Authority, Event, InformationRequestError, RequestScope, Role,
     open_content, seal_content, transition,
 )
 from .models import SyntheticInformationRequestEvent as Record
+from .submitted_aid import _not_family
+from .synthetic_final_submission import _restricted_client
 from .synthetic_amendments import _effective, _family, _key, _review_authority, _review_case
 
 
@@ -52,8 +54,8 @@ def _epoch(value):
 
 
 def _enabled():
-    if (restricted_profile_requested()
-            or getattr(settings, "JIREH_SYNTHETIC_INFORMATION_REQUEST_ACCEPTANCE", False) is not True):
+    if (getattr(settings, "JIREH_SYNTHETIC_INFORMATION_REQUEST_ACCEPTANCE", False) is not True
+            or (restricted_profile_requested() and not restricted_profile_configured("customer"))):
         raise Http404()
     return _key(None)
 
@@ -65,6 +67,7 @@ def _admit(*, user, school_id, academic_year_id, application_id, request_id, rol
     if role is Role.DIRECTOR and household_id is None:
         actor, grant = _review_authority(user, school_id)
         app, original = _review_case(school_id, academic_year_id, application_id)
+        _not_family(actor, original)
     elif role is Role.FAMILY and household_id is not None:
         _uuid(household_id)
         app, grant, original = _family(dict(user=user, school_id=school_id,
@@ -150,9 +153,32 @@ def _decode(row, key):
         _fail("request_history_integrity")
 
 
-def _history(original, request_id, key):
-    rows = list(Record.objects.filter(submission=original, request_id=request_id)
-                .select_related("submission__application").order_by("revision")[:5])
+def _journal_arguments(original, request_id, role, actor, grant):
+    return dict(submission_id=original.pk, request_id=request_id, role=role.name, actor_id=actor.pk,
+                grant_id=grant.pk, epoch=grant.updated_at)
+
+
+def _journal_rows(original, request_id, role, actor, grant):
+    client = _restricted_client()
+    if client is None:
+        return list(Record.objects.filter(submission=original, request_id=request_id)
+                    .select_related("submission__application").order_by("revision")[:5])
+    receipt = client.information_request_read(**_journal_arguments(original, request_id, role, actor, grant))
+    try:
+        return [Record(pk=UUID(row["id"]), submission=original, request_id=request_id,
+                       action_id=UUID(row["action_id"]), stage=row["stage"], actor_user_id=row["actor_user_id"],
+                       revision=row["revision"], source_version=row["source_version"], source_digest=row["source_digest"],
+                       grant_epoch=datetime.fromisoformat(row["grant_epoch"]),
+                       director_grant_id=UUID(row["director_grant_id"]) if row["director_grant_id"] else None,
+                       household_grant_id=UUID(row["household_grant_id"]) if row["household_grant_id"] else None,
+                       payload_ciphertext=bytes.fromhex(row["ciphertext"]))
+                for row in receipt["events"]]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        _fail("request_history_integrity")
+
+
+def _history(original, request_id, key, role, actor, grant):
+    rows = _journal_rows(original, request_id, role, actor, grant)
     # Only the four persisted portal events are admitted; delivery stays closed.
     if len(rows) > 4:
         _fail("request_history_integrity")
@@ -198,7 +224,7 @@ def _write(*, action, action_id, expected_revision, text=None, expected_digest=N
     if withdrawn:
         _fail("withdrawn")
     authority = _authority(scope, role, actor.pk, grant.pk, grant.updated_at)
-    rows, decoded, state = _history(original, scope.request_id, key)
+    rows, decoded, state = _history(original, scope.request_id, key, role, actor, grant)
     events = tuple(event for event, _ in decoded)
     if events and events[0].authority.scope != scope:
         _fail("source_changed")
@@ -240,7 +266,20 @@ def _write(*, action, action_id, expected_revision, text=None, expected_digest=N
     row.payload_ciphertext = _encode(row, digest=digest, content=content, key=key)
     try:
         with transaction.atomic():
-            row.save(force_insert=True)
+            client = _restricted_client()
+            if client is None:
+                row.save(force_insert=True)
+            else:
+                row.clean()
+                identity = client.information_request_append(
+                    **_journal_arguments(original, scope.request_id, role, actor, grant),
+                    event_id=row.pk, action_id=row.action_id, revision=row.revision, stage=row.stage,
+                    source_version=row.source_version, source_digest=row.source_digest,
+                    ciphertext=bytes(row.payload_ciphertext))
+                saved, saved_events, saved_state = _history(original, scope.request_id, key, role, actor, grant)
+                if (identity != row.pk or not saved or saved[-1].pk != row.pk
+                        or saved_events[-1] != (event, text) or saved_state != result.state):
+                    _fail("request_history_integrity")
     except (IntegrityError, ValidationError):
         _fail("request_write_conflict")
     return _receipt(row, result.state)
@@ -266,8 +305,8 @@ def resume_information_request_review(*, expected_digest, confirmed, **scope):
 
 @transaction.atomic
 def read_information_request(*, role, **scope_args):
-    _, original, _, _, key = _admit(role=role, **scope_args)
-    rows, decoded, state = _history(original, scope_args["request_id"], key)
+    _, original, actor, grant, key = _admit(role=role, **scope_args)
+    rows, decoded, state = _history(original, scope_args["request_id"], key, role, actor, grant)
     if not rows or (role is Role.FAMILY and state.stage is Action.DRAFT):
         raise Http404()
     historical, _ = _scope(original, rows[0].request_id, key, rows[0].source_version)
@@ -277,6 +316,24 @@ def read_information_request(*, role, **scope_args):
     return (_receipt(rows[-1], state, current_source=not withdrawn and current == historical),
             next(text for event, text in decoded if event.action is Action.DRAFT),
             next((text for event, text in decoded if event.action is Action.RESPOND), None))
+
+
+@transaction.atomic
+def list_information_requests(*, role, **scope_args):
+    # The case ID fills the required UUID parameter for list mode. Both
+    # adapters select by the authenticated submitted case in this mode.
+    case_id = scope_args["application_id"]
+    _, original, actor, grant, _ = _admit(role=role, request_id=case_id, **scope_args)
+    client = _restricted_client()
+    if client is not None:
+        return client.information_request_read(
+            **_journal_arguments(original, case_id, role, actor, grant), mode="list")["requests"]
+    scoped = Record.objects.filter(submission=original)
+    if role is Role.FAMILY:
+        scoped = scoped.exclude(stage=Action.DRAFT.value)
+    latest = scoped.filter(request_id=OuterRef("request_id")).order_by("-revision").values("pk")[:1]
+    return list(scoped.filter(pk=Subquery(latest)).order_by("-created_at", "request_id")
+                .values("request_id", "stage")[:25])
 
 
 def validate_event_record(row):
@@ -296,7 +353,7 @@ def validate_event_record(row):
         scope, withdrawn = _scope(original, row.request_id, key)
         if withdrawn or event.authority != _authority(scope, role, actor.pk, grant.pk, grant.updated_at):
             _fail("authority_changed")
-        _, decoded, _ = _history(original, row.request_id, key)
+        _, decoded, _ = _history(original, row.request_id, key, role, actor, grant)
         history = tuple(prior for prior, _ in decoded)
         if any(prior.authority.actor_id == actor.pk and prior.authority.role is not role for prior in history):
             _fail("role_mismatch")

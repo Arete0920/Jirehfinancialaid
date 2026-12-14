@@ -97,7 +97,15 @@ CORE_OPERATIONS = (
 
 DIRECTOR_SESSION_TABLE = "financial_aid_syntheticdirectorawardsessionevent"
 
+INFORMATION_REQUEST_TABLE = "financial_aid_syntheticinformationrequestevent"
+
 SUBMITTED_AID_OPERATIONS = (
+    Operation("jireh_restricted_information_request_read_v1",
+        ("integer", "uuid", "uuid", TIMESTAMP, "uuid", "text", "text"), "jsonb",
+        protected_tables=(INFORMATION_REQUEST_TABLE,)),
+    Operation("jireh_restricted_information_request_append_v1",
+        ("integer", "uuid", "uuid", TIMESTAMP, "uuid", "text", "uuid", "uuid",
+         "integer", "text", "integer", "text", "bytea"), protected_tables=(INFORMATION_REQUEST_TABLE,)),
     Operation("jireh_restricted_director_session_read_v1",
         ("integer", "uuid", "uuid", "uuid", "uuid", "text", "uuid", "integer"), "jsonb",
         protected_tables=(DIRECTOR_SESSION_TABLE,)),
@@ -174,7 +182,10 @@ def _trigger(table, routine, *, name=None, trigger_type=31, deferred=False, upda
 DIRECTOR_SESSION_TRIGGER = _trigger(DIRECTOR_SESSION_TABLE, "jireh_director_session_event_guard")
 
 
+INFORMATION_REQUEST_TRIGGER = _trigger(INFORMATION_REQUEST_TABLE, "jireh_information_request_event_guard")
+
 CORE_TRIGGERS = (
+    INFORMATION_REQUEST_TRIGGER,
     DIRECTOR_SESSION_TRIGGER,
     _trigger("financial_aid_syntheticfinalsubmission", "jireh_final_snapshot_guard"),
     _trigger("financial_aid_syntheticfinalsubmission", "jireh_final_commit_guard", trigger_type=5, deferred=True),
