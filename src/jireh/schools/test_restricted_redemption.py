@@ -209,7 +209,27 @@ class RestrictedRedemptionPostgresTests(RestrictedPostgresLoginMixin, Transactio
                                "has_any_column_privilege(%s,%s,'INSERT,UPDATE,REFERENCES'), "
                                "has_column_privilege(%s,%s,'evidence_sha256','SELECT')",
                                (role, table, role, table, role, table, role, table))
-                self.assertEqual(cursor.fetchone(), (False, role == self.journal_role, False, False))
+                journal = role == self.journal_role
+                self.assertEqual(cursor.fetchone(), (False, journal, journal, False))
+                # PostgreSQL row locking requires UPDATE on at least one column.
+                # Only the immutable primary key may carry that privilege.
+                cursor.execute(
+                    "SELECT attname, has_column_privilege(%s,%s,attname,'UPDATE'), "
+                    "has_column_privilege(%s,%s,attname,'INSERT'), "
+                    "has_column_privilege(%s,%s,attname,'REFERENCES') "
+                    "FROM pg_attribute WHERE attrelid=%s::regclass "
+                    "AND attnum>0 AND NOT attisdropped ORDER BY attname",
+                    (role, table, role, table, role, table, table))
+                columns = cursor.fetchall()
+                self.assertTrue(columns)
+                self.assertIn("id", [name for name, *_ in columns])
+                for name, update, insert, references in columns:
+                    self.assertEqual((update, insert, references),
+                                     (journal and name == "id", False, False), name)
+            cursor.execute("SELECT tgname FROM pg_trigger WHERE tgrelid=%s::regclass "
+                           "AND tgname='jireh_synthetic_financial_scope_guard' "
+                           "AND tgenabled IN ('O','A') AND NOT tgisinternal", (table,))
+            self.assertEqual(cursor.fetchone(), ("jireh_synthetic_financial_scope_guard",))
         receipt.refresh_from_db()
         self.assertIsNone(receipt.revoked_at)
         self.assertEqual(receipt.evidence_sha256, "a" * 64)
