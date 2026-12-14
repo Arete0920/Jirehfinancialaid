@@ -350,12 +350,27 @@ def _household_field_names(formset):
 class SchoolQuestionForm(forms.Form):
     def __init__(self, question_set, data=None):
         super().__init__(data=data, prefix="school")
-        saved = {answer.definition.definition_id: answer.value for answer in question_set.saved}
+        saved = {answer.definition.definition_id: answer for answer in question_set.saved}
+        current = {definition.question_key: definition for definition in question_set.current}
+        controllers = {definition.required_when.question_key for definition in question_set.current
+                       if definition.required_when is not None}
         for definition in question_set.definitions:
             field = f"question-{definition.question_key}"
-            value = saved.get(definition.definition_id)
+            previous = saved.get(definition.definition_id)
+            reanswer = previous is not None and previous.definition.version != definition.version
+            value = previous.value if previous is not None and not reanswer else None
             options = {"required": False, "label": fictional_question_label(definition),
                        "error_messages": {"invalid_choice": "Choose a listed fictional answer."}}
+            active = current.get(definition.question_key)
+            if active is not None and active.required_when is not None:
+                condition = active.required_when
+                value_label = ("Yes" if condition.equals else "No") if type(condition.equals) is bool else condition.equals
+                options["help_text"] = f"Required before review when {fictional_question_label(current[condition.question_key])} is answered {value_label}."
+            elif definition.question_key in controllers:
+                options["help_text"] = "Answer before review to determine which additional school questions are required."
+            if reanswer:
+                options["help_text"] = ("A current answer is needed for the revised question. Your original submitted answer remains in history. "
+                                        + options.get("help_text", ""))
             if definition.answer_type == "boolean":
                 self.fields[field] = forms.TypedChoiceField(
                     choices=(("", "Unanswered"), ("yes", "Yes"), ("no", "No")),

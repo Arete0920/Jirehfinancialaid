@@ -1067,6 +1067,11 @@
         "type": "CharField"
       },
       {
+        "name": "school_question_revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
         "name": "disclosure_version",
         "primary_key": false,
         "type": "CharField"

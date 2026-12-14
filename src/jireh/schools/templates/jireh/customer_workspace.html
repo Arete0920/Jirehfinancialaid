@@ -641,7 +641,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 {% endfor %}
 {% if school_question_form.fields %}
 <section class="panel" data-questionnaire-step="school" data-step-label="School questions"><h2 tabindex="-1">Additional school questions</h2>
-<p class="muted">Answer any optional questions your school provides for this fictional application.</p>
+<p class="muted">Answer the questions your school provides. You can save an incomplete draft; answer applicable required questions before review.</p>
 {{ school_question_form.as_p }}
 </section>
 {% endif %}
@@ -754,7 +754,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 <p id="school-question-catalog-revision">Revision {{ school_question_catalog.revision }}</p>
 {% for question in school_question_catalog.catalog_payload.questions %}
 <fieldset class="financial-row"><legend>{{ question.label }}</legend><p>Key: {{ question.question_key }} · Type: {{ question.answer_type }}</p>
-{% if question.enum_options %}<ul>{% for option in question.enum_options %}<li>{{ option }}</li>{% endfor %}</ul>{% endif %}</fieldset>
+{% if question.enum_options %}<ul>{% for option in question.enum_options %}<li>{{ option }}</li>{% endfor %}</ul>{% endif %}{% if question.required_when %}<p>Required when {{ question.required_when.question_key }} equals {{ question.required_when.equals }}.</p>{% endif %}</fieldset>
 {% empty %}<p>No current optional school questions.</p>{% endfor %}
 {% else %}<p>No catalog has been published. Existing fixture questions are unchanged.</p>{% endif %}
 {% if school_question_catalog_historical %}<p>Historical catalog — read-only. <a href="{% url 'jireh_workspace_school_questions' school.pk year.pk %}">Current catalog</a></p>{% endif %}
@@ -764,7 +764,7 @@ table{width:100%;border-collapse:collapse;table-layout:auto}th,td{text-align:lef
 </nav></section>
 {% if school_question_catalog_form %}
 <section class="panel"><h2>Publish synthetic school questions</h2>
-<p>Use reviewed fictional questions only. Do not enter personal data or sensitive topics. Only optional boolean and enumerated answers are supported here. Existing saved answers keep their original version and label. Publication does not approve live collection or conditional requirements.</p>
+<p>Use reviewed fictional questions only. Do not enter personal data or sensitive topics. Boolean and enumerated answers are supported. A question may include a required_when object with question_key and equals, referring to a different, independent question in this catalog. Use an exact boolean or listed choice. Existing saved answers keep their original version and label. Publication does not approve live collection.</p>
 <form method="post" action="{% url 'jireh_workspace_school_questions' school.pk year.pk %}">{% csrf_token %}{{ school_question_catalog_form.as_p }}<button type="submit">Publish question catalog</button></form></section>
 {% endif %}
 {% elif mode == "school-plan" %}

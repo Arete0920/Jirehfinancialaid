@@ -18,6 +18,21 @@ _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}")
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class SchoolQuestionCondition:
+    """A single exact typed equality against an independent question."""
+
+    question_key: str
+    equals: bool | str
+
+    def __post_init__(self):
+        if (type(self.question_key) is not str or _QUESTION_KEY.fullmatch(self.question_key) is None
+                or type(self.equals) not in (bool, str)):
+            raise QuestionnaireValidationError("school_question_condition_invalid")
+        if type(self.equals) is str:
+            _catalog_text(self.equals, 80)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class FictionalSchoolQuestionDefinition:
     """One version of a fictional question. The definition ID spans its versions."""
 
@@ -29,6 +44,7 @@ class FictionalSchoolQuestionDefinition:
     answer_type: str
     enum_options: tuple[str, ...] | None = None
     label: str | None = None
+    required_when: SchoolQuestionCondition | None = None
 
     def __post_init__(self):
         if any(type(value) is not UUID or value.int == 0
@@ -40,6 +56,9 @@ class FictionalSchoolQuestionDefinition:
         validate_typed_question_definition(answer_type=self.answer_type, enum_options=self.enum_options)
         if self.label is not None:
             _catalog_text(self.label, 120)
+        if self.required_when is not None and (type(self.required_when) is not SchoolQuestionCondition
+                or self.required_when.question_key == self.question_key):
+            raise QuestionnaireValidationError("school_question_condition_invalid")
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -71,6 +90,18 @@ class FictionalSchoolQuestionCatalog:
                     or version in versions):
                 raise QuestionnaireValidationError("question_catalog_conflict")
             versions.add(version)
+        by_key = {(item.school_id, item.academic_year_id, item.version, item.question_key): item
+                  for item in self.definitions}
+        for definition in self.definitions:
+            condition = definition.required_when
+            if condition is None:
+                continue
+            controller = by_key.get((definition.school_id, definition.academic_year_id,
+                                     definition.version, condition.question_key))
+            if controller is None or controller.required_when is not None:
+                raise QuestionnaireValidationError("school_question_condition_invalid")
+            validate_typed_question_answer(value=condition.equals, answer_type=controller.answer_type,
+                                           enum_options=controller.enum_options)
 
     def validate_answer(
         self, *, school_id: UUID, academic_year_id: UUID, definition_id: UUID,
@@ -110,7 +141,7 @@ def _catalog_text(value, maximum):
 
 
 def normalize_question_catalog(payload):
-    """Explicit, bounded synthetic boolean/enum definitions; no free-text responses."""
+    """Explicit synthetic boolean/enum definitions and bounded conditional requiredness."""
     if type(payload) is not dict or set(payload) != {"questions"}:
         raise QuestionnaireValidationError("school_question_catalog_invalid")
     questions = payload["questions"]
@@ -119,7 +150,8 @@ def normalize_question_catalog(payload):
     seen = set()
     normalized = []
     for row in questions:
-        if type(row) is not dict or set(row) != {"question_key", "label", "answer_type", "enum_options"}:
+        fields = {"question_key", "label", "answer_type", "enum_options"}
+        if type(row) is not dict or set(row) not in (fields, fields | {"required_when"}):
             raise QuestionnaireValidationError("school_question_catalog_invalid")
         key = row["question_key"]
         # Version inputs append this suffix to each answer field name.
@@ -136,7 +168,25 @@ def normalize_question_catalog(payload):
             options = [_catalog_text(option, 80) for option in options]
         validate_typed_question_definition(answer_type=row["answer_type"],
             enum_options=tuple(options) if options is not None else None)
-        normalized.append(dict(question_key=key, label=label, answer_type=row["answer_type"], enum_options=options))
+        definition = dict(question_key=key, label=label, answer_type=row["answer_type"], enum_options=options)
+        if "required_when" in row:
+            raw = row["required_when"]
+            if type(raw) is not dict or set(raw) != {"question_key", "equals"}:
+                raise QuestionnaireValidationError("school_question_condition_invalid")
+            condition = SchoolQuestionCondition(**raw)
+            definition["required_when"] = {"question_key": condition.question_key, "equals": condition.equals}
+        normalized.append(definition)
+    by_key = {row["question_key"]: row for row in normalized}
+    for row in normalized:
+        condition = row.get("required_when")
+        if condition is None:
+            continue
+        controller = by_key.get(condition["question_key"])
+        if controller is None or "required_when" in controller:
+            raise QuestionnaireValidationError("school_question_condition_invalid")
+        options = controller["enum_options"]
+        validate_typed_question_answer(value=condition["equals"], answer_type=controller["answer_type"],
+                                       enum_options=tuple(options) if options is not None else None)
     result = {"questions": normalized}
     if len(json.dumps(result, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")) > 60000:
         raise QuestionnaireValidationError("school_question_catalog_invalid")
@@ -158,4 +208,53 @@ def school_question_catalog_definitions(payload, *, school_id, academic_year_id,
         definition_id=uuid5(academic_year_id, "jireh-fixture:" + row["question_key"]),
         question_key=row["question_key"], version=f"school-r{revision}", answer_type=row["answer_type"],
         enum_options=tuple(row["enum_options"]) if row["enum_options"] is not None else None,
-        label=row["label"]) for row in normalize_question_catalog(payload)["questions"])
+        label=row["label"], required_when=SchoolQuestionCondition(**row["required_when"])
+        if "required_when" in row else None) for row in normalize_question_catalog(payload)["questions"])
+
+
+def incomplete_conditional_questions(current, saved):
+    """Return current question keys needing answers before completion, not draft saving.
+
+    Historical answers remain pinned. Only values still valid under the current
+    typed definition can satisfy a current conditional requirement. A missing
+    or incompatible controller never silently makes a condition false.
+    """
+    if not any(item.required_when is not None for item in current):
+        return ()
+    catalog = FictionalSchoolQuestionCatalog(current)
+    if len({(item.school_id, item.academic_year_id, item.version) for item in current}) > 1:
+        raise QuestionnaireValidationError("school_question_condition_invalid")
+    by_key = {item.question_key: item for item in catalog.definitions}
+    by_id = {}
+    for answer in saved:
+        if type(answer) is not ValidatedSchoolQuestionAnswer:
+            raise QuestionnaireValidationError("school_question_condition_invalid")
+        definition = answer.definition
+        if definition.definition_id in by_id:
+            raise QuestionnaireValidationError("school_question_condition_invalid")
+        by_id[definition.definition_id] = answer
+
+    def compatible(definition):
+        answer = by_id.get(definition.definition_id)
+        if (answer is None or answer.definition.school_id != definition.school_id
+                or answer.definition.academic_year_id != definition.academic_year_id
+                or answer.definition.question_key != definition.question_key):
+            return None
+        try:
+            return validate_typed_question_answer(value=answer.value, answer_type=definition.answer_type,
+                                                  enum_options=definition.enum_options)
+        except QuestionnaireValidationError:
+            return None
+
+    missing = set()
+    for definition in current:
+        condition = definition.required_when
+        if condition is None:
+            continue
+        controller = by_key[condition.question_key]
+        value = compatible(controller)
+        if value is None:
+            missing.add(controller.question_key)
+        elif value == condition.equals and compatible(definition) is None:
+            missing.add(definition.question_key)
+    return tuple(item.question_key for item in current if item.question_key in missing)

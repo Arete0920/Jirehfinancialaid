@@ -14,7 +14,7 @@ from jireh.runtime.restricted_fixtures import (
     SUPPORTING_DOCUMENT_CATEGORY, supporting_document_authorizations, supporting_document_matches,
 )
 
-from jireh.schools.models import HouseholdAccess
+from jireh.schools.models import AcademicYear, HouseholdAccess
 from .detailed_financial_profile import detailed_profile_readback, illustrative_document_checklist
 from .document_lifecycle import read_synthetic_document
 from .fees import quote_application_submission_fee
@@ -74,7 +74,10 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
     snapshot = SyntheticQuestionnaireDraft.objects.filter(application=draft).first()
     answers, binding = _decode_snapshot(snapshot, draft, key) if snapshot else ({}, None)
     sections = _financial_sections(answers)
+    # Serialize with the catalog publication guard, including direct database writes.
+    AcademicYear.objects.select_for_update().get(pk=draft.academic_year_id, school_id=draft.school_id)
     school_questions = school_questions_for_draft(draft, answers.get("school_questions", []))
+    catalog_revision = school_questions.catalog_binding[0] if school_questions.catalog_binding else 0
     history = list(AidApplicationStudent.objects.for_school(draft.school_id).filter(
         application=draft, household_student__household_id=draft.household_id,
     ).select_related("household_student__student").order_by("pk"))
@@ -102,6 +105,8 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         if not valid:
             raise FictionalReviewError("review_document_unverified")
     reasons = []
+    if school_questions.completion_missing():
+        reasons.append("Complete the applicable school questions. If an earlier saved answer no longer matches the current question, clear it, save, and reload before continuing.")
     from jireh.runtime.customer_contributor_sessions import contributor_reconciliation_status
 
     contributor_hold, reconciliation = contributor_reconciliation_status(draft, user=user)
@@ -140,6 +145,8 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
         [str(row.pk) for row in selections],
         [[str(row.pk), row.version, row.state] for row in docs],
     ]
+    if school_questions.catalog_binding is not None:
+        identity.append(["school-question-catalog-v1", *school_questions.catalog_binding])
     if durable_scope_mode() and expected_tax is not None:
         identity.append(["durable-tax-inventory-v1", expected_tax])
     # A return to an earlier roster must not resurrect a confirmed review.
@@ -162,6 +169,7 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
     if snapshot and not reasons:
         confirmation = SyntheticApplicationReview.objects.filter(
             questionnaire=snapshot, actor_user=user, state_digest=digest,
+            school_question_revision=catalog_revision,
         ).first()
     fee = quote_application_submission_fee(
         application_id=draft.pk, school_id=draft.school_id,
@@ -170,6 +178,7 @@ def _review_state(*, user, school_id, household_id, academic_year_id, key):
     return {
         "draft": draft, "snapshot": snapshot, "digest": digest,
         "revision": snapshot.revision if snapshot else 0,
+        "school_question_revision": catalog_revision,
         "children": children, "sections": sections, "documents": active,
         "detailed_profile": detailed_profile_readback(answers["financial_profile"]) if "financial_profile" in answers else [],
         "detailed_profile_present": "financial_profile" in answers,
@@ -210,6 +219,9 @@ def confirm_fictional_application_review(*, expected_digest, reviewed, **scope):
         questionnaire=state["snapshot"], actor_user=scope["user"],
         state_digest=state["digest"],
         defaults={"questionnaire_revision": state["revision"],
+                  "school_question_revision": state["school_question_revision"],
                   "disclosure_version": state["version"]},
     )
+    if record.school_question_revision != state["school_question_revision"]:
+        raise FictionalReviewError("review_state_changed")
     return record

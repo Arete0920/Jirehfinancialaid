@@ -7,9 +7,10 @@ from uuid import uuid5
 
 from jireh.schools.demo_seed import DEMO_SCHOOL_A_CODE
 
-from .questionnaire_validation import QuestionnaireValidationError
+from .questionnaire_validation import QuestionnaireValidationError, validate_typed_question_answer
 from .school_question_versions import (
     FictionalSchoolQuestionCatalog, FictionalSchoolQuestionDefinition, ValidatedSchoolQuestionAnswer,
+    incomplete_conditional_questions,
 )
 
 
@@ -25,6 +26,11 @@ class FictionalSchoolQuestionSet:
     catalog: FictionalSchoolQuestionCatalog
     definitions: tuple[FictionalSchoolQuestionDefinition, ...]
     saved: tuple[ValidatedSchoolQuestionAnswer, ...]
+    current: tuple[FictionalSchoolQuestionDefinition, ...]
+    catalog_binding: tuple[int, str] | None
+
+    def completion_missing(self):
+        return incomplete_conditional_questions(self.current, self.saved)
 
     def validate(self, rows):
         return _validate_rows(self.catalog, self.definitions, rows)
@@ -52,7 +58,7 @@ def _validate_rows(catalog, definitions, rows):
     return tuple(results)
 
 
-def school_questions_for_draft(draft, saved_rows):
+def school_questions_for_draft(draft, saved_rows, *, correction_reanswer=False):
     """Pin existing answers to their historical definitions and use current versions for new answers."""
     definitions = ()
     if (draft.school.code == DEMO_SCHOOL_A_CODE
@@ -90,7 +96,25 @@ def school_questions_for_draft(draft, saved_rows):
     # answers retain their exact version, options and label, even after retirement.
     selected = {definition.definition_id: definition for definition in current}
     selected.update({answer.definition.definition_id: answer.definition for answer in saved})
-    return FictionalSchoolQuestionSet(catalog, tuple(selected.values()), saved)
+    if correction_reanswer:
+        # An already submitted snapshot cannot save an incomplete draft to
+        # clear a now-incompatible answer. Permit an explicit new answer in a
+        # correction proposal, only for questions involved in current rules.
+        # Never rewrite the original encrypted answer or its historical label.
+        involved = {key for item in current if item.required_when is not None
+                    for key in (item.question_key, item.required_when.question_key)}
+        answers_by_id = {answer.definition.definition_id: answer for answer in saved}
+        for item in current:
+            previous = answers_by_id.get(item.definition_id)
+            if item.question_key not in involved or previous is None:
+                continue
+            try:
+                validate_typed_question_answer(value=previous.value, answer_type=item.answer_type,
+                                               enum_options=item.enum_options)
+            except QuestionnaireValidationError:
+                selected[item.definition_id] = item
+    return FictionalSchoolQuestionSet(catalog, tuple(selected.values()), saved, current,
+                                      (latest.revision, latest.catalog_sha256) if latest else None)
 
 
 def fictional_question_label(definition):

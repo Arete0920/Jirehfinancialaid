@@ -825,12 +825,17 @@ class ThreeStudentSubmittedAidBrowserAcceptance(
                         args=(self.school.pk, year.pk))
                     self.assertEqual(page.goto(question_url).status, 200)
                     payload = {"questions": [{"question_key": "fictional-checklist",
-                        "label": "Include fictional checklist?", "answer_type": "boolean", "enum_options": None}]}
+                        "label": "Include fictional checklist?", "answer_type": "boolean", "enum_options": None},
+                        {"question_key": "fictional-worksheet", "label": "Choose a fictional worksheet",
+                         "answer_type": "enum", "enum_options": ["A", "B"],
+                         "required_when": {"question_key": "fictional-checklist", "equals": False}}]}
                     page.get_by_label("Reviewed school question catalog JSON").fill(json.dumps(payload))
                     page.get_by_role("checkbox", name="Publish these reviewed synthetic questions", exact=False).check()
                     page.get_by_role("button", name="Publish question catalog", exact=True).press("Enter")
                     expect(page.get_by_role("heading", name="Historical question catalog")).to_be_visible()
                     expect(page.get_by_text("Include fictional checklist?", exact=True)).to_be_visible()
+                    expect(page.get_by_text("Required when fictional-checklist equals False.", exact=True)).to_be_visible()
+                    expect(page.get_by_text("Choose a fictional worksheet", exact=True)).to_be_visible()
                     expect(page.get_by_role("button", name="Publish question catalog", exact=True)).to_have_count(0)
                     self.assertEqual(errors, [])
                 finally:

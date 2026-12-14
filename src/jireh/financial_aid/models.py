@@ -697,6 +697,8 @@ class SyntheticApplicationReview(UUIDStampedModel):
     actor_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     questionnaire_revision = models.PositiveIntegerField()
     state_digest = models.CharField(max_length=64)
+    # Zero represents the original fixture catalog, or an unbound legacy review.
+    school_question_revision = models.PositiveIntegerField(default=0)
     disclosure_version = models.CharField(max_length=32, default=SYNTHETIC_REVIEW_VERSION)
 
     class Meta:
@@ -722,8 +724,11 @@ class SyntheticApplicationReview(UUIDStampedModel):
             return
         snapshot = self.questionnaire
         draft = snapshot.application
+        catalog_revision = SyntheticSchoolQuestionRevision.objects.filter(school_id=draft.school_id,
+            academic_year_id=draft.academic_year_id).order_by("-revision").values_list("revision", flat=True).first()
         if (
-            self.questionnaire_revision != snapshot.revision
+            self.school_question_revision != (catalog_revision or 0)
+            or self.questionnaire_revision != snapshot.revision
             or draft.status != AidApplication.STATUS_DRAFT
             or draft.household.school_id != draft.school_id
             or draft.academic_year.school_id != draft.school_id
@@ -1105,6 +1110,8 @@ class SyntheticFinalSubmission(UUIDStampedModel):
         if not all((self.application_id, self.consent_id, self.settlement_id, self.questionnaire_id)):
             return
         app, consent, event, questionnaire = self.application, self.consent, self.settlement, self.questionnaire
+        catalog_revision = SyntheticSchoolQuestionRevision.objects.filter(school_id=app.school_id,
+            academic_year_id=app.academic_year_id).order_by("-revision").values_list("revision", flat=True).first()
         if (not fixture_final_submission_allowed(app.school_id, app.household_id, app.academic_year_id)
                 or app.status != AidApplication.STATUS_DRAFT or not app.school.is_active or not app.household.is_active
                 or self.action_id is None or self.action_id.int == 0
@@ -1118,6 +1125,7 @@ class SyntheticFinalSubmission(UUIDStampedModel):
                 or consent.review.state_digest != self.review_digest
                 or consent.review.questionnaire_id != questionnaire.pk
                 or consent.review.questionnaire_revision != self.questionnaire_revision
+                or consent.review.school_question_revision != (catalog_revision or 0)
                 or event.attempt.application_id != app.pk or event.attempt.consent_receipt_id != consent.pk
                 or event.kind != SyntheticPaymentEvent.SETTLED or event.amount_cents != 5500 or event.currency != "USD"
                 or not nonprivileged_family_account(self.actor_user)):

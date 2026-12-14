@@ -123,7 +123,7 @@ CUSTOMER = {
         insert="id created_at updated_at questionnaire_id actor_user_id revision",
         purpose="Append encrypted questionnaire save audit metadata."),
     "financial_aid_syntheticapplicationreview": _write(
-        insert="id created_at updated_at questionnaire_id actor_user_id questionnaire_revision state_digest disclosure_version",
+        insert="id created_at updated_at questionnaire_id actor_user_id questionnaire_revision state_digest school_question_revision disclosure_version",
         purpose="Append exact review confirmation."),
     "financial_aid_syntheticprepaymenthandoff": _write(
         insert="id created_at updated_at confirmation_id notice_version", purpose="Append prepayment handoff."),

@@ -477,7 +477,7 @@ def save_correction_proposal(*, action_id, expected_base_version, collection_id,
         # An exact accepted retry retains its own links if live relationships
         # subsequently change; this evidence cannot authorize a new action.
         previous = _proposal_evidence(prior, key)["answers"]
-    payload = _encode(answers, catalog, policy, draft=app, previous=previous)
+    payload = _encode(answers, catalog, policy, draft=app, previous=previous, correction_reanswer=prior is None)
     normalized = json.loads(payload)
     detailed_policy = None
     if "financial_profile" in normalized:
@@ -497,6 +497,8 @@ def save_correction_proposal(*, action_id, expected_base_version, collection_id,
         return prior
     base = _current_base(original, expected_base_version, key)
     questions = school_questions_for_draft(app, normalized.get("school_questions", []))
+    if questions.completion_missing():
+        _error("review_required")
     evidence = {"children": base["children"], "documents": base["documents"], "school_questions": [
         {"label": fictional_question_label(answer.definition), "version": answer.definition.version,
          "value": ("Yes" if answer.value else "No") if type(answer.value) is bool else answer.value}
