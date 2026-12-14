@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import timedelta
 from importlib import import_module
 from threading import Barrier
+from unittest import skipUnless
 from unittest.mock import patch
 from uuid import UUID, uuid4, uuid5
 
@@ -18,6 +19,7 @@ from django.utils import timezone
 
 from jireh.schools.grant_admin import revoke_household_access
 from jireh.schools.models import GrantTransitionEvent, HouseholdAccess, Student
+from jireh.schools.test_restricted_redemption import RestrictedPostgresLoginMixin
 
 from . import test_synthetic_settlement as settlement_fixture
 from .document_lifecycle import create_synthetic_document
@@ -94,6 +96,17 @@ class FinalSubmissionFixture:
         self.assertEqual(self.draft.status, AidApplication.STATUS_DRAFT)
         self.assertFalse(SyntheticFinalSubmission.objects.exists())
         self.assertFalse(SyntheticFinalSubmissionAudit.objects.exists())
+
+    def publish_question_catalog(self, expected_revision=0):
+        from django.contrib.auth.models import Permission
+        from .submitted_aid import PERMISSIONS, publish_school_questions
+
+        director = self.fixture["director_a"]
+        director.user_permissions.add(Permission.objects.get(codename=PERMISSIONS["configure"]))
+        with self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE=True):
+            return publish_school_questions(user=director, school_id=self.scope["school_id"],
+                academic_year_id=self.scope["academic_year_id"], action_id=uuid4(),
+                expected_revision=expected_revision, catalog_payload={"questions": []})
 
     def next_window(self, *, opens_at=None, closes_at=None):
         now = timezone.now()
@@ -211,6 +224,19 @@ class FinalSubmissionTests(FinalSubmissionFixture, TestCase):
         self.assertEqual(SyntheticPendingPayment.objects.count(), 1)
         self.assertEqual(SyntheticPaymentEvent.objects.count(), 1)
 
+    def test_new_catalog_does_not_rewrite_or_invalidate_exact_submitted_retry(self):
+        self.event()
+        action = uuid4()
+        snapshot = self.submit(action_id=action)
+        self.assertEqual(snapshot.consent.review.school_question_revision, 0)
+        original = snapshot_evidence(snapshot, key=settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+        self.publish_question_catalog()
+        self.assertEqual(self.submit(action_id=action).pk, snapshot.pk)
+        self.assertEqual(snapshot_evidence(read_fictional_final_submission(**self.scope),
+            key=settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY), original)
+        self.assertEqual(SyntheticPaymentEvent.objects.count(), 1)
+        self.assertEqual(SyntheticFinalSubmissionAudit.objects.count(), 1)
+
     def test_conflicting_action_or_digest_cannot_replace_the_submission(self):
         self.event()
         action = uuid4()
@@ -309,6 +335,33 @@ class FinalSubmissionTests(FinalSubmissionFixture, TestCase):
         with self.assertRaisesRegex(SubmissionContractError, "^submission_payment_exception_review_required$"):
             self.submit()
         self.assert_draft_without_submission()
+        self.assertEqual(SyntheticPendingPayment.objects.count(), 1)
+
+    def test_conditional_catalog_publication_invalidates_old_review_and_settlement(self):
+        from django.contrib.auth.models import Permission
+        from .submitted_aid import PERMISSIONS, publish_school_questions
+        from .synthetic_application_review import read_fictional_application_review
+
+        self.event()
+        old_digest = self.digest
+        director = self.fixture["director_a"]
+        director.user_permissions.add(Permission.objects.get(codename=PERMISSIONS["configure"]))
+        controller = {"question_key": "example-checklist", "label": "Include checklist?",
+                      "answer_type": "boolean", "enum_options": None}
+        target = {"question_key": "additional-worksheet", "label": "Additional worksheet?",
+                  "answer_type": "enum", "enum_options": ["A", "B"],
+                  "required_when": {"question_key": "example-checklist", "equals": False}}
+        with self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE=True):
+            publish_school_questions(user=director, school_id=self.scope["school_id"],
+                academic_year_id=self.scope["academic_year_id"], action_id=uuid4(), expected_revision=0,
+                catalog_payload={"questions": [controller, target]})
+        current = read_fictional_application_review(**self.scope, key=settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+        self.assertNotEqual(current["digest"], old_digest)
+        self.assertTrue(any("applicable school questions" in reason for reason in current["reasons"]))
+        with self.assertRaisesRegex(SubmissionContractError, "^submission_review_changed$"):
+            self.submit(expected_digest=old_digest)
+        self.assert_draft_without_submission()
+        self.assertEqual(SyntheticPaymentEvent.objects.count(), 1)
         self.assertEqual(SyntheticPendingPayment.objects.count(), 1)
 
     def test_reversed_or_duplicate_settlement_cannot_submit(self):
@@ -568,6 +621,34 @@ class FinalSubmissionPostgresTests(FinalSubmissionFixture, TransactionTestCase):
                     self.raw("SET CONSTRAINTS ALL IMMEDIATE", [])
         self.assert_draft_without_submission()
 
+    def test_stale_catalog_revision_blocks_direct_snapshot_insert(self):
+        self.event()
+        values = self.prospective_snapshot()
+        self.publish_question_catalog()
+        with self.assertRaisesRegex(IntegrityError, "Invalid submitted evidence binding"), transaction.atomic():
+            SyntheticFinalSubmission.objects.bulk_create([SyntheticFinalSubmission(**values)])
+        self.assert_draft_without_submission()
+        self.assertEqual(SyntheticPaymentEvent.objects.count(), 1)
+
+    def test_catalog_publication_after_snapshot_insert_blocks_deferred_commit(self):
+        self.event()
+        values = self.prospective_snapshot()
+        inserted = False
+        with self.assertRaisesRegex(IntegrityError, "Invalid submitted evidence binding"):
+            with transaction.atomic():
+                SyntheticFinalSubmission.objects.bulk_create([SyntheticFinalSubmission(**values)])
+                SyntheticFinalSubmissionAudit.objects.create(
+                    submission_id=values["id"], actor_user_id=values["actor_user_id"])
+                self.raw("UPDATE financial_aid_aidapplication SET status=%s WHERE id=%s",
+                         [AidApplication.STATUS_SUBMITTED, self.draft.pk])
+                self.publish_question_catalog()
+                inserted = True
+        self.assertTrue(inserted, "The valid snapshot and new catalog must precede the deferred rejection.")
+        self.assert_draft_without_submission()
+        from .models import SyntheticSchoolQuestionRevision
+        self.assertFalse(SyntheticSchoolQuestionRevision.objects.exists())
+        self.assertEqual(SyntheticPaymentEvent.objects.count(), 1)
+
     def test_orphan_snapshot_cannot_commit_without_state_and_audit(self):
         self.event()
         values = self.prospective_snapshot()
@@ -741,3 +822,49 @@ class FinalSubmissionPostgresTests(FinalSubmissionFixture, TransactionTestCase):
             self.assert_draft_without_submission()
         self.assertEqual(SyntheticPendingPayment.objects.count(), 1)
         self.assertEqual(SyntheticPaymentEvent.objects.count(), 1)
+
+
+@skipUnless(connection.vendor == "postgresql", "Actual restricted PostgreSQL login required")
+@override_settings(**_FINAL_SETTINGS)
+class RestrictedCatalogReviewBindingTests(RestrictedPostgresLoginMixin, FinalSubmissionFixture, TransactionTestCase):
+    def setUp(self):
+        self.setUpTestData()
+        super().setUp()
+
+    prospective_snapshot = FinalSubmissionPostgresTests.prospective_snapshot
+
+    def test_restricted_submit_rejects_stale_catalog_and_noncurrent_snapshot(self):
+        from psycopg.errors import CheckViolation
+        from psycopg import IsolationLevel
+
+        self.event()
+        values = self.prospective_snapshot()
+        sql = "SELECT public.jireh_restricted_submit_v1(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+        args = tuple(values[name] for name in ("id", "action_id", "actor_user_id", "application_id",
+            "consent_id", "settlement_id", "questionnaire_id", "questionnaire_revision",
+            "review_digest", "plan_id", "evidence_ciphertext"))
+        # The same actual-role transition must work before changing the catalog.
+        with self.customer_connection() as customer:
+            self.assertEqual(customer.execute(sql, args).fetchone()[0], values["id"])
+            customer.execute("SET CONSTRAINTS ALL IMMEDIATE")
+            customer.rollback()
+        self.assert_draft_without_submission()
+        for isolation in (IsolationLevel.REPEATABLE_READ, IsolationLevel.SERIALIZABLE):
+            with self.subTest(isolation=isolation), self.assertRaisesRegex(CheckViolation,
+                    "School question binding requires current transaction snapshot"), self.customer_connection() as customer:
+                customer.isolation_level = isolation
+                customer.execute(sql, args)
+        self.publish_question_catalog()
+        with self.assertRaisesRegex(CheckViolation, "Invalid submitted evidence binding"), self.customer_connection() as customer:
+            customer.execute(sql, args)
+        self.assert_draft_without_submission()
+        self.assertEqual(SyntheticPaymentEvent.objects.count(), 1)
+        # Customer INSERT privilege cannot create a fresh review bearing the old catalog revision.
+        review = self.consent.review
+        with self.assertRaisesRegex(CheckViolation, "Invalid fictional review evidence"), self.customer_connection() as customer:
+            customer.execute("INSERT INTO public.financial_aid_syntheticapplicationreview "
+                "(id,created_at,updated_at,questionnaire_id,actor_user_id,questionnaire_revision,"
+                "state_digest,school_question_revision,disclosure_version) "
+                "VALUES (%s,clock_timestamp(),clock_timestamp(),%s,%s,%s,%s,%s,%s)",
+                (uuid4(), review.questionnaire_id, review.actor_user_id, review.questionnaire_revision,
+                 "0" * 64, 0, review.disclosure_version))

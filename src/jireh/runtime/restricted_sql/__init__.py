@@ -73,6 +73,25 @@ _V4_GUARD_CHANGES = {
 }
 
 
+_CATALOG_GUARD_CHANGES = {
+    "jireh_validate_final_snapshot": (
+        ("    PERFORM 1 FROM public.financial_aid_aidapplication a",
+         """    IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='School question binding requires current transaction snapshot';
+    END IF;
+    PERFORM 1 FROM public.financial_aid_aidapplication a
+    JOIN public.schools_academicyear y ON y.id=a.academic_year_id AND y.school_id=a.school_id
+    WHERE a.id=snapshot.application_id FOR UPDATE OF y;
+    PERFORM 1 FROM public.financial_aid_aidapplication a"""),
+        ("      AND r.questionnaire_revision=q.revision AND r.state_digest=snapshot.review_digest",
+         """      AND r.questionnaire_revision=q.revision AND r.state_digest=snapshot.review_digest
+      AND r.school_question_revision = (SELECT COALESCE(MAX(sq.revision),0)
+          FROM public.financial_aid_syntheticschoolquestionrevision sq
+          WHERE sq.school_id=a.school_id AND sq.academic_year_id=a.academic_year_id)"""),
+    ),
+}
+
+
 def routines():
     captured = json.loads(_SNAPSHOT_PATH.read_text(encoding="utf-8"))
     guards = []
@@ -84,6 +103,10 @@ def routines():
         for previous, updated in _V4_GUARD_CHANGES.get(routine.name, ()):
             if body.count(previous) != 1:
                 raise ValueError("Reviewed geographic assessment guard anchor unavailable")
+            body = body.replace(previous, updated)
+        for previous, updated in _CATALOG_GUARD_CHANGES.get(routine.name, ()):
+            if body.count(previous) != 1:
+                raise ValueError("Reviewed school question binding guard anchor unavailable")
             body = body.replace(previous, updated)
         if routine.name == "jireh_sub_decision_guard":
             body = body.replace("public.jireh_restricted_private_contributor_hold_v1(NEW.actor_user_id,a.id)",
@@ -146,7 +169,9 @@ def manifest():
                 source_file=value["provenance"], original_source_sha256=value["original_source_sha256"],
                 transformations=[*value.get("transformations", []), *(
                     ["Apply the reviewed V4 result shape and restricted version-specific reference-tax award guard."]
-                    if value["name"] in _V4_GUARD_CHANGES else [])]) for value in captured["guards"]},
+                    if value["name"] in _V4_GUARD_CHANGES else []), *(
+                    ["Bind new submission and deferred commit to the current immutable school-year question revision under the publication lock."]
+                    if value["name"] in _CATALOG_GUARD_CHANGES else [])]) for value in captured["guards"]},
         operation_signatures=[routine.signature for routine in OPERATIONS],
         prepared_only=True, database_executed=False)
 

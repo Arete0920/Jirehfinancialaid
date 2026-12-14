@@ -105,7 +105,8 @@ def _locked_draft(user, school_id, household_id, academic_year_id):
     )
 
 
-def _encode(answers, catalog, policy, *, draft, previous, allow_roster_change=False):
+def _encode(answers, catalog, policy, *, draft, previous, allow_roster_change=False,
+            correction_reanswer=False):
     if type(policy) is not FictionalQuestionnairePolicy:
         raise QuestionnaireValidationError("questionnaire_policy_invalid")
     if type(answers) is not dict or set(answers) - {*_SECTIONS, "school_questions", "household", "financial_profile"}:
@@ -153,7 +154,7 @@ def _encode(answers, catalog, policy, *, draft, previous, allow_roster_change=Fa
     if "school_questions" in answers or "school_questions" in previous:
         saved_questions = previous.get("school_questions", [])
         question_rows = answers.get("school_questions", saved_questions)
-        school_questions_for_draft(draft, saved_questions).validate(question_rows)
+        school_questions_for_draft(draft, saved_questions, correction_reanswer=correction_reanswer).validate(question_rows)
         answers = {**answers, "school_questions": question_rows}
     if "financial_profile" in answers or "financial_profile" in previous:
         from jireh.runtime.restricted_admission import restricted_profile_requested

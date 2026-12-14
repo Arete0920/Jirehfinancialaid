@@ -341,6 +341,66 @@ class WorkspaceReviewTests(TestCase):
         self.draft.refresh_from_db()
         self.assertEqual(self.draft.status, AidApplication.STATUS_DRAFT)
 
+    def test_conditional_school_questions_preserve_drafts_and_bind_review_to_publication(self):
+        from jireh.financial_aid.models import SyntheticSchoolQuestionRevision
+        from jireh.financial_aid.school_question_versions import school_question_catalog_digest
+        from jireh.financial_aid.submitted_aid import publish_school_questions, PERMISSIONS
+
+        self.prepare()
+        original = self.state()["digest"]
+        self.assertEqual(self.confirm(original).status_code, 302)
+        director = self.fixture["director_a"]
+        director.user_permissions.add(Permission.objects.get(codename=PERMISSIONS["configure"]))
+        configuration = {"school_id": self.ids["school_id"], "academic_year_id": self.ids["academic_year_id"],
+                         "user": director}
+        root = {"question_key": "check", "label": "Check?", "answer_type": "boolean", "enum_options": None}
+        dependent = {"question_key": "worksheet", "label": "Worksheet?", "answer_type": "enum",
+                     "enum_options": ["A", "B"], "required_when": {"question_key": "check", "equals": False}}
+        payload = {"questions": [root, dependent]}
+        from jireh.financial_aid.test_final_submission import _FINAL_SETTINGS
+
+        def publish(content, revision):
+            # The signed financial profile owns publication. Exercise the
+            # existing disposable workspace separately for family review.
+            with self.settings(**(_FINAL_SETTINGS | {"JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE": True,
+                    "JIREH_FINANCIAL_FIXTURE_SCOPES": ((self.ids["school_id"], self.ids["household_id"],
+                                                       self.ids["academic_year_id"]),)})):
+                return publish_school_questions(**configuration, action_id=uuid4(), expected_revision=revision,
+                                                catalog_payload=content)
+
+        first = publish(payload, 0)
+        root_definition, dependent_definition = first.as_definitions()
+        state = self.state()
+        self.assertNotEqual(state["digest"], original)
+        self.assertIsNone(state["confirmation"])
+        self.assertTrue(any("applicable school questions" in reason for reason in state["reasons"]))
+        self.assertEqual(self.confirm(state["digest"]).status_code, 400)
+        record = {"definition_id": str(root_definition.definition_id),
+                  "definition_version": root_definition.version, "answer": False}
+        self.answers["school_questions"] = [record]
+        self.assertEqual(self.save(1), 2)
+        self.assertIsNone(self.state()["confirmation"])
+        self.assertTrue(any("applicable school questions" in reason for reason in self.state()["reasons"]))
+        self.answers["school_questions"].append({"definition_id": str(dependent_definition.definition_id),
+                    "definition_version": dependent_definition.version, "answer": "A"})
+        self.assertEqual(self.save(2), 3)
+        complete = self.state()
+        self.assertEqual(complete["reasons"], [])
+        self.assertEqual(self.confirm(complete["digest"]).status_code, 302)
+        self.assertEqual(self.state()["confirmation"].school_question_revision, 1)
+        changed = {"questions": [root, dependent | {"label": "Revised worksheet?"}]}
+        publish(changed, 1)
+        current = self.state()
+        self.assertNotEqual(current["digest"], complete["digest"])
+        self.assertIsNone(current["confirmation"])
+        self.assertEqual(current["reasons"], [])
+        self.assertEqual(current["school_questions"][1]["label"], dependent["label"])
+        self.assertEqual(SyntheticSchoolQuestionRevision.objects.get(pk=first.pk).catalog_sha256,
+                         school_question_catalog_digest(payload))
+        self.assertEqual(self.confirm(complete["digest"]).status_code, 409)
+        self.assertEqual(self.confirm(current["digest"]).status_code, 302)
+        self.assertEqual(self.state()["confirmation"].school_question_revision, 2)
+
     def test_incomplete_explicit_confirmation_and_stale_digest(self):
         self.assertContains(self.client.get(self.url, secure=True), "Incomplete rehearsal")
         self.assertEqual(self.confirm(self.state()["digest"]).status_code, 400)

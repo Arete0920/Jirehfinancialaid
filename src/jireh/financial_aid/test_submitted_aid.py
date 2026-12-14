@@ -3662,6 +3662,26 @@ class DurableGeographicPublicationTests(GeographicCustomerLoginFixture, Transact
         with self.assertRaises(IntegrityError), transaction.atomic():
             SyntheticSchoolQuestionRevision.objects.filter(pk=first.pk).update(catalog_payload={"questions": []})
         self.assertEqual(SyntheticSchoolQuestionRevision.objects.filter(academic_year=year).count(), 2)
+        target = {"question_key": "fictional-worksheet", "label": "Choose a worksheet", "answer_type": "enum",
+                  "enum_options": ["A", "B"]}
+        condition = {"question_key": item["question_key"], "equals": False}
+        conditional = {"questions": [item, target | {"required_when": condition}]}
+        for bad_condition in (None, {"question_key": "missing", "equals": False},
+                              {"question_key": target["question_key"], "equals": "A"},
+                              condition | {"equals": 0}, condition | {"equals": "false"},
+                              condition | {"expression": "invalid"}):
+            with self.subTest(condition=bad_condition), self.assertRaises(CheckViolation), self.customer_connection() as customer:
+                customer.execute(sql, (uuid4(), uuid4(), actor.pk, school.pk, year.pk, 2,
+                    Jsonb({"questions": [item, target | {"required_when": bad_condition}]})))
+        with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+            customer.execute(sql, (uuid4(), uuid4(), actor.pk, school.pk, year.pk, 2,
+                Jsonb({"questions": [item | {"required_when": {"question_key": target["question_key"], "equals": "A"}},
+                                    target | {"required_when": condition}]})))
+        with self.actual_customer(settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY):
+            third = publish_school_questions(**scope, action_id=uuid4(), expected_revision=2, catalog_payload=conditional)
+            self.assertEqual(third.catalog_sha256, school_question_catalog_digest(conditional))
+            self.assertIs(third.as_definitions()[1].required_when.equals, False)
+        self.assertEqual(SyntheticSchoolQuestionRevision.objects.filter(academic_year=year).count(), 3)
 
     def test_customer_login_publishes_annual_plans_only_inside_current_authority(self):
         from psycopg.errors import CheckViolation, InsufficientPrivilege

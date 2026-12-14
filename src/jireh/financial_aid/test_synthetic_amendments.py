@@ -140,6 +140,48 @@ class SyntheticAmendmentTests(AmendmentFixture, TestCase):
         self.assertEqual(self.propose(collection).base_version, 1)
         self.assert_no_extra_fee()
 
+    def test_conditional_correction_requires_explicit_compatible_answer_without_rewriting_history(self):
+        from .fictional_school_questions import school_questions_for_draft
+        from .submitted_aid import PERMISSIONS, publish_school_questions
+        from jireh.schools.workspace_questionnaire import SchoolQuestionForm
+
+        actor = self.fixture["director_a"]
+        actor.user_permissions.add(Permission.objects.get(codename=PERMISSIONS["configure"]))
+        original_evidence = snapshot_evidence(self.original, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY)
+        root = {"question_key": "example-checklist", "label": "Include checklist?",
+                "answer_type": "boolean", "enum_options": None}
+        target = {"question_key": "example-worksheet", "label": "Revised worksheet?",
+                  "answer_type": "enum", "enum_options": ["Worksheet A"],
+                  "required_when": {"question_key": "example-checklist", "equals": False}}
+        config = dict(user=actor, school_id=self.scope["school_id"], academic_year_id=self.scope["academic_year_id"])
+        with self.settings(JIREH_SYNTHETIC_SUBMITTED_AID_ACCEPTANCE=True):
+            first = publish_school_questions(**config, action_id=uuid4(), expected_revision=0,
+                                             catalog_payload={"questions": [root, target]})
+            _, target_definition = first.as_definitions()
+            selected = school_questions_for_draft(self.draft, self.answers["school_questions"], correction_reanswer=True)
+            form = SchoolQuestionForm(selected)
+            self.assertEqual(form["question-example-checklist-version"].value(), "v1")
+            self.assertEqual(form["question-example-worksheet-version"].value(), target_definition.version)
+            self.assertEqual(form["question-example-worksheet"].value(), "")
+            self.assertIn("original submitted answer remains in history", form.fields["question-example-worksheet"].help_text)
+            collection = self.collect()
+            with self.assertRaises(QuestionnaireValidationError):
+                self.propose(collection)
+            answers = deepcopy(self.changed_answers)
+            answers["school_questions"] = answers["school_questions"][:1]
+            with self.assertRaisesRegex(SubmissionContractError, "review_required"):
+                self.propose(collection, answers=answers)
+            answers["school_questions"].append({"definition_id": str(target_definition.definition_id),
+                "definition_version": target_definition.version, "answer": "Worksheet A"})
+            action = uuid4()
+            proposal = self.propose(collection, answers=answers, action_id=action)
+            self.assertEqual(self.propose(collection, answers=answers, action_id=action).pk, proposal.pk)
+            self.decide(self.request(proposal))
+            current = read_effective_family_submission(**self.scope)
+            self.assertEqual(current["answers"]["school_questions"], answers["school_questions"])
+            self.assertEqual(snapshot_evidence(self.original, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY), original_evidence)
+            self.assert_no_extra_fee()
+
     def test_saved_proposal_can_be_resumed_and_school_answers_keep_their_definition_versions(self):
         collection = self.collect()
         self.changed_answers["school_questions"][0]["answer"] = True

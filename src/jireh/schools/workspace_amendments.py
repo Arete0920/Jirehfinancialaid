@@ -246,7 +246,7 @@ def workspace_amendment_editor(request, school_id, household_id, academic_year_i
         policy = _policy_for_snapshot(frozen, application, settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY,
                                       fixture_policy)
         contributors = household_member_choices(saved, contributors)
-        questions = school_questions_for_draft(application, saved.get("school_questions", []))
+        questions = school_questions_for_draft(application, saved.get("school_questions", []), correction_reanswer=True)
         catalog = json.loads(_CATALOG.read_text(encoding="utf-8"))
         if any(row.get(field) not in policy.member_ids for section, field in _MEMBER_FIELD.items()
                for row in saved.get(section, [])):
