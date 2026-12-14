@@ -935,6 +935,69 @@ class ThreeStudentSubmittedAidBrowserAcceptance(
                               .values_list("amount_cents", flat=True)), [0, 10000])
         self.assertEqual(SyntheticStudentAidDecisionAudit.objects.count(), 2)
 
+    @override_settings(JIREH_SYNTHETIC_INFORMATION_REQUEST_ACCEPTANCE=True)
+    def test_signed_information_request_text_exchange(self):
+        from playwright.sync_api import expect, sync_playwright
+        from .models import SyntheticInformationRequestEvent
+
+        director_args = (self.school.pk, self.year.pk, self.draft.pk)
+        family_args = (self.school.pk, self.household.pk, self.year.pk, self.draft.pk)
+        director_index = fixtures.ORIGIN + reverse("jireh_director_information_requests", args=director_args)
+        family_index = fixtures.ORIGIN + reverse("jireh_family_information_requests", args=family_args)
+        case = fixtures.ORIGIN + self.case_url(page=True)
+        family = fixtures.ORIGIN + self.family()
+        self.actor.user_permissions.add(Permission.objects.get(content_type__app_label="financial_aid",
+            content_type__model="syntheticamendmentdecision", codename="review_synthetic_submission_amendment"))
+
+        def logout(page):
+            page.goto(fixtures.ORIGIN + "/customer/")
+            page.get_by_role("button", name="Sign out").click()
+            expect(page.get_by_role("heading", name="Family sign-in")).to_be_visible(timeout=15000)
+
+        with _https_server(fixtures.RP) as (port, pin, _), sync_playwright() as playwright:
+            browser, context, page, errors = _financial_browser(playwright, port, pin)
+            try:
+                self.assertEqual(page.goto(director_index).status, 403)
+                self._director_login(context, page, expect, case)
+                self.assertEqual(page.goto(case).status, 200)
+                page.get_by_role("link", name="Information requests", exact=True).click()
+                page.get_by_label("Request for the family").fill("Synthetic request for more context.")
+                page.get_by_role("button", name="Save draft request").click()
+                expect(page.get_by_role("status")).to_have_text("Draft")
+                director_detail = page.url
+                logout(page)
+                self._family_login(page, expect)
+                self.assertEqual(page.goto(family).status, 200)
+                page.get_by_role("link", name="Information requests", exact=True).click()
+                expect(page.get_by_text("No requests are available.")).to_be_visible()
+                self.assertEqual(page.goto(director_detail).status, 403)
+                logout(page)
+                self._director_login(context, page, expect, case)
+                page.goto(director_detail)
+                page.get_by_role("button", name="Publish to family portal").click()
+                expect(page.get_by_role("status")).to_have_text("Published")
+                logout(page)
+                self._family_login(page, expect)
+                self.assertEqual(page.goto(family_index).status, 200)
+                page.get_by_role("link", name="Open request", exact=False).click()
+                expect(page.get_by_text("Synthetic request for more context.")).to_be_visible()
+                page.get_by_label("Your response").fill("Synthetic family response.")
+                page.get_by_role("button", name="Submit response").click()
+                expect(page.get_by_role("status")).to_have_text("Response received")
+                logout(page)
+                self._director_login(context, page, expect, case)
+                page.goto(director_detail)
+                expect(page.get_by_text("Synthetic family response.")).to_be_visible()
+                page.get_by_role("checkbox", name="I reviewed the exact response").check()
+                page.get_by_role("button", name="Resume assessment review").click()
+                page.reload()
+                expect(page.get_by_role("status")).to_have_text("Response reviewed")
+                self.assertEqual(errors, [])
+            finally:
+                browser.close()
+        self.assertEqual(list(SyntheticInformationRequestEvent.objects.order_by("revision")
+                              .values_list("stage", flat=True)), ["DRAFT", "PUBLISH", "RESPOND", "RESUME"])
+
     def test_three_student_assessment_and_decisions(self):
         from playwright.sync_api import expect, sync_playwright
 

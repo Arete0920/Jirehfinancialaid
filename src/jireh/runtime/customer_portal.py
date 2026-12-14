@@ -92,7 +92,8 @@ def _page(request, mode, **context):
     nonce = secrets.token_urlsafe(24)
     template = "jireh/customer_portal_auth.html" if mode == "auth" else "jireh/customer_workspace.html"
     response = render(request, template, {
-        "mode": mode, "csp_nonce": nonce, "authenticated": request.user.is_authenticated,
+        "mode": mode,
+        "request_correspondence": getattr(settings, "JIREH_SYNTHETIC_INFORMATION_REQUEST_ACCEPTANCE", False) is True, "csp_nonce": nonce, "authenticated": request.user.is_authenticated,
         "nil_school": _NIL, "nil_household": _SECOND, **context,
     })
     response["Content-Security-Policy"] = (

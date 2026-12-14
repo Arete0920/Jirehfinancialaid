@@ -1679,6 +1679,86 @@
     ],
     "model": "financial_aid.SyntheticGeographicAssessmentAdmission"
   },
+  "financial_aid_syntheticinformationrequestevent": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "created_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "updated_at",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "submission_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "request_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "action_id",
+        "primary_key": false,
+        "type": "UUIDField"
+      },
+      {
+        "name": "revision",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "stage",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "source_version",
+        "primary_key": false,
+        "type": "PositiveIntegerField"
+      },
+      {
+        "name": "source_digest",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "actor_user_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "director_grant_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "household_grant_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "grant_epoch",
+        "primary_key": false,
+        "type": "DateTimeField"
+      },
+      {
+        "name": "payload_ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      }
+    ],
+    "model": "financial_aid.SyntheticInformationRequestEvent"
+  },
   "financial_aid_syntheticintakewindow": {
     "columns": [
       {

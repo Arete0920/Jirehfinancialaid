@@ -1928,3 +1928,48 @@ class SyntheticDirectorAwardSessionEvent(_SyntheticSubmittedAidRecord):
         from .director_award_session import validate_session_event
 
         validate_session_event(self)
+
+
+class SyntheticInformationRequestEvent(UUIDStampedModel):
+    """Append-only confidential correspondence on a submitted fictional case."""
+
+    STAGES = ("DRAFT", "PUBLISH", "RESPOND", "RESUME")
+    MAX_CIPHERTEXT_BYTES = 65564
+
+    submission = models.ForeignKey(SyntheticFinalSubmission, on_delete=models.PROTECT)
+    request_id = models.UUIDField()
+    action_id = models.UUIDField(unique=True)
+    revision = models.PositiveIntegerField()
+    stage = models.CharField(max_length=16)
+    source_version = models.PositiveIntegerField()
+    source_digest = models.CharField(max_length=64)
+    actor_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    director_grant = models.ForeignKey("schools.SchoolStaffAccess", on_delete=models.PROTECT, null=True, blank=True)
+    household_grant = models.ForeignKey("schools.HouseholdAccess", on_delete=models.PROTECT, null=True, blank=True)
+    grant_epoch = models.DateTimeField()
+    payload_ciphertext = models.BinaryField(max_length=MAX_CIPHERTEXT_BYTES, editable=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("request_id", "revision"), name="jireh_info_request_revision"),
+            models.CheckConstraint(condition=Q(revision__gt=0, source_version__gt=0,
+                source_digest__regex=r"^[0-9a-f]{64}$"), name="jireh_info_request_metadata"),
+            models.CheckConstraint(condition=(
+                Q(stage__in=("DRAFT", "PUBLISH", "RESUME"), director_grant__isnull=False, household_grant__isnull=True)
+                | Q(stage="RESPOND", director_grant__isnull=True, household_grant__isnull=False)),
+                name="jireh_info_request_role"),
+        ]
+
+    def clean(self):
+        super().clean()
+        from .information_request_storage import validate_event_record
+
+        validate_event_record(self)
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Information request history is immutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Information request history is immutable.")
