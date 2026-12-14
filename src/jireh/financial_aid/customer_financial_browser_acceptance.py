@@ -1417,3 +1417,106 @@ class TaxReviewBrowserAcceptance(TaxIncomeFixture, SubmittedAidReaderFixture, Tr
                 self.assertEqual(errors, [])
             finally:
                 browser.close()
+
+
+@override_settings(**(financial.CustomerFinancialPortalTests._overridden_settings | submitted_fixtures._SETTINGS | {
+    "JIREH_SYNTHETIC_INFORMATION_REQUEST_ACCEPTANCE": True,
+}))
+class InformationRequestBrowserAcceptance(SubmittedAidReaderFixture, TransactionTestCase):
+    """Real HTTPS family login and director WebAuthn through reviewed response."""
+
+    _family_login = AuthenticatedFinancialBrowserAcceptance._family_login
+    _director_login = AuthenticatedFinancialBrowserAcceptance._director_login
+
+    def setUp(self):
+        from .test_information_request_storage import verified_notice_contact
+
+        self.setUpTestData()
+        super().setUp()
+        self.credential = DirectorWebAuthnCredential.objects.get(grant=self.grant, credential_id_digest=self.digest)
+        self.actor.user_permissions.add(Permission.objects.get(codename="review_synthetic_submission_amendment"))
+        verified_notice_contact(self.parent)
+
+    def test_signed_correspondence_and_assessment_resumption(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        from .models import SyntheticInformationRequestEvent
+
+        origin = fixtures.ORIGIN
+        case_url = origin + self.case_url(page=True)
+        family_url = origin + reverse("jireh_workspace_family", args=(self.school.pk, self.household.pk, self.year.pk))
+        queue_url = origin + reverse("jireh_workspace_director", args=(self.school.pk, self.year.pk))
+        director_url = origin + reverse("jireh_director_information_requests",
+                                        args=(self.school.pk, self.year.pk, self.draft.pk))
+        text = "Explain this fictional difference. <b>Portal text only</b>"
+        answer = "Here is the fictional supporting explanation."
+        with _https_server(fixtures.RP) as (port, pin, _), sync_playwright() as playwright:
+            browser, director, page, errors = _financial_browser(playwright, port, pin)
+            family = browser.new_context(service_workers="block")
+            family.route("**/*", lambda route: route.continue_()
+                         if route.request.url.startswith(origin + "/") else route.abort())
+            try:
+                recipient = family.new_page()
+                self._family_login(recipient, expect)
+                self.assertEqual(recipient.goto(director_url).status, 403)
+                self._director_login(director, page, expect, case_url)
+                page.goto(case_url)
+                page.get_by_role("link", name="Information requests").click()
+                expect(page.get_by_role("heading", name="Information requests")).to_be_visible(timeout=5000)
+                page.locator('[data-correspondence-action="draft"]').get_by_label("Request").fill(text, timeout=5000)
+                page.get_by_role("button", name="Save draft request").click()
+                expect(page.get_by_text(text, exact=True)).to_be_visible()
+                detail_url = page.url
+                recipient.goto(family_url)
+                recipient.get_by_role("link", name="Information requests").click()
+                expect(recipient.get_by_text("No requests are available.")).to_be_visible()
+                family_list = recipient.url
+                request_id = detail_url.rstrip("/").rsplit("/", 1)[1]
+                self.assertEqual(recipient.goto(family_list + request_id + "/").status, 404)
+
+                page.get_by_role("button", name="Publish to family portal").click()
+                expect(page.get_by_role("status")).to_have_text("Published")
+                page.get_by_role("button", name="Queue synthetic notification").click()
+                expect(page.get_by_text("Synthetic notification status: SMTP_ACCEPTED")).to_be_visible()
+                page.get_by_role("button", name="Reconcile synthetic notification").click()
+                expect(page.get_by_text("Synthetic notification status: CONFIRMED")).to_be_visible()
+                page.goto(queue_url)
+                expect(page.get_by_role("link", name="Waiting for family response")).to_be_visible()
+                page.goto(case_url)
+                expect(page.get_by_text("Review the family’s response in correspondence", exact=False)).to_be_visible()
+
+                recipient.goto(family_list)
+                recipient.get_by_role("link", name="Open request 1").click()
+                expect(recipient.get_by_text(text, exact=True)).to_be_visible()
+                self.assertEqual(recipient.locator(".correspondence-text b").count(), 0)
+                recipient.locator('[data-correspondence-action="respond"]').get_by_label("Response").fill(answer)
+                recipient.get_by_label("Supplemental synthetic PDF").set_input_files({
+                    "name": "synthetic.pdf", "mimeType": "application/pdf", "buffer": _ALLOWED_FIXTURES[0],
+                })
+                recipient.get_by_role("button", name="Submit response").click()
+                expect(recipient.get_by_role("status")).to_have_text("Response received")
+                page.goto(queue_url)
+                page.get_by_role("link", name="Response ready for school review").click()
+                page.get_by_role("link", name="Open request 1").click()
+                expect(page.get_by_text(answer)).to_be_visible()
+                with page.expect_download() as download:
+                    page.get_by_role("link", name="Download supplemental document").click()
+                self.assertEqual(download.value.path().read_bytes(), _ALLOWED_FIXTURES[0])
+                page.get_by_role("checkbox", name="I reviewed the exact response", exact=False).check()
+                page.get_by_role("button", name="Resume assessment review").click()
+                expect(page.get_by_role("status")).to_have_text("Response reviewed")
+                page.goto(case_url)
+                page.get_by_label("Saved school policy:").select_option(str(self.policy_record.pk))
+                page.get_by_label("Registered fictional evidence:").select_option(index=1)
+                page.get_by_role("checkbox", name="Record an assessment using this saved policy").check()
+                page.get_by_role("button", name="Record submitted assessment").click()
+                expect(page.get_by_role("heading", name="Saved submitted aid assessment")).to_be_visible()
+                self.assertEqual(_database_readback(SyntheticSubmittedAssessment.objects.count), 1)
+                self.assertEqual(_database_readback(SyntheticInformationRequestEvent.objects.count), 7)
+                self.assertEqual(_database_readback(SyntheticPaymentEvent.objects.count), 1)
+                self.assertEqual(errors, [])
+                print(f"PASS: Chromium {browser.version}, signed correspondence, verified synthetic notice, "
+                      "supplemental PDF, queue review, resumed assessment, one synthetic fee", flush=True)
+            finally:
+                family.close()
+                browser.close()
