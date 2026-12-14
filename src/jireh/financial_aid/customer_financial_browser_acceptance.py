@@ -841,6 +841,100 @@ class ThreeStudentSubmittedAidBrowserAcceptance(
                 finally:
                     browser.close()
 
+    def test_signed_director_award_cycles(self):
+        from playwright.sync_api import expect, sync_playwright
+        from .models import SyntheticDirectorAwardSessionEvent as Event
+
+        args = (self.school.pk, self.year.pk)
+        cycles_url = fixtures.ORIGIN + reverse("jireh_workspace_award_cycles", args=args)
+        queue_url = fixtures.ORIGIN + reverse("jireh_workspace_director", args=args)
+        case_url = fixtures.ORIGIN + self.case_url()
+        assessment = self.assess()
+
+        def start_cycle(page):
+            page.get_by_role("button", name="Configure new cycle").click()
+            expect(page.locator("#award-cycle-stage")).to_have_text("Configured")
+            page.get_by_role("checkbox", name="Need", exact=True).check()
+            page.get_by_role("button", name="Save categories").click()
+            expect(page.locator("#award-cycle-stage")).to_have_text("Categories saved")
+            return page.url
+
+        def advance(page):
+            page.get_by_role("checkbox", name="Confirm this exact fictional preview").check()
+            page.get_by_role("button", name="Commit cycle", exact=True).click()
+            expect(page.locator("#award-cycle-stage")).to_have_text("Committed")
+            page.reload()
+            expect(page.locator("#award-cycle-stage")).to_have_text("Committed")
+            page.get_by_role("button", name="Verify recorded decisions").click()
+            expect(page.locator("#award-cycle-stage")).to_have_text("Verified")
+            page.reload()
+            expect(page.locator("#award-cycle-stage")).to_have_text("Verified")
+
+        with _https_server(fixtures.RP) as (port, pin, _), sync_playwright() as playwright:
+            browser, context, page, errors = _financial_browser(playwright, port, pin)
+            try:
+                self.assertEqual(page.goto(cycles_url).status, 403)
+                self._director_login(context, page, expect, case_url)
+                page.goto(queue_url)
+                page.get_by_role("link", name="Fictional award cycles").click()
+                empty = start_cycle(page)
+                page.get_by_role("button", name="Stage an empty cycle").click()
+                page.get_by_role("button", name="Preview cycle", exact=True).click()
+                expect(page.get_by_text("This is an empty cycle with zero decisions.")).to_be_visible()
+                expect(page.locator("#award-cycle-stage")).to_have_text("Preview saved")
+
+                page.goto(fixtures.ORIGIN + "/customer/")
+                page.get_by_role("button", name="Sign out").click()
+                expect(page.get_by_role("heading", name="Family sign-in")).to_be_visible(timeout=15000)
+                self.assertEqual(page.goto(empty).status, 403)
+                self._director_login(context, page, expect, case_url)
+                page.goto(cycles_url)
+                page.get_by_role("link", name="Open cycle " + empty.rstrip("/").split("/")[-1]).click()
+                expect(page.locator("#award-cycle-stage")).to_have_text("Preview saved")
+
+                page.goto(cycles_url)
+                positive = start_cycle(page)
+                cycle_id = positive.rstrip("/").split("/")[-1]
+                for selection, amount in zip(self.selections[:2], ("100.00", "0.00"), strict=True):
+                    decision_url = fixtures.ORIGIN + self.decision_url(assessment, selection=selection.pk)
+                    self.assertEqual(page.goto(decision_url).status, 200)
+                    page.get_by_role("link", name="Stage this decision in an award cycle").click()
+                    page.get_by_label("Award cycle").select_option(label="Award cycle " + cycle_id)
+                    page.get_by_label("Decision amount (USD)").fill(amount)
+                    page.get_by_label("Decision reason").fill("Fictional confidential cycle reason.")
+                    page.get_by_role("button", name="Stage decision", exact=True).click()
+                    expect(page.locator("#award-cycle-stage")).to_have_text("Decisions staged")
+
+                page.get_by_role("button", name="Preview cycle", exact=True).click()
+                expect(page.get_by_text("Projected recorded school total")).to_contain_text("$100.00")
+                expect(page.get_by_text("Fictional confidential cycle reason.")).to_have_count(0)
+                for width in (320, 768, 1280):
+                    page.set_viewport_size({"width": width, "height": 900})
+                    self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+                advance(page)
+                expect(page.get_by_text("Recorded decisions 2")).to_be_visible()
+
+                self.assertEqual(page.goto(empty).status, 200)
+                page.get_by_role("checkbox", name="Confirm this exact fictional preview").check()
+                with page.expect_response(lambda response: response.url == empty
+                                          and response.request.method == "POST") as stale:
+                    page.get_by_role("button", name="Commit cycle", exact=True).click()
+                self.assertEqual(stale.value.status, 409)
+                self.assertEqual(page.goto(empty).status, 200)
+                expect(page.locator("#award-cycle-stage")).to_have_text("Preview saved")
+                page.get_by_role("button", name="Refresh preview").click()
+                expect(page.get_by_text("Projected recorded school total")).to_contain_text("$100.00")
+                advance(page)
+                expect(page.get_by_text("Recorded decisions 0")).to_be_visible()
+                self.assertEqual(errors, [])
+            finally:
+                browser.close()
+        self.assertEqual(Event.objects.filter(stage=Event.COMMITTED).count(), 2)
+        self.assertEqual(Event.objects.filter(stage=Event.VERIFIED).count(), 2)
+        self.assertEqual(list(SyntheticStudentAidDecision.objects.order_by("amount_cents")
+                              .values_list("amount_cents", flat=True)), [0, 10000])
+        self.assertEqual(SyntheticStudentAidDecisionAudit.objects.count(), 2)
+
     def test_three_student_assessment_and_decisions(self):
         from playwright.sync_api import expect, sync_playwright
 

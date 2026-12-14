@@ -1891,3 +1891,40 @@ class SyntheticContributorReconciliation(UUIDStampedModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Private reconciliation is immutable.")
+
+
+class SyntheticDirectorAwardSessionEvent(_SyntheticSubmittedAidRecord):
+    """Immutable events for a fictional director award cycle."""
+
+    CONFIGURED = "CONFIGURED"
+    BUCKETS_SAVED = "BUCKETS_SAVED"
+    AWARDS_STAGED = "AWARDS_STAGED"
+    PREVIEWED = "PREVIEWED"
+    COMMITTED = "COMMITTED"
+    VERIFIED = "VERIFIED"
+    STAGES = (CONFIGURED, BUCKETS_SAVED, AWARDS_STAGED, PREVIEWED, COMMITTED, VERIFIED)
+    MAX_CIPHERTEXT_BYTES = 262172
+
+    session_id = models.UUIDField()
+    school = models.ForeignKey(School, on_delete=models.PROTECT)
+    academic_year = models.ForeignKey(AcademicYear, on_delete=models.PROTECT)
+    actor_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    actor_grant = models.ForeignKey("schools.SchoolStaffAccess", on_delete=models.PROTECT)
+    revision = models.PositiveIntegerField()
+    stage = models.CharField(max_length=16)
+    payload_ciphertext = models.BinaryField(max_length=MAX_CIPHERTEXT_BYTES, editable=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("session_id", "revision"),
+                                    name="jireh_dir_session_revision"),
+            models.CheckConstraint(condition=Q(revision__gt=0, stage__in=(
+                "CONFIGURED", "BUCKETS_SAVED", "AWARDS_STAGED", "PREVIEWED", "COMMITTED", "VERIFIED")),
+                name="jireh_dir_session_stage"),
+        ]
+
+    def clean(self):
+        super().clean()
+        from .director_award_session import validate_session_event
+
+        validate_session_event(self)
