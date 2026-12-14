@@ -2044,6 +2044,81 @@ for index, routine in enumerate(OPERATIONS):
     if anchor in routine.body:
         OPERATIONS[index] = replace(routine, body=routine.body.replace(anchor, contributor_unresolved("p_actor_id", "v_app.id")))
 
+_DIRECTOR_SESSION_SCOPE = (
+    ("p_actor_id", "integer"), ("p_school_id", "uuid"), ("p_academic_year_id", "uuid"),
+    ("p_grant_id", "uuid"),
+)
+_DIRECTOR_SESSION_AUTHORITY = """
+    IF pg_catalog.current_setting('transaction_isolation') <> 'read committed'
+       OR public.jireh_restricted_lock_authority_v1(p_actor_id,p_school_id,'DECIDE_STUDENT') IS DISTINCT FROM true
+       OR public.jireh_sub_aid_authority(p_actor_id,p_grant_id,p_school_id,
+                                          'decide_synthetic_student_aid') IS DISTINCT FROM true THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted director session unavailable';
+    END IF;
+    PERFORM 1 FROM public.schools_academicyear
+      WHERE id=p_academic_year_id AND school_id=p_school_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted director session unavailable';
+    END IF;
+"""
+_DIRECTOR_SESSION_ROWS = """
+      WHERE school_id=p_school_id AND academic_year_id=p_academic_year_id
+        AND actor_user_id=p_actor_id AND actor_grant_id=p_grant_id
+"""
+
+OPERATIONS.extend((
+    operation("director_session_read", (*_DIRECTOR_SESSION_SCOPE, ("p_session_id", "uuid"),
+        ("p_lookup", "text"), ("p_identity", "uuid"), ("p_before", "integer")), """
+DECLARE v_event public.financial_aid_syntheticdirectorawardsessionevent;
+    v_sessions jsonb;
+BEGIN
+""" + _DIRECTOR_SESSION_AUTHORITY + """
+    IF p_lookup='sessions' THEN
+        SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+            'session_id',session_id,'stage',stage,'revision',revision) ORDER BY created_at DESC,session_id)
+        INTO v_sessions FROM (
+            SELECT * FROM (
+                SELECT DISTINCT ON (session_id) session_id, stage, revision, created_at
+                FROM public.financial_aid_syntheticdirectorawardsessionevent
+""" + _DIRECTOR_SESSION_ROWS + """
+                ORDER BY session_id, revision DESC
+            ) recent ORDER BY created_at DESC,session_id LIMIT 25
+        ) limited;
+        RETURN pg_catalog.jsonb_build_object('receipt',
+            pg_catalog.jsonb_build_object('sessions',COALESCE(v_sessions,'[]'::jsonb)));
+    END IF;
+    IF p_lookup IS NULL OR p_lookup NOT IN ('head','action','event','staged') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Restricted director session unavailable';
+    END IF;
+    SELECT * INTO v_event FROM public.financial_aid_syntheticdirectorawardsessionevent
+""" + _DIRECTOR_SESSION_ROWS + """
+      AND session_id=p_session_id AND (
+          p_lookup='head' OR (p_lookup='action' AND action_id=p_identity)
+          OR (p_lookup='event' AND id=p_identity)
+          OR (p_lookup='staged' AND stage='AWARDS_STAGED' AND revision<p_before))
+      ORDER BY revision DESC LIMIT 1;
+    RETURN pg_catalog.jsonb_build_object('receipt',CASE WHEN FOUND THEN pg_catalog.jsonb_build_object(
+        'id',v_event.id,'action_id',v_event.action_id,'revision',v_event.revision,'stage',v_event.stage,
+        'ciphertext',pg_catalog.encode(v_event.payload_ciphertext,'hex')) ELSE NULL END);
+END;
+""", result_type="jsonb"),
+    operation("director_session_append", (*_DIRECTOR_SESSION_SCOPE, ("p_session_id", "uuid"),
+        ("p_event_id", "uuid"), ("p_action_id", "uuid"), ("p_revision", "integer"),
+        ("p_stage", "text"), ("p_payload", "bytea")), """
+DECLARE v_now timestamptz;
+BEGIN
+""" + _DIRECTOR_SESSION_AUTHORITY + """
+    v_now := pg_catalog.clock_timestamp();
+    INSERT INTO public.financial_aid_syntheticdirectorawardsessionevent
+        (id,created_at,updated_at,school_id,academic_year_id,actor_user_id,actor_grant_id,
+         session_id,action_id,revision,stage,payload_ciphertext)
+    VALUES (p_event_id,v_now,v_now,p_school_id,p_academic_year_id,p_actor_id,p_grant_id,
+            p_session_id,p_action_id,p_revision,p_stage,p_payload);
+    RETURN p_event_id;
+END;
+"""),
+))
+
 # The dedicated runtime login is identifiable by PostgreSQL SESSION_USER.
 # Configuration, SET ROLE and application-provided flags cannot opt it out.
 # Existing fixture logins retain the reviewed legacy transition semantics.
@@ -2099,7 +2174,7 @@ def _durable_scope_boundary(routine):
     elif name in _DURABLE_RECEIPT_OPERATIONS:
         parameter = _DURABLE_RECEIPT_OPERATIONS[name]
         joins, predicate, required = _DURABLE_RECEIPT_JOIN, f"r.id={parameter}", (parameter,)
-    elif name in ("plan_publish", "policy_publish", "question_publish"):
+    elif name in ("plan_publish", "policy_publish", "question_publish", "director_session_read", "director_session_append"):
         predicate, required = ("admission.school_id=p_school_id AND admission.academic_year_id=p_academic_year_id",
                                ("p_school_id", "p_academic_year_id"))
     elif name == "redeem_household":

@@ -55,7 +55,7 @@ def _execute(name, values):
         elif kind == "timestamp with time zone":
             _require(type(value) is datetime and value.utcoffset() is not None)
         elif kind == "bytea":
-            maximum = 262172 if name in ("assessment_append", "geographic_assessment_append") else (
+            maximum = 262172 if name in ("assessment_append", "geographic_assessment_append", "director_session_append") else (
                 65564 if (name, index) in (("submit", 10), ("amend_propose", 9)) else (
                     32796 if (name, index) in (("amend_propose", 8), ("tax_review_append", 7),
                                                 ("private_contributor_collect_append", 13)) else 16412))
@@ -71,6 +71,11 @@ def _execute(name, values):
                     "PRIVATE_CONTRIBUTOR_REVIEW"))
             elif name == "contributor_decide":
                 _require(type(value) is str and value in ("alternate_evidence_accepted", "contributor_exception_approved"))
+            elif name == "director_session_read":
+                _require(type(value) is str and value in ("head", "action", "event", "staged", "sessions"))
+            elif name == "director_session_append":
+                _require(type(value) is str and value in (
+                    "CONFIGURED", "BUCKETS_SAVED", "AWARDS_STAGED", "PREVIEWED", "COMMITTED", "VERIFIED"))
             elif name == "policy_publish":
                 _require(type(value) is str and _VERSION.fullmatch(value) is not None)
             elif name in ("student_decide", "geographic_student_decide") and index == 6:
@@ -291,3 +296,15 @@ def student_decide(*, decision_id, action_id, actor_id, submission_id, assessmen
                    selection_id, bucket, expected_revision, amount_cents, reason_ciphertext):
     return _execute("student_decide", (decision_id, action_id, actor_id, submission_id, assessment_id,
         selection_id, bucket, expected_revision, amount_cents, reason_ciphertext))
+
+
+def director_session_read(*, actor_id, school_id, academic_year_id, grant_id, session_id,
+                          lookup, identity, before):
+    return _execute("director_session_read",
+                    (actor_id, school_id, academic_year_id, grant_id, session_id, lookup, identity, before))
+
+
+def director_session_append(*, actor_id, school_id, academic_year_id, grant_id, session_id,
+                            event_id, action_id, revision, stage, ciphertext):
+    return _execute("director_session_append", (actor_id, school_id, academic_year_id, grant_id,
+        session_id, event_id, action_id, revision, stage, ciphertext))

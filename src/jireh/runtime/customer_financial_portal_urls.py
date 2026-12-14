@@ -28,6 +28,7 @@ from jireh.schools.workspace_submitted_aid import (
     workspace_submitted_assessment, workspace_submitted_residence_document, workspace_student_aid_decision,
     workspace_school_plan, workspace_school_policy, workspace_school_questions,
 )
+from jireh.schools.workspace_director_awards import workspace_award_cycles, workspace_stage_award
 from jireh.schools.workspace_tax_review import workspace_tax_document, workspace_tax_review
 from .customer_contributor_evidence import contributor_evidence
 from .customer_contributor_review import contributor_review, contributor_review_page, contributor_reconciliation_page
@@ -78,12 +79,12 @@ def signed_contributor_decision(request, school_id, academic_year_id, applicatio
 def _signed_amendment_transaction(view):
     @transaction.atomic
     @wraps(view)
-    def guarded(request, school_id, academic_year_id, application_id, **kwargs):
+    def guarded(request, school_id, academic_year_id, **kwargs):
         if not financial_profile_available():
             raise Http404()
         if not _director_allowed(request, school_id):
             raise PermissionDenied()
-        response = view(request, school_id, academic_year_id, application_id, **kwargs)
+        response = view(request, school_id, academic_year_id, **kwargs)
         if not _director_allowed(request, school_id):
             raise PermissionDenied()
         return response
@@ -132,6 +133,12 @@ def signed_school_policy(request, school_id, academic_year_id, revision=None, *,
 _FAMILY = "customer/family/<uuid:school_id>/<uuid:household_id>/<uuid:academic_year_id>/"
 _SUBMITTED_AID = "customer/director/<uuid:school_id>/<uuid:academic_year_id>/cases/<uuid:application_id>/aid/"
 urlpatterns = [*portal_patterns,
+    path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/award-cycles/",
+         signed_submitted_assessment(workspace_award_cycles), name="jireh_workspace_award_cycles"),
+    path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/award-cycles/<uuid:session_id>/",
+         signed_submitted_assessment(workspace_award_cycles), name="jireh_workspace_award_cycle"),
+    path(_SUBMITTED_AID + "assessments/<uuid:assessment_id>/students/<uuid:selection_id>/<slug:bucket>/stage/",
+         signed_submitted_assessment(workspace_stage_award), name="jireh_workspace_stage_award"),
     path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/policy/",
          signed_school_policy, name="jireh_workspace_school_policy"),
     path("customer/director/<uuid:school_id>/<uuid:academic_year_id>/policy/<int:revision>/",
