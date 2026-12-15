@@ -2403,6 +2403,89 @@ END;
 """, "jsonb"))
 
 
+# The application authenticates the encrypted journal and prepares one append.
+# PostgreSQL independently rechecks scope, actor, current award and CAS.
+# This function cannot insert an aid decision, fee, or economic successor.
+OPERATIONS.append(operation("award_response_append", (
+    ("p_actor_id", "integer"), ("p_submission_id", "uuid"), ("p_grant_id", "uuid"),
+    ("p_epoch", T), ("p_role", "text"), ("p_school_id", "uuid"),
+    ("p_academic_year_id", "uuid"), ("p_household_id", "uuid"), ("p_application_id", "uuid"),
+    ("p_offer_id", "uuid"), ("p_decision_id", "uuid"), ("p_source_version", "integer"),
+    ("p_action_id", "uuid"), ("p_action", "text"), ("p_revision", "integer"),
+    ("p_amount_cents", "bigint"), ("p_offer_sha256", "text"), ("p_offer_ciphertext", "bytea"),
+    ("p_previous_sha256", "text"), ("p_event_ciphertext", "bytea"), ("p_previous_authenticator", "text"),
+    ("p_tail_sha256", "text"), ("p_authenticator", "text")), """
+DECLARE v_decision public.financial_aid_syntheticstudentaiddecision;
+    v_head public.financial_aid_syntheticawardresponsehead;
+BEGIN
+    IF NOT COALESCE((p_role='DIRECTOR' AND p_action='PUBLISH' AND p_revision=1
+        AND p_offer_ciphertext IS NOT NULL AND p_previous_authenticator IS NULL
+        AND pg_catalog.octet_length(p_offer_ciphertext) BETWEEN 29 AND 16412)
+        OR (p_role='FAMILY' AND p_action IN ('ACCEPT','DECLINE') AND p_revision=2
+        AND p_offer_ciphertext IS NULL AND p_previous_authenticator ~ '^[0-9a-f]{64}$'), false)
+        OR p_action_id IS NULL OR p_action_id='00000000-0000-0000-0000-000000000000'::uuid
+        OR p_offer_id IS NULL OR p_offer_id='00000000-0000-0000-0000-000000000000'::uuid
+        OR NOT COALESCE(p_source_version>0 AND p_amount_cents>0
+          AND p_offer_sha256 ~ '^[0-9a-f]{64}$' AND p_previous_sha256 ~ '^[0-9a-f]{64}$'
+          AND p_tail_sha256 ~ '^[0-9a-f]{64}$' AND p_authenticator ~ '^[0-9a-f]{64}$'
+          AND pg_catalog.octet_length(p_event_ciphertext) BETWEEN 29 AND 16412, false) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award response append unavailable';
+    END IF;
+    PERFORM public.jireh_restricted_award_response_read_v1(p_actor_id,p_submission_id,p_grant_id,
+        p_epoch,p_role,p_school_id,p_academic_year_id,p_household_id,p_application_id,p_offer_id,p_decision_id);
+    IF public.jireh_amendment_scope(p_submission_id,true) IS DISTINCT FROM p_source_version THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award response version changed';
+    END IF;
+    SELECT d.* INTO v_decision FROM public.financial_aid_syntheticstudentaiddecision d
+      JOIN public.financial_aid_syntheticstudentaiddecisionaudit audit ON audit.decision_id=d.id
+      JOIN public.financial_aid_syntheticsubmittedassessment assessment ON assessment.id=d.assessment_id
+      WHERE d.id=p_decision_id AND d.submission_id=p_submission_id AND d.amount_cents=p_amount_cents
+        AND assessment.submission_id=d.submission_id AND assessment.source_version=p_source_version
+        AND audit.action_id=d.action_id AND audit.actor_user_id=d.actor_user_id
+        AND NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticstudentaiddecision n WHERE n.supersedes_id=d.id)
+      FOR UPDATE OF d;
+    IF NOT FOUND OR (p_role='FAMILY' AND v_decision.actor_user_id=p_actor_id)
+       OR EXISTS (SELECT 1 FROM public.financial_aid_syntheticawardresponseevent WHERE action_id=p_action_id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award response decision or action changed';
+    END IF;
+    IF p_action='PUBLISH' THEN
+        IF EXISTS (SELECT 1 FROM public.financial_aid_syntheticawardresponseoffer
+                   WHERE id=p_offer_id OR decision_id=p_decision_id) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award response publication conflict';
+        END IF;
+        INSERT INTO public.financial_aid_syntheticawardresponseoffer(id,decision_id,offer_sha256,ciphertext)
+            VALUES(p_offer_id,p_decision_id,p_offer_sha256,p_offer_ciphertext);
+    ELSE
+        IF NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticawardresponseoffer
+                   WHERE id=p_offer_id AND decision_id=p_decision_id AND offer_sha256=p_offer_sha256) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award response offer changed';
+        END IF;
+        SELECT * INTO v_head FROM public.financial_aid_syntheticawardresponsehead WHERE offer_id=p_offer_id FOR UPDATE;
+        IF NOT FOUND OR v_head.count<>1 OR v_head.tail_sha256 IS DISTINCT FROM p_previous_sha256
+            OR v_head.authenticator IS DISTINCT FROM p_previous_authenticator THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award response predecessor changed';
+        END IF;
+    END IF;
+    INSERT INTO public.financial_aid_syntheticawardresponseevent
+        (action_id,offer_id,revision,previous_sha256,ciphertext,successor_id)
+        VALUES(p_action_id,p_offer_id,p_revision,p_previous_sha256,p_event_ciphertext,NULL);
+    IF p_action='PUBLISH' THEN
+        INSERT INTO public.financial_aid_syntheticawardresponsehead(offer_id,count,tail_sha256,authenticator)
+            VALUES(p_offer_id,p_revision,p_tail_sha256,p_authenticator);
+    ELSE
+        UPDATE public.financial_aid_syntheticawardresponsehead
+            SET count=p_revision,tail_sha256=p_tail_sha256,authenticator=p_authenticator
+            WHERE offer_id=p_offer_id AND count=1 AND tail_sha256=p_previous_sha256
+                AND authenticator=p_previous_authenticator;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award response head changed';
+        END IF;
+    END IF;
+    RETURN p_action_id;
+END;
+"""))
+
+
 _DURABLE_APPLICATION_OPERATIONS = frozenset((
     "private_contributor_hold",
     "submit",
@@ -2420,6 +2503,7 @@ _DURABLE_APPLICATION_OPERATIONS = frozenset((
 ))
 _DURABLE_SUBMISSION_OPERATIONS = frozenset((
     "award_response_read",
+    "award_response_append",
     "information_request_read",
     "information_request_hold",
     "information_request_recipient",

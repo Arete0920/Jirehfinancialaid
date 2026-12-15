@@ -124,8 +124,15 @@ AWARD_RESPONSE_READ = Operation("jireh_restricted_award_response_read_v1",
     "jsonb", protected_tables=AWARD_RESPONSE_TABLES)
 
 
+AWARD_RESPONSE_APPEND = Operation("jireh_restricted_award_response_append_v1",
+    (*AWARD_RESPONSE_READ.argument_types, "integer", "uuid", "text", "integer", "bigint",
+     "text", "bytea", "text", "bytea", "text", "text", "text"),
+    protected_tables=AWARD_RESPONSE_TABLES)
+
+
 SUBMITTED_AID_OPERATIONS = (
     AWARD_RESPONSE_READ,
+    AWARD_RESPONSE_APPEND,
     *INFORMATION_REQUEST_OPERATIONS,
     Operation("jireh_restricted_director_session_read_v1",
         ("integer", "uuid", "uuid", "uuid", "uuid", "text", "uuid", "integer"), "jsonb",

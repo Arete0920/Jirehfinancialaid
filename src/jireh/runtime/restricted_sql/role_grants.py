@@ -9,7 +9,7 @@ import json
 from importlib.resources import files
 import re
 
-from ..restricted_transition_contract import AWARD_RESPONSE_READ, AWARD_RESPONSE_TABLES, INFORMATION_REQUEST_OPERATIONS
+from ..restricted_transition_contract import AWARD_RESPONSE_APPEND, AWARD_RESPONSE_READ, INFORMATION_REQUEST_OPERATIONS
 
 
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}\Z")
@@ -163,8 +163,15 @@ OPERATOR = {
 }
 
 JOURNAL_OWNER = {
-    **{table: TableGrant(purpose="Scoped award-response read; no journal mutation in this increment.")
-       for table in AWARD_RESPONSE_TABLES},
+    "financial_aid_syntheticawardresponseoffer": _write(
+        insert="id decision_id offer_sha256 ciphertext", update="id",
+        purpose="Authorized immutable publication; identity-column lock only."),
+    "financial_aid_syntheticawardresponseevent": _write(
+        insert="action_id offer_id successor_id revision previous_sha256 ciphertext",
+        purpose="Authorized append of encrypted response evidence; no history mutation."),
+    "financial_aid_syntheticawardresponsehead": _write(
+        insert="offer_id count tail_sha256 authenticator", update="count tail_sha256 authenticator",
+        purpose="Independent authenticated head creation and compare-and-swap advancement."),
     "schools_verifiedrecoverycontact": TableGrant(
         select=_columns("id user_id proof_id email superseded_at"),
         purpose="Resolve the current synthetic mailbox from a scoped correspondence operation."),
@@ -295,6 +302,7 @@ ROLE_GRANTS = {"customer": CUSTOMER, "operator": OPERATOR, "journal_owner": JOUR
 
 OPERATION_SIGNATURES = (
     AWARD_RESPONSE_READ.signature,
+    AWARD_RESPONSE_APPEND.signature,
     *(operation.signature for operation in INFORMATION_REQUEST_OPERATIONS),
     "public.jireh_restricted_director_session_read_v1(integer,uuid,uuid,uuid,uuid,text,uuid,integer)",
     "public.jireh_restricted_director_session_append_v1(integer,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,bytea)",
