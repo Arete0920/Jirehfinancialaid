@@ -65,15 +65,18 @@ class RoleGrantsTests(unittest.TestCase):
         self.assertNotIn("schools_verifiedrecoverycontact", OPERATOR)
         self.assertEqual(JOURNAL_OWNER["schools_verifiedrecoverycontact"].update, ())
 
-    def test_award_response_read_has_no_raw_http_or_journal_write_grant(self):
-        from jireh.runtime.restricted_transition_contract import AWARD_RESPONSE_READ, AWARD_RESPONSE_TABLES
+    def test_award_response_has_no_raw_http_access_and_bounded_journal_grants(self):
+        from jireh.runtime.restricted_transition_contract import AWARD_RESPONSE_APPEND, AWARD_RESPONSE_READ, AWARD_RESPONSE_TABLES
 
         self.assertIn(AWARD_RESPONSE_READ.signature, OPERATION_SIGNATURES)
-        for table in AWARD_RESPONSE_TABLES:
+        self.assertIn(AWARD_RESPONSE_APPEND.signature, OPERATION_SIGNATURES)
+        for table, update in zip(AWARD_RESPONSE_TABLES, (("id",), ("count", "tail_sha256", "authenticator"), ())):
             self.assertNotIn(table, CUSTOMER)
             self.assertNotIn(table, OPERATOR)
             grant = JOURNAL_OWNER[table]
-            self.assertEqual((grant.select, grant.insert, grant.update, grant.delete), (True, (), (), False))
+            self.assertTrue(grant.select)
+            self.assertTrue(grant.insert)
+            self.assertEqual((grant.update, grant.delete), (update, False))
 
     def test_private_tax_receipt_is_journal_only(self):
         self._assert_private_receipt_is_journal_only("financial_aid_synthetictaxwagereview")
@@ -216,7 +219,9 @@ class RoleGrantsTests(unittest.TestCase):
                          | {"schools_householdaccess", "schools_schoolinvitationevent", "financial_aid_syntheticresidencereview",
                             "financial_aid_synthetictaxwagereview", "financial_aid_syntheticcontributorevidencereview",
                             "financial_aid_syntheticcontributorevidence", "financial_aid_syntheticcontributorreconciliation",
-                            "financial_aid_syntheticdirectorawardsessionevent", "financial_aid_syntheticinformationrequestevent"})
+                            "financial_aid_syntheticdirectorawardsessionevent", "financial_aid_syntheticinformationrequestevent",
+                            "financial_aid_syntheticawardresponseoffer", "financial_aid_syntheticawardresponsehead",
+                            "financial_aid_syntheticawardresponseevent"})
         self.assertEqual({table for table, grant in JOURNAL_OWNER.items() if grant.delete}, set())
 
     def test_director_award_events_are_scoped_journal_only(self):
@@ -254,8 +259,8 @@ class RoleGrantsTests(unittest.TestCase):
     def test_operations_are_exact_and_only_customer_gets_execute(self):
         statements = acl_statements(**ROLES)
         execute = [sql for sql in statements if sql.startswith("GRANT EXECUTE")]
-        self.assertEqual(len(execute), 40)
-        self.assertEqual(len(set(OPERATION_SIGNATURES)), 40)
+        self.assertEqual(len(execute), 41)
+        self.assertEqual(len(set(OPERATION_SIGNATURES)), 41)
         self.assertEqual(set(execute), {
             f'GRANT EXECUTE ON FUNCTION {signature} TO "fixture_customer";'
             for signature in OPERATION_SIGNATURES

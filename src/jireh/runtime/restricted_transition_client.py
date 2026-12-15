@@ -41,7 +41,8 @@ def _execute(name, values):
     _require(len(values) == len(operation.argument_types))
     nullable = {("submit", 9), ("amend_propose", 6), ("private_contributor_collect_read", 10),
                 ("information_request_append_evidence", 13),
-                ("information_request_append_evidence", 14), ("information_request_append_evidence", 15)}
+                ("information_request_append_evidence", 14), ("information_request_append_evidence", 15),
+                ("award_response_append", 17), ("award_response_append", 20)}
     zero_revisions = {("need_decide", 3), ("policy_publish", 6), ("plan_publish", 4), ("question_publish", 5), ("student_decide", 7),
                       ("private_contributor_collect_append", 12), ("geographic_student_decide", 7)}
     encoded = list(values)
@@ -74,8 +75,10 @@ def _execute(name, values):
                     "PRIVATE_CONTRIBUTOR_REVIEW"))
             elif name == "contributor_decide":
                 _require(type(value) is str and value in ("alternate_evidence_accepted", "contributor_exception_approved"))
-            elif name == "award_response_read" and index == 4:
+            elif name in ("award_response_read", "award_response_append") and index == 4:
                 _require(type(value) is str and value in ("DIRECTOR", "FAMILY"))
+            elif name == "award_response_append" and index == 13:
+                _require(type(value) is str and value in ("PUBLISH", "ACCEPT", "DECLINE"))
             elif name.startswith("information_request_") and index == 5:
                 _require(type(value) is str and value in ("DIRECTOR", "FAMILY"))
             elif name == "information_request_read" and index == 6:
@@ -352,3 +355,15 @@ def award_response_read(*, actor_id, submission_id, grant_id, epoch, role,
                         school_id, academic_year_id, household_id, application_id, offer_id, decision_id):
     return _execute("award_response_read", (actor_id, submission_id, grant_id, epoch, role,
         school_id, academic_year_id, household_id, application_id, offer_id, decision_id))
+
+
+def award_response_append(*, actor_id, submission_id, grant_id, epoch, role,
+                          school_id, academic_year_id, household_id, application_id, offer_id, decision_id,
+                          source_version, action_id, action, revision, amount_cents, offer_sha256,
+                          offer_ciphertext, previous_sha256, event_ciphertext, previous_authenticator,
+                          tail_sha256, authenticator):
+    return _execute("award_response_append", (actor_id, submission_id, grant_id, epoch, role,
+        school_id, academic_year_id, household_id, application_id, offer_id, decision_id,
+        source_version, action_id, action, revision, amount_cents, offer_sha256,
+        offer_ciphertext, previous_sha256, event_ciphertext, previous_authenticator,
+        tail_sha256, authenticator))

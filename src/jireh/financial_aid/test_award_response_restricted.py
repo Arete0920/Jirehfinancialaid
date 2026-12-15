@@ -16,18 +16,20 @@ from jireh.runtime import restricted_transition_client
 from jireh.runtime.restricted_transition_contract import AWARD_RESPONSE_TABLES, DURABLE_CUSTOMER_ROLE_PREFIX
 from jireh.schools.models import HouseholdAccess, SchoolStaffAccess, SyntheticFinancialScopeAdmission
 
-from .award_response_contract import Action, Authority, AwardScope, Event, Offer, Role, Status
+from .award_response_contract import Action, Authority, AwardResponseError, AwardScope, Event, Offer, Role, Status
 from .award_response_db import record_award_response
 from .award_response_economics import _DjangoLedger
 from .award_response_persistence import OfferIdentity
 from .award_response_restricted import read_restricted_award_response
+from .award_response_restricted_write import publish_restricted_award, respond_restricted_award
+from .models import (SyntheticAwardResponseEvent, SyntheticAwardResponseHead, SyntheticAwardResponseOffer,
+                     SyntheticPaymentEvent, SyntheticStudentAidDecision, SyntheticStudentAidDecisionAudit)
 from .submitted_aid import _key
 from .test_submitted_aid import GeographicCustomerLoginFixture, _SETTINGS
 
 
-@skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL restricted customer login required")
-@override_settings(**_SETTINGS)
-class RestrictedAwardResponseReadTests(GeographicCustomerLoginFixture, TransactionTestCase):
+class RestrictedAwardResponseFixture(GeographicCustomerLoginFixture):
+    seed_publication = True
     customer_role_prefix = DURABLE_CUSTOMER_ROLE_PREFIX
     durable_geographic = True
 
@@ -46,8 +48,9 @@ class RestrictedAwardResponseReadTests(GeographicCustomerLoginFixture, Transacti
             offer = Offer(uuid4(), evidence, "b" * 64)
             authority = Authority(scope, Role.DIRECTOR, self.director.pk, self.director_grant.pk,
                 sha256(self.director_grant.updated_at.astimezone(UTC).isoformat(timespec="microseconds").encode("ascii")).hexdigest())
-            record_award_response(offer=offer, event=Event(uuid4(), 1, Action.PUBLISH, authority,
-                offer.digest(), True), current_authority=authority, current_decision=evidence)
+            if self.seed_publication:
+                record_award_response(offer=offer, event=Event(uuid4(), 1, Action.PUBLISH, authority,
+                    offer.digest(), True), current_authority=authority, current_decision=evidence)
         self.identity = OfferIdentity(scope, offer.offer_id, approved.pk)
         self.offer = offer
 
@@ -60,6 +63,10 @@ class RestrictedAwardResponseReadTests(GeographicCustomerLoginFixture, Transacti
         return read_restricted_award_response(**(dict(user=self.family if role is Role.FAMILY else self.director,
             identity=self.identity, role=role) | changes))
 
+
+@skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL restricted customer login required")
+@override_settings(**_SETTINGS)
+class RestrictedAwardResponseReadTests(RestrictedAwardResponseFixture, TransactionTestCase):
     def test_live_admission_and_current_actor_required_for_authenticated_read(self):
         key = settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY
         with self.assertRaises(Http404):
@@ -104,3 +111,71 @@ class RestrictedAwardResponseReadTests(GeographicCustomerLoginFixture, Transacti
         HouseholdAccess.objects.filter(pk=self.family_grant.pk).update(is_active=False)
         with self.actual_customer(key), self.assertRaises((Http404, PermissionDenied)):
             self.read()
+
+
+@skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL restricted customer login required")
+@override_settings(**_SETTINGS)
+class RestrictedAwardResponseWriteTests(RestrictedAwardResponseFixture, TransactionTestCase):
+    seed_publication = False
+
+    def ledger(self):
+        return (
+            tuple(SyntheticStudentAidDecision.objects.order_by("pk").values_list()),
+            tuple(SyntheticStudentAidDecisionAudit.objects.order_by("pk").values_list()),
+            tuple(SyntheticPaymentEvent.objects.order_by("pk").values_list()),
+        )
+
+    def exercise(self, action, status):
+        key = settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY
+        before = self.ledger()
+        publication = dict(user=self.director, identity=self.identity, action_id=uuid4(),
+                           notice_sha256=self.offer.notice_sha256, confirmed=True)
+        response = dict(user=self.family, identity=self.identity, action_id=uuid4(),
+                        action=action, revision=2, offer_sha256=self.offer.digest(), confirmed=True)
+        with self.actual_customer(key), self.assertRaises((Http404, IntegrityError, PermissionDenied)):
+            publish_restricted_award(**publication)
+        self.admit()
+        with self.actual_customer(key):
+            with self.assertRaises((PermissionDenied, Http404)):
+                publish_restricted_award(**(publication | {"user": self.family}))
+            with transaction.atomic():
+                self.assertEqual(publish_restricted_award(**publication)[0].status, Status.OFFERED)
+                transaction.set_rollback(True)
+            with self.assertRaises(Http404):
+                self.read()
+            offered, retry = publish_restricted_award(**publication)
+            self.assertEqual((offered.status, retry), (Status.OFFERED, False))
+            self.assertEqual(publish_restricted_award(**publication), (offered, True))
+            self.assertEqual(self.read().offer, self.offer)
+            with self.assertRaises(AwardResponseError):
+                respond_restricted_award(**(response | {"offer_sha256": "c" * 64}))
+            with self.assertRaises((PermissionDenied, Http404)):
+                respond_restricted_award(**(response | {"user": self.director}))
+            with self.assertRaises(AwardResponseError):
+                respond_restricted_award(**(response | {"action": Action.RELEASE}))
+            state, retry = respond_restricted_award(**response)
+            self.assertEqual((state.status, retry), (status, False))
+            self.assertEqual(state.reserved_cents, self.offer.decision.amount_cents)
+            self.assertEqual(state.accepted_cents, self.offer.decision.amount_cents if action is Action.ACCEPT else 0)
+            self.assertEqual(state.release_required, action is Action.DECLINE)
+            self.assertEqual(respond_restricted_award(**response), (state, True))
+            with self.assertRaises(AwardResponseError):
+                respond_restricted_award(**(response | {"action": Action.DECLINE if action is Action.ACCEPT else Action.ACCEPT}))
+            with self.assertRaises(AwardResponseError):
+                respond_restricted_award(**(response | {"action_id": uuid4()}))
+            self.assertEqual(self.read(Role.DIRECTOR).readback.state, state)
+        self.assertEqual(self.ledger(), before)
+        self.assertEqual(SyntheticAwardResponseOffer.objects.filter(pk=self.identity.offer_id).count(), 1)
+        self.assertEqual(SyntheticAwardResponseHead.objects.get(offer_id=self.identity.offer_id).count, 2)
+        self.assertEqual(SyntheticAwardResponseEvent.objects.filter(offer_id=self.identity.offer_id).count(), 2)
+        self.assertFalse(SyntheticAwardResponseEvent.objects.filter(offer_id=self.identity.offer_id,
+            successor_id__isnull=False).exists())
+        HouseholdAccess.objects.filter(pk=self.family_grant.pk).update(is_active=False)
+        with self.actual_customer(key), self.assertRaises((Http404, PermissionDenied)):
+            respond_restricted_award(**response)
+
+    def test_actual_login_publication_and_acceptance_preserve_ledger(self):
+        self.exercise(Action.ACCEPT, Status.ACCEPTED)
+
+    def test_actual_login_decline_retains_reservation_and_fee(self):
+        self.exercise(Action.DECLINE, Status.DECLINED)
