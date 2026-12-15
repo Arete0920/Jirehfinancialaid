@@ -11,7 +11,7 @@ from .award_response_contract import (
     Action, Authority, AwardResponseError, DecisionEvidence, Event,
     ReleaseEvidence, Role, Status, _digest, _integer, _uuid,
 )
-from .award_response_db import EVENT_TABLE, _apply, _disposable_transaction, _id, _load, _scope
+from .award_response_db import _apply, _disposable_transaction, _id, _load, _scope
 from .award_response_interlock import permit_exact_zero, verify_event_links
 from .award_response_persistence import OfferIdentity, prepare_append, read_persisted_response
 
@@ -96,7 +96,7 @@ def _transition(cursor, *, identity, action_id, action, revision, authority, off
                  or action is Action.REVERSE and state.status in (Status.OFFERED, Status.ACCEPTED))
     if not current or not permitted or revision != head.count + 1:
         _fail("transition_invalid")
-    cursor.execute(f"SELECT 1 FROM {EVENT_TABLE} WHERE action_id=%s", (_id(action_id, lock),))
+    cursor.execute("SELECT 1 FROM financial_aid_syntheticawardresponseevent WHERE action_id=%s", (_id(action_id, lock),))
     if cursor.fetchone() is not None or ledger.action_exists(action_id):
         _fail("action_conflict")
     before = _inventory(ledger)

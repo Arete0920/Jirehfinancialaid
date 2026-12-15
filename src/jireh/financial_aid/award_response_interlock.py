@@ -47,10 +47,10 @@ def require_disposable_successor(row, prior):
 
 def verify_event_links(cursor, identity, events, *, lock):
     """Compare relational pointers to the independently authenticated history."""
-    from .award_response_db import EVENT_TABLE, _id
+    from .award_response_db import _id
     from .award_response_journal import MAX_EVENTS
 
-    cursor.execute(f"SELECT action_id,successor_id FROM {EVENT_TABLE} WHERE offer_id=%s ORDER BY revision LIMIT %s",
+    cursor.execute("SELECT action_id,successor_id FROM financial_aid_syntheticawardresponseevent WHERE offer_id=%s ORDER BY revision LIMIT %s",
                    (_id(identity.offer_id, lock), MAX_EVENTS + 1))
     actual = tuple((UUID(str(action)), UUID(str(successor)) if successor is not None else None)
                    for action, successor in cursor.fetchall())

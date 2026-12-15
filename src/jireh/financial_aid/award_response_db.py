@@ -36,13 +36,22 @@ def _id(value, lock):
 
 
 def _scope(cursor, identity, *, lock):
-    cursor.execute(
-        f"SELECT a.school_id,a.academic_year_id,a.household_id,a.id,s.id,d.amount_cents,"
-        f"NOT EXISTS(SELECT 1 FROM {DECISION_TABLE} n WHERE n.supersedes_id=d.id) "
-        f"FROM {DECISION_TABLE} d "
-        "JOIN financial_aid_syntheticfinalsubmission s ON s.id=d.submission_id "
-        "JOIN financial_aid_aidapplication a ON a.id=s.application_id "
-        "WHERE d.id=%s" + (" FOR UPDATE OF d" if lock else ""), (_id(identity.decision_id, lock),))
+    if lock:
+        cursor.execute(
+            "SELECT a.school_id,a.academic_year_id,a.household_id,a.id,s.id,d.amount_cents,"
+            "NOT EXISTS(SELECT 1 FROM financial_aid_syntheticstudentaiddecision n WHERE n.supersedes_id=d.id) "
+            "FROM financial_aid_syntheticstudentaiddecision d "
+            "JOIN financial_aid_syntheticfinalsubmission s ON s.id=d.submission_id "
+            "JOIN financial_aid_aidapplication a ON a.id=s.application_id "
+            "WHERE d.id=%s FOR UPDATE OF d", (_id(identity.decision_id, lock),))
+    else:
+        cursor.execute(
+            "SELECT a.school_id,a.academic_year_id,a.household_id,a.id,s.id,d.amount_cents,"
+            "NOT EXISTS(SELECT 1 FROM financial_aid_syntheticstudentaiddecision n WHERE n.supersedes_id=d.id) "
+            "FROM financial_aid_syntheticstudentaiddecision d "
+            "JOIN financial_aid_syntheticfinalsubmission s ON s.id=d.submission_id "
+            "JOIN financial_aid_aidapplication a ON a.id=s.application_id "
+            "WHERE d.id=%s", (_id(identity.decision_id, lock),))
     row = cursor.fetchone()
     if row is None or AwardScope(*map(_uuid, row[:5])) != identity.scope:
         _fail("decision_scope_mismatch")
@@ -51,20 +60,24 @@ def _scope(cursor, identity, *, lock):
 
 def _load(cursor, identity, *, lock):
     identity.validate()
-    cursor.execute(f"SELECT id,offer_sha256,ciphertext FROM {OFFER_TABLE} WHERE decision_id=%s"
-                   + (" FOR UPDATE" if lock else ""), (_id(identity.decision_id, lock),))
+    if lock:
+        cursor.execute("SELECT id,offer_sha256,ciphertext FROM financial_aid_syntheticawardresponseoffer WHERE decision_id=%s FOR UPDATE", (_id(identity.decision_id, lock),))
+    else:
+        cursor.execute("SELECT id,offer_sha256,ciphertext FROM financial_aid_syntheticawardresponseoffer WHERE decision_id=%s", (_id(identity.decision_id, lock),))
     row = cursor.fetchone()
     if row is None:
         return None
     if _uuid(row[0]) != identity.offer_id:
         _fail("offer_conflict")
     stored = StoredOffer(identity, row[1], bytes(row[2]))
-    cursor.execute(f"SELECT count,tail_sha256,authenticator FROM {HEAD_TABLE} WHERE offer_id=%s"
-                   + (" FOR UPDATE" if lock else ""), (_id(identity.offer_id, lock),))
+    if lock:
+        cursor.execute("SELECT count,tail_sha256,authenticator FROM financial_aid_syntheticawardresponsehead WHERE offer_id=%s FOR UPDATE", (_id(identity.offer_id, lock),))
+    else:
+        cursor.execute("SELECT count,tail_sha256,authenticator FROM financial_aid_syntheticawardresponsehead WHERE offer_id=%s", (_id(identity.offer_id, lock),))
     head = cursor.fetchone()
     if head is None:
         _fail("head_missing")
-    cursor.execute(f"SELECT revision,action_id,previous_sha256,ciphertext FROM {EVENT_TABLE} "
+    cursor.execute("SELECT revision,action_id,previous_sha256,ciphertext FROM financial_aid_syntheticawardresponseevent "
                    "WHERE offer_id=%s ORDER BY revision LIMIT %s", (_id(identity.offer_id, lock), MAX_EVENTS + 1))
     records = tuple(JournalRecord(row[0], _uuid(row[1]), row[2], bytes(row[3])) for row in cursor.fetchall())
     return stored, StoredHead(*head), records
@@ -75,20 +88,20 @@ def _apply(cursor, identity, plan, *, lock, successor_id=None):
         return
     if plan.offer_to_insert is not None:
         stored = plan.offer_to_insert
-        cursor.execute(f"INSERT INTO {OFFER_TABLE} (id,decision_id,offer_sha256,ciphertext) VALUES (%s,%s,%s,%s)",
+        cursor.execute("INSERT INTO financial_aid_syntheticawardresponseoffer (id,decision_id,offer_sha256,ciphertext) VALUES (%s,%s,%s,%s)",
                        (_id(identity.offer_id, lock), _id(identity.decision_id, lock), stored.offer_sha256, stored.ciphertext))
     record = plan.event_to_insert
     head = plan.replacement_head
-    cursor.execute(f"INSERT INTO {EVENT_TABLE} (action_id,offer_id,revision,previous_sha256,ciphertext,successor_id) "
+    cursor.execute("INSERT INTO financial_aid_syntheticawardresponseevent (action_id,offer_id,revision,previous_sha256,ciphertext,successor_id) "
                    "VALUES (%s,%s,%s,%s,%s,%s)",
                    (_id(record.action_id, lock), _id(identity.offer_id, lock), record.revision, record.previous_sha256,
                     record.ciphertext, _id(successor_id, lock) if successor_id is not None else None))
     if plan.previous_head is None:
-        cursor.execute(f"INSERT INTO {HEAD_TABLE} (offer_id,count,tail_sha256,authenticator) VALUES (%s,%s,%s,%s)",
+        cursor.execute("INSERT INTO financial_aid_syntheticawardresponsehead (offer_id,count,tail_sha256,authenticator) VALUES (%s,%s,%s,%s)",
                        (_id(identity.offer_id, lock), head.count, head.tail_sha256, head.authenticator))
     else:
         previous = plan.previous_head
-        cursor.execute(f"UPDATE {HEAD_TABLE} SET count=%s,tail_sha256=%s,authenticator=%s "
+        cursor.execute("UPDATE financial_aid_syntheticawardresponsehead SET count=%s,tail_sha256=%s,authenticator=%s "
                        "WHERE offer_id=%s AND count=%s AND tail_sha256=%s AND authenticator=%s",
                        (head.count, head.tail_sha256, head.authenticator, _id(identity.offer_id, lock),
                         previous.count, previous.tail_sha256, previous.authenticator))
