@@ -994,6 +994,27 @@ BEGIN
 END;
 """))
 
+_REQUEST_TABLE = "public.financial_aid_syntheticinformationrequestevent"
+
+
+def _open_correspondence(submission, version):
+    return f"""EXISTS (
+        SELECT 1 FROM {_REQUEST_TABLE} published
+        WHERE published.submission_id={submission} AND published.source_version={version}
+          AND published.stage='PUBLISH' AND NOT EXISTS (
+            SELECT 1 FROM {_REQUEST_TABLE} reviewed
+            WHERE reviewed.submission_id=published.submission_id
+              AND reviewed.request_id=published.request_id AND reviewed.stage='RESUME')
+    )"""
+
+
+_CORRESPONDENCE_ASSESSMENT_GATE = f"""
+    IF {_open_correspondence("v_final.id", "v_source_version")} THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Correspondence response review is pending';
+    END IF;
+"""
+
+
 _ASSESSMENT_ARGUMENTS = (
     ("p_assessment_id", "uuid"), ("p_action_id", "uuid"), ("p_actor_id", "integer"), ("p_submission_id", "uuid"),
     ("p_expected_source_version", "integer"), ("p_policy_id", "uuid"), ("p_fixture_id", "uuid"),
@@ -1047,6 +1068,7 @@ BEGIN
         END IF;
         RETURN v_prior.id;
     END IF;
+""" + _CORRESPONDENCE_ASSESSMENT_GATE + r"""
     -- Assessed/expiry instants are authenticated AAD inputs produced by the
     -- locked Python evaluator. Changing them after encryption would corrupt it.
     v_now:=pg_catalog.clock_timestamp();
@@ -2119,97 +2141,182 @@ END;
 """),
 ))
 
-_INFORMATION_SCOPE = (
-    ("p_actor_id", "integer"), ("p_submission_id", "uuid"), ("p_grant_id", "uuid"),
-    ("p_epoch", T), ("p_request_id", "uuid"), ("p_role", "text"),
-)
-_INFORMATION_AUTHORITY = """
-    IF pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
-        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Information request scope unavailable';
+_REQUEST_SCOPE = (("p_actor_id", "integer"), ("p_submission_id", "uuid"),
+    ("p_grant_id", "uuid"), ("p_epoch", T), ("p_request_id", "uuid"), ("p_role", "text"))
+_REQUEST_APPEND_FIELDS = (("p_event_id", "uuid"), ("p_action_id", "uuid"), ("p_revision", "integer"),
+    ("p_stage", "text"), ("p_source_version", "integer"), ("p_source_digest", "text"), ("p_payload", "bytea"))
+
+_REQUEST_ADMISSION_LOCK = f"""
+    IF pg_catalog.left(SESSION_USER::text,23)='{DURABLE_CUSTOMER_ROLE_PREFIX}' THEN
+        PERFORM 1 FROM public.schools_syntheticfinancialscopeadmission admission
+          WHERE admission.school_id=v_app.school_id AND admission.household_id=v_app.household_id
+            AND admission.academic_year_id=v_app.academic_year_id AND admission.revoked_at IS NULL
+          FOR SHARE;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Durable financial scope unavailable';
+        END IF;
     END IF;
-    SELECT app.school_id, app.household_id INTO v_school, v_household
-        FROM public.financial_aid_syntheticfinalsubmission f
-        JOIN public.financial_aid_aidapplication app ON app.id=f.application_id
-        WHERE f.id=p_submission_id;
-    PERFORM 1 FROM public.schools_school WHERE id=v_school AND is_active FOR UPDATE;
+"""
+
+_REQUEST_AUTHORITY = """
+    SELECT a.* INTO v_app FROM public.financial_aid_aidapplication a
+      JOIN public.financial_aid_syntheticfinalsubmission f ON f.application_id=a.id
+      WHERE f.id=p_submission_id;
+    IF NOT FOUND OR pg_catalog.current_setting('transaction_isolation') <> 'read committed'
+       OR p_role IS NULL OR p_role NOT IN ('FAMILY','DIRECTOR') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Correspondence scope unavailable';
+    END IF;
+    PERFORM 1 FROM public.schools_school WHERE id=v_app.school_id AND is_active FOR UPDATE;
     IF NOT FOUND THEN
-        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Information request scope unavailable';
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Correspondence school unavailable';
     END IF;
+""" + _REQUEST_ADMISSION_LOCK + """
     IF p_role='FAMILY' THEN
         PERFORM 1 FROM public.schools_householdaccess g JOIN public.auth_user u ON u.id=g.user_id
-            WHERE g.id=p_grant_id AND u.id=p_actor_id AND g.updated_at=p_epoch FOR UPDATE OF g,u;
-        IF NOT FOUND OR public.jireh_amendment_family(p_submission_id,p_grant_id,p_actor_id,
-                p_epoch,pg_catalog.clock_timestamp()) IS DISTINCT FROM true THEN
-            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Information request authority unavailable';
-        END IF;
-    ELSIF p_role='DIRECTOR' THEN
-        IF public.jireh_restricted_lock_authority_v1(p_actor_id,v_school,'AMENDMENT_REVIEW') IS DISTINCT FROM true
-           OR public.jireh_amendment_reviewer(p_submission_id,p_grant_id,p_actor_id) IS DISTINCT FROM true
-           OR NOT EXISTS (SELECT 1 FROM public.schools_schoolstaffaccess WHERE id=p_grant_id AND updated_at=p_epoch)
-           OR EXISTS (SELECT 1 FROM public.schools_householdaccess
-                      WHERE user_id=p_actor_id AND household_id=v_household AND is_active)
-           OR EXISTS (SELECT 1 FROM public.financial_aid_syntheticfinalsubmission
-                      WHERE id=p_submission_id AND actor_user_id=p_actor_id) THEN
-            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Information request authority unavailable';
+          WHERE g.id=p_grant_id AND u.id=p_actor_id FOR UPDATE OF g,u;
+        IF NOT FOUND OR NOT public.jireh_amendment_family(
+            p_submission_id,p_grant_id,p_actor_id,p_epoch,pg_catalog.clock_timestamp()) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Correspondence family unavailable';
         END IF;
     ELSE
-        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Information request authority unavailable';
+        IF NOT public.jireh_restricted_lock_authority_v1(p_actor_id,v_app.school_id,'AMENDMENT_REVIEW')
+           OR NOT public.jireh_amendment_reviewer(p_submission_id,p_grant_id,p_actor_id)
+           OR NOT EXISTS (SELECT 1 FROM public.schools_schoolstaffaccess
+                WHERE id=p_grant_id AND updated_at=p_epoch)
+           OR EXISTS (SELECT 1 FROM public.financial_aid_syntheticfinalsubmission
+                WHERE id=p_submission_id AND actor_user_id=p_actor_id)
+           OR EXISTS (SELECT 1 FROM public.schools_householdaccess
+                WHERE household_id=v_app.household_id AND user_id=p_actor_id AND is_active) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Correspondence director unavailable';
+        END IF;
     END IF;
-    PERFORM public.jireh_amendment_scope(p_submission_id,false);
 """
 
 OPERATIONS.extend((
-    operation("information_request_read", (*_INFORMATION_SCOPE, ("p_mode", "text")), """
-DECLARE v_school uuid; v_household uuid; v_events jsonb;
+    operation("information_request_hold", (("p_submission_id", "uuid"), ("p_actor_id", "integer")), f"""
+DECLARE v_app public.financial_aid_aidapplication; v_version integer;
 BEGIN
-""" + _INFORMATION_AUTHORITY + """
+    SELECT a.* INTO v_app FROM public.financial_aid_aidapplication a
+      JOIN public.financial_aid_syntheticfinalsubmission f ON f.application_id=a.id
+      WHERE f.id=p_submission_id;
+    IF NOT FOUND OR NOT public.jireh_restricted_lock_authority_v1(p_actor_id,v_app.school_id,'ASSESS_SUBMITTED')
+       OR EXISTS (SELECT 1 FROM public.schools_householdaccess
+            WHERE household_id=v_app.household_id AND user_id=p_actor_id AND is_active) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Correspondence assessment scope unavailable';
+    END IF;
+    {_REQUEST_ADMISSION_LOCK}
+    v_version := public.jireh_amendment_scope(p_submission_id,false);
+    RETURN {_open_correspondence("p_submission_id", "v_version")};
+END;
+""", "boolean"),
+    operation("information_request_read", (*_REQUEST_SCOPE, ("p_mode", "text")), f"""
+DECLARE v_app public.financial_aid_aidapplication; v_events jsonb;
+BEGIN
+{_REQUEST_AUTHORITY}
+    PERFORM public.jireh_amendment_scope(p_submission_id,false);
     IF p_mode='list' THEN
-        SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('request_id',request_id,'stage',stage)
-                                    ORDER BY created_at DESC,request_id) INTO v_events
-        FROM (
-            SELECT * FROM (
-                SELECT DISTINCT ON (request_id) request_id, stage, created_at
-                FROM public.financial_aid_syntheticinformationrequestevent
-                WHERE submission_id=p_submission_id AND (p_role='DIRECTOR' OR stage<>'DRAFT')
+        SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('request_id',q.request_id,'stage',q.stage)
+                                    ORDER BY q.created_at DESC,q.request_id) INTO v_events
+        FROM (SELECT * FROM (
+                SELECT DISTINCT ON (request_id) request_id,stage,created_at FROM {_REQUEST_TABLE}
+                WHERE submission_id=p_submission_id AND stage IN ('DRAFT','PUBLISH','RESPOND','RESUME')
+                  AND (p_role='DIRECTOR' OR stage<>'DRAFT')
                 ORDER BY request_id,revision DESC
-            ) latest ORDER BY created_at DESC,request_id LIMIT 25
-        ) recent;
+              ) latest ORDER BY created_at DESC,request_id LIMIT 50) q;
         RETURN pg_catalog.jsonb_build_object('receipt',
             pg_catalog.jsonb_build_object('requests',COALESCE(v_events,'[]'::jsonb)));
-    ELSIF p_mode IS DISTINCT FROM 'history' THEN
-        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Information request lookup unavailable';
+    ELSIF p_mode IS DISTINCT FROM 'history' OR p_request_id IS NULL THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Correspondence lookup unavailable';
     END IF;
-    SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
-        'id', id, 'action_id', action_id, 'stage', stage, 'actor_user_id', actor_user_id,
-        'revision', revision, 'source_version', source_version, 'source_digest', source_digest,
-        'grant_epoch', grant_epoch, 'director_grant_id', director_grant_id,
-        'household_grant_id', household_grant_id, 'ciphertext', pg_catalog.encode(payload_ciphertext,'hex'))
-        ORDER BY revision) INTO v_events
-    FROM public.financial_aid_syntheticinformationrequestevent
-    WHERE submission_id=p_submission_id AND request_id=p_request_id
-      AND (p_role='DIRECTOR' OR EXISTS (
-        SELECT 1 FROM public.financial_aid_syntheticinformationrequestevent
-        WHERE submission_id=p_submission_id AND request_id=p_request_id AND stage='PUBLISH'));
+    SELECT pg_catalog.jsonb_agg((pg_catalog.to_jsonb(e) - 'payload_ciphertext')
+        || pg_catalog.jsonb_build_object('ciphertext',pg_catalog.encode(e.payload_ciphertext,'hex'))
+        ORDER BY e.revision) INTO v_events
+    FROM (SELECT * FROM {_REQUEST_TABLE} WHERE submission_id=p_submission_id AND request_id=p_request_id
+          ORDER BY revision LIMIT 14) e
+    WHERE (p_role='DIRECTOR' OR EXISTS (SELECT 1 FROM {_REQUEST_TABLE} published
+        WHERE published.submission_id=p_submission_id AND published.request_id=p_request_id
+          AND published.stage='PUBLISH'));
     RETURN pg_catalog.jsonb_build_object('receipt',
         pg_catalog.jsonb_build_object('events',COALESCE(v_events,'[]'::jsonb)));
 END;
-""", result_type="jsonb"),
-    operation("information_request_append", (*_INFORMATION_SCOPE, ("p_event_id", "uuid"),
-        ("p_action_id", "uuid"), ("p_revision", "integer"), ("p_stage", "text"),
-        ("p_source_version", "integer"), ("p_source_digest", "text"), ("p_payload", "bytea")), """
-DECLARE v_school uuid; v_household uuid; v_now timestamptz;
+""", "jsonb"),
+    operation("information_request_recipient", _REQUEST_SCOPE, f"""
+DECLARE v_app public.financial_aid_aidapplication; v_contact jsonb;
 BEGIN
-""" + _INFORMATION_AUTHORITY + """
-    IF p_role IS DISTINCT FROM (CASE WHEN p_stage='RESPOND' THEN 'FAMILY' ELSE 'DIRECTOR' END) THEN
-        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Information request authority unavailable';
+{_REQUEST_AUTHORITY}
+    PERFORM public.jireh_amendment_scope(p_submission_id,false);
+    IF p_role<>'DIRECTOR' OR NOT EXISTS (SELECT 1 FROM {_REQUEST_TABLE}
+        WHERE submission_id=p_submission_id AND request_id=p_request_id AND stage='PUBLISH') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Correspondence recipient unavailable';
+    END IF;
+    SELECT pg_catalog.jsonb_build_object('contact_id',c.id,'proof_id',p.id,'email',c.email,
+        'grant_id',g.id,'grant_epoch',g.updated_at) INTO v_contact
+      FROM public.financial_aid_syntheticfinalsubmission f
+      JOIN public.schools_householdaccess g ON g.household_id=v_app.household_id AND g.user_id=f.actor_user_id
+      JOIN public.schools_verifiedrecoverycontact c ON c.user_id=g.user_id AND c.superseded_at IS NULL
+      JOIN public.schools_mailboxchallenge p ON p.id=c.proof_id AND p.user_id=c.user_id AND p.email=c.email
+      WHERE f.id=p_submission_id AND g.is_active AND p.consumed_at IS NOT NULL
+        AND c.email ~ '^[^@[:space:]]+@[^@[:space:]]+[.]invalid$'
+        AND public.jireh_amendment_family(f.id,g.id,g.user_id,g.updated_at,pg_catalog.clock_timestamp());
+    RETURN pg_catalog.jsonb_build_object('receipt',v_contact);
+END;
+""", "jsonb"),
+    operation("information_request_append", (*_REQUEST_SCOPE, *_REQUEST_APPEND_FIELDS), """
+BEGIN
+    IF p_stage IS NULL OR p_stage NOT IN ('DRAFT','PUBLISH','RESPOND','RESUME') THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Correspondence stage unavailable';
+    END IF;
+    RETURN public.jireh_restricted_information_request_append_evidence_v1(
+        p_actor_id,p_submission_id,p_grant_id,p_epoch,p_request_id,p_role,p_event_id,p_action_id,
+        p_revision,p_stage,p_source_version,p_source_digest,p_payload,NULL,NULL,NULL);
+END;
+"""),
+    operation("information_request_append_evidence", (*_REQUEST_SCOPE, *_REQUEST_APPEND_FIELDS,
+        ("p_attempt_id", "uuid"), ("p_recipient_digest", "text"), ("p_outcome", "text")), f"""
+DECLARE v_app public.financial_aid_aidapplication; v_now timestamptz;
+    v_source_digest text; v_decision uuid; v_proposal uuid; v_review_digest text;
+BEGIN
+{_REQUEST_AUTHORITY}
+    IF p_request_id IS NULL OR p_stage IS NULL OR (p_role='FAMILY') <> (p_stage='RESPOND')
+       OR public.jireh_amendment_scope(p_submission_id,true) IS DISTINCT FROM p_source_version THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Correspondence source or stage unavailable';
+    END IF;
+    IF p_source_version>1 THEN
+        SELECT d.id,p.id,p.review_digest INTO STRICT v_decision,v_proposal,v_review_digest
+           FROM public.financial_aid_syntheticamendmentdecision d
+           JOIN public.financial_aid_syntheticamendmentreceipt r ON r.id=d.request_id
+           JOIN public.financial_aid_syntheticamendmentproposal p ON p.id=r.proposal_id
+           WHERE d.submission_id=p_submission_id AND d.applied_version=p_source_version
+             AND d.outcome='APPROVED' AND r.purpose='CORRECTION_REQUEST';
+    END IF;
+    SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+        public.jireh_sub_aid_canonical(pg_catalog.jsonb_build_array(
+            'jireh:information-request:source:v1'::text,f.id,f.review_digest,
+            pg_catalog.encode(pg_catalog.sha256(f.questionnaire_ciphertext),'hex'),
+            pg_catalog.encode(pg_catalog.sha256(f.evidence_ciphertext),'hex'),p_source_version,
+            v_proposal,v_review_digest,v_decision,false)), 'UTF8')), 'hex')
+        INTO STRICT v_source_digest FROM public.financial_aid_syntheticfinalsubmission f
+        WHERE f.id=p_submission_id;
+    IF v_source_digest IS DISTINCT FROM p_source_digest THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Correspondence source digest changed';
+    END IF;
+    IF p_stage='DELIVERY_ATTEMPT' AND public.jireh_restricted_information_request_recipient_v1(
+        p_actor_id,p_submission_id,p_grant_id,p_epoch,p_request_id,p_role)->'receipt'='null'::jsonb THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Correspondence recipient unavailable';
+    END IF;
+    IF p_stage='DRAFT' AND (SELECT count(*) FROM {_REQUEST_TABLE}
+        WHERE submission_id=p_submission_id AND stage='DRAFT')>=50 THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Correspondence request limit reached';
     END IF;
     v_now := pg_catalog.clock_timestamp();
-    INSERT INTO public.financial_aid_syntheticinformationrequestevent
-        (id,created_at,updated_at,submission_id,actor_user_id,grant_epoch,request_id,action_id,
-         revision,stage,source_version,source_digest,payload_ciphertext,director_grant_id,household_grant_id)
-    VALUES (p_event_id,v_now,v_now,p_submission_id,p_actor_id,p_epoch,p_request_id,p_action_id,
-            p_revision,p_stage,p_source_version,p_source_digest,p_payload,
-            CASE WHEN p_role='DIRECTOR' THEN p_grant_id END, CASE WHEN p_role='FAMILY' THEN p_grant_id END);
+    INSERT INTO {_REQUEST_TABLE}
+        (id,created_at,updated_at,submission_id,request_id,action_id,revision,stage,
+         source_version,source_digest,actor_user_id,grant_epoch,director_grant_id,household_grant_id,
+         payload_ciphertext,delivery_attempt_id,recipient_binding_digest,delivery_outcome)
+    VALUES (p_event_id,v_now,v_now,p_submission_id,p_request_id,p_action_id,p_revision,p_stage,
+            p_source_version,p_source_digest,p_actor_id,p_epoch,
+            CASE WHEN p_role='DIRECTOR' THEN p_grant_id END,
+            CASE WHEN p_role='FAMILY' THEN p_grant_id END,p_payload,p_attempt_id,p_recipient_digest,p_outcome);
     RETURN p_event_id;
 END;
 """),
@@ -2237,7 +2344,10 @@ _DURABLE_APPLICATION_OPERATIONS = frozenset((
 ))
 _DURABLE_SUBMISSION_OPERATIONS = frozenset((
     "information_request_read",
+    "information_request_hold",
+    "information_request_recipient",
     "information_request_append",
+    "information_request_append_evidence",
     "amend_collect",
     "amend_propose",
     "amend_correct",

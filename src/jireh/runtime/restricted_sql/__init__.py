@@ -100,6 +100,13 @@ def _director_session_guard():
                    provenance="src/jireh/financial_aid/director_award_guard.py")
 
 
+def _information_request_guard():
+    from ...financial_aid.information_request_guard import DELIVERY_SQL, GUARD
+
+    return Routine(GUARD, (), "trigger", DELIVERY_SQL.split("$body$")[1], security_definer=False,
+                   provenance="src/jireh/financial_aid/information_request_guard.py")
+
+
 def routines():
     captured = json.loads(_SNAPSHOT_PATH.read_text(encoding="utf-8"))
     guards = []
@@ -120,11 +127,7 @@ def routines():
             body = body.replace("public.jireh_restricted_private_contributor_hold_v1(NEW.actor_user_id,a.id)",
                                 contributor_unresolved("NEW.actor_user_id", "a.id"))
         guards.append(replace(routine, body=body))
-    from ...financial_aid.information_request_guard import GUARD, SQL
-
-    information_guard = Routine(GUARD, (), "trigger", SQL.split("$body$")[1], security_definer=False,
-                                provenance="src/jireh/financial_aid/information_request_guard.py")
-    result = (*guards, _director_session_guard(), information_guard, *OPERATIONS)
+    result = (*guards, _director_session_guard(), _information_request_guard(), *OPERATIONS)
     if len({routine.signature for routine in result}) != len(result):
         raise ValueError("Duplicate reviewed routine signature")
     return result
@@ -172,8 +175,8 @@ def manifest():
             provenance=routine.provenance)
     return dict(contract_version=CONTRACT_VERSION, source_head=captured["source_head"],
         source_files=captured["source_files"], routines=result,
-        triggers=[*captured["triggers"], asdict(DIRECTOR_SESSION_TRIGGER) | {"update_columns": []},
-                  asdict(INFORMATION_REQUEST_TRIGGER) | {"update_columns": []}],
+        triggers=[*captured["triggers"], *(asdict(trigger) | {"update_columns": []}
+                  for trigger in (DIRECTOR_SESSION_TRIGGER, INFORMATION_REQUEST_TRIGGER))],
         baseline_trigger_bindings=[dict(asdict(trigger), update_columns=list(trigger.update_columns),
             source_file=path, source_file_sha256=sha256(files("jireh").joinpath(
                 *path.removeprefix("src/jireh/").split("/")).read_bytes()).hexdigest())

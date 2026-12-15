@@ -39,7 +39,9 @@ def _execute(name, values):
              and connection.in_atomic_block is True)
     operation = _OPERATIONS[name]
     _require(len(values) == len(operation.argument_types))
-    nullable = {("submit", 9), ("amend_propose", 6), ("private_contributor_collect_read", 10)}
+    nullable = {("submit", 9), ("amend_propose", 6), ("private_contributor_collect_read", 10),
+                ("information_request_append_evidence", 13),
+                ("information_request_append_evidence", 14), ("information_request_append_evidence", 15)}
     zero_revisions = {("need_decide", 3), ("policy_publish", 6), ("plan_publish", 4), ("question_publish", 5), ("student_decide", 7),
                       ("private_contributor_collect_append", 12), ("geographic_student_decide", 7)}
     encoded = list(values)
@@ -56,7 +58,8 @@ def _execute(name, values):
             _require(type(value) is datetime and value.utcoffset() is not None)
         elif kind == "bytea":
             maximum = 262172 if name in ("assessment_append", "geographic_assessment_append", "director_session_append") else (
-                65564 if (name, index) in (("submit", 10), ("amend_propose", 9), ("information_request_append", 12)) else (
+                65564 if (name, index) in (("submit", 10), ("amend_propose", 9), ("information_request_append", 12),
+                                  ("information_request_append_evidence", 12)) else (
                     32796 if (name, index) in (("amend_propose", 8), ("tax_review_append", 7),
                                                 ("private_contributor_collect_append", 13)) else 16412))
             _require(type(value) is bytes and 29 <= len(value) <= maximum)
@@ -74,9 +77,13 @@ def _execute(name, values):
             elif name.startswith("information_request_") and index == 5:
                 _require(type(value) is str and value in ("DIRECTOR", "FAMILY"))
             elif name == "information_request_read" and index == 6:
-                _require(type(value) is str and value in ("history", "list"))
-            elif name == "information_request_append" and index == 9:
-                _require(type(value) is str and value in ("DRAFT", "PUBLISH", "RESPOND", "RESUME"))
+                _require(type(value) is str and value in ("list", "history"))
+            elif name in ("information_request_append", "information_request_append_evidence") and index == 9:
+                _require(type(value) is str and value in (
+                    "DRAFT", "PUBLISH", "RESPOND", "RESUME", "DELIVERY_ATTEMPT", "DELIVERY_OUTCOME"))
+            elif name == "information_request_append_evidence" and index == 15:
+                _require(type(value) is str and value in (
+                    "SMTP_ACCEPTED", "AMBIGUOUS", "FAILED", "CONFIRMED", "BOUNCED"))
             elif name == "director_session_read":
                 _require(type(value) is str and value in ("head", "action", "event", "staged", "sessions"))
             elif name == "director_session_append":
@@ -315,11 +322,25 @@ def director_session_append(*, actor_id, school_id, academic_year_id, grant_id, 
     return _execute("director_session_append", (actor_id, school_id, academic_year_id, grant_id,
         session_id, event_id, action_id, revision, stage, ciphertext))
 
-def information_request_read(*, actor_id, submission_id, grant_id, epoch, request_id, role, mode="history"):
-    return _execute("information_request_read", (actor_id, submission_id, grant_id, epoch, request_id, role, mode))
+
+def information_request_read(*, submission_id, actor_id, grant_id, epoch, role, request_id, mode="history"):
+    return _execute("information_request_read",
+                    (actor_id, submission_id, grant_id, epoch, request_id, role, mode))
 
 
-def information_request_append(*, actor_id, submission_id, grant_id, epoch, request_id, role,
-                               event_id, action_id, revision, stage, source_version, source_digest, ciphertext):
-    return _execute("information_request_append", (actor_id, submission_id, grant_id, epoch, request_id, role,
-        event_id, action_id, revision, stage, source_version, source_digest, ciphertext))
+def information_request_append(*, submission_id, actor_id, grant_id, epoch, role, request_id,
+                               event_id, action_id, revision, stage, source_version, source_digest, payload,
+                               attempt_id=None, recipient_digest=None, outcome=None):
+    values = (actor_id, submission_id, grant_id, epoch, request_id, role,
+              event_id, action_id, revision, stage, source_version, source_digest, payload)
+    if attempt_id is not None:
+        return _execute("information_request_append_evidence", (*values, attempt_id, recipient_digest, outcome))
+    return _execute("information_request_append", values)
+
+
+def information_request_recipient(*, submission_id, actor_id, grant_id, epoch, role, request_id):
+    return _execute("information_request_recipient", (actor_id, submission_id, grant_id, epoch, request_id, role))
+
+
+def information_request_hold(*, submission_id, actor_id):
+    return _execute("information_request_hold", (submission_id, actor_id))
