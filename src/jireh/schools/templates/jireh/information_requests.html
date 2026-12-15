@@ -1,41 +1,27 @@
-<h1>Information requests</h1>
-<p>{% if director %}<a href="{% url 'jireh_workspace_case' school_id year_id app_id %}">Back to submitted case</a>
-{% else %}<a href="{% url 'jireh_workspace_family' school_id household_id year_id %}">Back to family workspace</a>{% endif %}</p>
-{% if receipt %}
-<p>{% if director %}<a href="{% url index_route school_id year_id app_id %}">All requests</a>
-{% else %}<a href="{% url index_route school_id household_id year_id app_id %}">All requests</a>{% endif %}</p>
-<p role="status">{{ status }}</p>
-<section class="panel"><h2>Request</h2><p>{{ message|linebreaksbr }}</p>
-{% if reply %}<h2>Family response</h2><p>{{ reply|linebreaksbr }}</p>{% endif %}
-{% if not receipt.current_source %}<p>The submitted application changed. This request is read-only.</p>
-{% elif director and receipt.stage == "DRAFT" or director and receipt.stage == "RESPOND" or not director and receipt.stage == "PUBLISH" %}
-<form method="post">{% csrf_token %}
-<input type="hidden" name="action_id" value="{{ action_id }}"><input type="hidden" name="request_id" value="{{ receipt.request_id }}">
-<input type="hidden" name="expected_revision" value="{{ receipt.revision }}">
-{% if receipt.stage == "DRAFT" %}
-<input type="hidden" name="review_digest" value="{{ receipt.request_digest }}">
-<button type="submit" name="action" value="PUBLISH">Publish to family portal</button>
-{% elif receipt.stage == "RESPOND" %}
-<input type="hidden" name="review_digest" value="{{ receipt.response_digest }}">
-<label><input type="checkbox" name="confirmed" value="yes" required> I reviewed the exact response</label>
-<button type="submit" name="action" value="RESUME">Resume assessment review</button>
-{% else %}
-<label for="request-response">Your response</label>
-<textarea id="request-response" name="message" rows="5" maxlength="4096" required></textarea>
-<button type="submit" name="action" value="RESPOND">Submit response</button>
-{% endif %}</form>
-{% endif %}</section>
-{% else %}
-<section class="panel"><h2>Requests for this case</h2>
-{% if requests %}<ul>{% for item in requests %}<li>
-{% if director %}<a href="{% url detail_route school_id year_id app_id item.request_id %}">Open request {{ item.request_id }}</a>
-{% else %}<a href="{% url detail_route school_id household_id year_id app_id item.request_id %}">Open request {{ item.request_id }}</a>{% endif %}
-· {{ item.status }}</li>{% endfor %}</ul>{% else %}<p>No requests are available.</p>{% endif %}
-{% if director %}<form method="post">{% csrf_token %}
-<input type="hidden" name="action_id" value="{{ action_id }}"><input type="hidden" name="request_id" value="{{ new_request_id }}">
-<input type="hidden" name="expected_revision" value="0">
-<label for="request-message">Request for the family</label>
-<textarea id="request-message" name="message" rows="5" maxlength="4096" required></textarea>
-<button type="submit" name="action" value="DRAFT">Save draft request</button>
-</form>{% endif %}</section>
+<section class="panel">
+<h1>{% if request_receipt %}Information request{% else %}Information requests{% endif %}</h1>
+<p><a href="{{ correspondence_back }}">Return to application</a>{% if request_receipt %} · <a href="{{ correspondence_list }}">All requests</a>{% endif %}</p>
+{% if request_receipt %}
+<p>Application version {{ request_receipt.source_version }} {% if not request_receipt.current_source %} · Historical source{% endif %}</p>
+<p role="status">{% if request_receipt.stage == "DRAFT" %}Draft{% elif request_receipt.stage == "PUBLISH" %}Published{% elif request_receipt.stage == "RESPOND" %}Response received{% else %}Response reviewed{% endif %}</p>
+<div class="correspondence-text">{{ request_message }}</div>
+{% if request_response or correspondence_document %}
+<h2>Family response</h2>
+{% if request_response %}<div class="correspondence-text">{{ request_response }}</div>{% endif %}
+{% if correspondence_document %}<p><a href="{{ correspondence_document }}">Download supplemental document</a></p>{% endif %}
 {% endif %}
+{% if correspondence_director and request_receipt.delivery %}
+<p>Synthetic notification status: {{ request_receipt.delivery }}</p>
+{% endif %}
+{% elif request_entries %}
+<ul>{% for item,url in request_entries %}<li><a href="{{ url }}">Open request {{ forloop.counter }}</a> ·
+{% if not item.current_source %}Historical source{% elif item.stage == "DRAFT" %}Draft{% elif item.stage == "PUBLISH" %}Waiting for family response{% elif item.stage == "RESPOND" %}Response ready for school review{% else %}Reviewed{% endif %}
+</li>{% endfor %}</ul>
+{% else %}<p>No requests are available.</p>{% endif %}
+{% for operation,form in correspondence_forms.items %}
+<form method="post"{% if operation == 'respond' %} enctype="multipart/form-data"{% endif %} data-correspondence-action="{{ operation }}">
+{% csrf_token %}{{ form.as_p }}
+<button type="submit">{% if operation == "draft" %}Save draft request{% elif operation == "publish" %}Publish to family portal{% elif operation == "respond" %}Submit response{% elif operation == "resume" %}Resume assessment review{% elif operation == "notify" %}Queue synthetic notification{% else %}Reconcile synthetic notification{% endif %}</button>
+</form>
+{% endfor %}
+</section>

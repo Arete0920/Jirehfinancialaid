@@ -92,6 +92,8 @@ jobs:
             jireh.financial_aid.customer_financial_browser_acceptance.ThreeStudentSubmittedAidBrowserAcceptance.test_signed_director_award_cycles \
             jireh.financial_aid.customer_financial_browser_acceptance.ThreeStudentSubmittedAidBrowserAcceptance.test_three_student_assessment_and_decisions \
             jireh.financial_aid.customer_financial_browser_acceptance.DetailedFinancialBrowserAcceptance.test_detailed_family_to_director_and_correction \
+            jireh.financial_aid.customer_financial_browser_acceptance.ThreeStudentSubmittedAidBrowserAcceptance.test_signed_information_request_text_exchange \
+            jireh.financial_aid.customer_financial_browser_acceptance.InformationRequestBrowserAcceptance.test_signed_correspondence_and_assessment_resumption \
             --settings=jireh.schools.test_settings --noinput
       - name: Verify signed director tax review
         run: |

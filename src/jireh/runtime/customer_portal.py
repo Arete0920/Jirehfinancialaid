@@ -92,8 +92,7 @@ def _page(request, mode, **context):
     nonce = secrets.token_urlsafe(24)
     template = "jireh/customer_portal_auth.html" if mode == "auth" else "jireh/customer_workspace.html"
     response = render(request, template, {
-        "mode": mode,
-        "request_correspondence": getattr(settings, "JIREH_SYNTHETIC_INFORMATION_REQUEST_ACCEPTANCE", False) is True, "csp_nonce": nonce, "authenticated": request.user.is_authenticated,
+        "mode": mode, "csp_nonce": nonce, "authenticated": request.user.is_authenticated,
         "nil_school": _NIL, "nil_household": _SECOND, **context,
     })
     response["Content-Security-Policy"] = (
@@ -229,6 +228,8 @@ def portal_family(request, school_id, household_id, academic_year_id):
                 raise Http404()
         children = [{**student, "selected": False, **commands.get(student["id"], {})}
                     for student in json.loads(students.content)["students"]]
+    from jireh.financial_aid.information_request_storage import information_requests_available
+
     selected_count = sum(child["selected"] for child in children)
     financial = financial_scope_allowed(school_id, household_id, academic_year_id)
     family_decision = read_signed_family_decision(
@@ -248,6 +249,7 @@ def portal_family(request, school_id, household_id, academic_year_id):
                      children=children, selected_count=selected_count, roster_locked=roster_locked, questionnaire_enabled=financial,
                      documents_enabled=financial, review_enabled=financial, consent=consent,
                      submitted=submitted, submission_receipt=submission_receipt,
+                     correspondence_available=submitted and information_requests_available(),
                      submitted_aid=submitted_aid,
                      effective_version=effective["version"] if effective is not None else None,
                      submission_withdrawn=effective["withdrawn"] if effective is not None else False,
@@ -272,6 +274,29 @@ def portal_director(request, school_id, academic_year_id):
     workload = staff_draft_workload(request, school_id, academic_year_id)
     if workload.status_code != 200:
         return workload
+    inventory = json.loads(inventory.content)
+    from jireh.financial_aid.information_request_storage import information_requests_available, list_information_request_receipts
+    from jireh.financial_aid.information_request_contract import Action, InformationRequestError, Role
+    from jireh.financial_aid.synthetic_amendments import amendment_review_authorized
+
+    if information_requests_available() and amendment_review_authorized(request.user, school_id):
+        for case in inventory["applications"]:
+            if case["status"] != AidApplication.STATUS_SUBMITTED:
+                continue
+            try:
+                entries = list_information_request_receipts(user=request.user, role=Role.DIRECTOR, school_id=school_id,
+                    academic_year_id=academic_year_id, application_id=UUID(case["id"]))
+            except (Http404, PermissionDenied):
+                continue
+            except InformationRequestError:
+                return HttpResponse("Correspondence status unavailable.", status=503)
+            stages = {entry.stage for entry in entries if entry.current_source}
+            if Action.RESPOND in stages:
+                case["correspondence_status"] = "Response ready for school review"
+            elif Action.PUBLISH in stages:
+                case["correspondence_status"] = "Waiting for family response"
+            elif Action.RESUME in stages:
+                case["correspondence_status"] = "Correspondence reviewed"
     submitted_aid_summary = None
     school_policy_configurable = False
     if financial_school_allowed(school_id, academic_year_id):
@@ -294,7 +319,7 @@ def portal_director(request, school_id, academic_year_id):
         except (SubmittedAidError, SubmissionContractError, QuestionnaireValidationError, OSError):
             return HttpResponse("Submitted aid summary unavailable.", status=503)
     return _page(request, "director", school=school, year=year,
-                 inventory=json.loads(inventory.content), workload=json.loads(workload.content),
+                 inventory=inventory, workload=json.loads(workload.content),
                  submitted_aid_summary=submitted_aid_summary, school_policy_configurable=school_policy_configurable)
 
 
@@ -348,6 +373,8 @@ def portal_case(request, school_id, academic_year_id, application_id):
             pass
         if not _director_allowed(request, school_id):
             raise PermissionDenied()
+    from jireh.financial_aid.information_request_storage import information_requests_available
+
     amendment_review_allowed = False
     submitted_aid = evidence.get("submitted_aid") if evidence else None
     submitted_assessment_form = None
@@ -374,6 +401,7 @@ def portal_case(request, school_id, academic_year_id, application_id):
                      submitted=case["status"] == AidApplication.STATUS_SUBMITTED,
                      effective_version=case.get("effective_version"), submission_withdrawn=case.get("withdrawn", False),
                      amendment_review_allowed=amendment_review_allowed,
+                     correspondence_available=amendment_review_allowed and information_requests_available(),
                      submitted_aid=submitted_aid, submitted_assessment_form=submitted_assessment_form,
                      tax_review_available=tax_review_available,
                      submission_receipt=case.get("submission_receipt"))
