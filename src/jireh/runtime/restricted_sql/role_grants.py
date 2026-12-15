@@ -9,7 +9,9 @@ import json
 from importlib.resources import files
 import re
 
-from ..restricted_transition_contract import AWARD_RESPONSE_APPEND, AWARD_RESPONSE_READ, INFORMATION_REQUEST_OPERATIONS
+from ..restricted_transition_contract import (
+    AWARD_RESPONSE_APPEND, AWARD_RESPONSE_ECONOMIC_APPEND, AWARD_RESPONSE_READ, INFORMATION_REQUEST_OPERATIONS,
+)
 
 
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}\Z")
@@ -303,6 +305,7 @@ ROLE_GRANTS = {"customer": CUSTOMER, "operator": OPERATOR, "journal_owner": JOUR
 OPERATION_SIGNATURES = (
     AWARD_RESPONSE_READ.signature,
     AWARD_RESPONSE_APPEND.signature,
+    AWARD_RESPONSE_ECONOMIC_APPEND.signature,
     *(operation.signature for operation in INFORMATION_REQUEST_OPERATIONS),
     "public.jireh_restricted_director_session_read_v1(integer,uuid,uuid,uuid,uuid,text,uuid,integer)",
     "public.jireh_restricted_director_session_append_v1(integer,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,bytea)",

@@ -50,9 +50,36 @@ def _inventory(ledger):
     return rows
 
 
+class _CursorJournal:
+    def __init__(self, cursor, lock, identity):
+        self.cursor, self.lock, self.identity = cursor, lock, identity
+
+    def load(self):
+        return _load(self.cursor, self.identity, lock=self.lock)
+
+    def action_exists(self, action_id):
+        self.cursor.execute("SELECT 1 FROM financial_aid_syntheticawardresponseevent WHERE action_id=%s",
+                            (_id(action_id, self.lock),))
+        return self.cursor.fetchone() is not None
+
+    def verify_links(self, events):
+        verify_event_links(self.cursor, self.identity, events, lock=self.lock)
+
+    def apply(self, plan, successor_id):
+        _apply(self.cursor, self.identity, plan, lock=self.lock, successor_id=successor_id)
+
+
 def _transition(cursor, *, identity, action_id, action, revision, authority, offer_sha256,
                 confirmed, reason, key, lock, ledger):
-    """Private core; caller owns one transaction, current authority and school locks."""
+    amount, current = _scope(cursor, identity, lock=lock)
+    return _economic_transition(identity=identity, action_id=action_id, action=action, revision=revision,
+        authority=authority, offer_sha256=offer_sha256, confirmed=confirmed, reason=reason, key=key,
+        ledger=ledger, journal=_CursorJournal(cursor, lock, identity), amount=amount, current=current)
+
+
+def _economic_transition(*, identity, action_id, action, revision, authority, offer_sha256,
+                         confirmed, reason, key, ledger, journal, amount, current):
+    """Shared economic core; caller owns one transaction and current school/actor locks."""
     if type(identity) is not OfferIdentity or type(authority) is not Authority:
         _fail("authority_invalid")
     identity.validate()
@@ -64,15 +91,14 @@ def _transition(cursor, *, identity, action_id, action, revision, authority, off
             or authority.role is not Role.DIRECTOR or authority.scope != identity.scope
             or confirmed is not True or type(reason) is not str or not reason.strip()):
         _fail("request_invalid")
-    amount, current = _scope(cursor, identity, lock=lock)
-    loaded = _load(cursor, identity, lock=lock)
+    loaded = journal.load()
     if loaded is None:
         _fail("offer_missing")
     stored, head, records = loaded
     saved = read_persisted_response(stored_offer=stored, trusted_head=head, records=records,
                                     expected_identity=identity, key=key)
     offer, history = saved.offer, saved.readback.events
-    verify_event_links(cursor, identity, history, lock=lock)
+    journal.verify_links(history)
     prior = _receipt(ledger, identity.decision_id)
     if (offer.digest() != offer_sha256 or prior.decision != offer.decision
             or prior.released or amount != offer.decision.amount_cents):
@@ -96,8 +122,7 @@ def _transition(cursor, *, identity, action_id, action, revision, authority, off
                  or action is Action.REVERSE and state.status in (Status.OFFERED, Status.ACCEPTED))
     if not current or not permitted or revision != head.count + 1:
         _fail("transition_invalid")
-    cursor.execute("SELECT 1 FROM financial_aid_syntheticawardresponseevent WHERE action_id=%s", (_id(action_id, lock),))
-    if cursor.fetchone() is not None or ledger.action_exists(action_id):
+    if journal.action_exists(action_id) or ledger.action_exists(action_id):
         _fail("action_conflict")
     before = _inventory(ledger)
     if before.get(identity.decision_id) != amount:
@@ -118,13 +143,13 @@ def _transition(cursor, *, identity, action_id, action, revision, authority, off
         event=event, current_authority=authority, current_decision=successor.decision, key=key)
     if plan.replayed:
         _fail("unexpected_retry")
-    _apply(cursor, identity, plan, lock=lock, successor_id=successor.decision.decision_id)
+    journal.apply(plan, successor.decision.decision_id)
     saved = read_persisted_response(stored_offer=stored, trusted_head=plan.replacement_head,
         records=records + (plan.event_to_insert,), expected_identity=identity, key=key)
-    persisted = _load(cursor, identity, lock=lock)
+    persisted = journal.load()
     if persisted != (stored, plan.replacement_head, records + (plan.event_to_insert,)) or saved.readback.events != history + (event,):
         _fail("write_readback_mismatch")
-    verify_event_links(cursor, identity, saved.readback.events, lock=lock)
+    journal.verify_links(saved.readback.events)
     return plan.state, False
 
 

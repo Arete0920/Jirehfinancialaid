@@ -22,6 +22,7 @@ from .award_response_economics import _DjangoLedger
 from .award_response_persistence import OfferIdentity
 from .award_response_restricted import read_restricted_award_response
 from .award_response_restricted_write import publish_restricted_award, respond_restricted_award
+from .award_response_restricted_economics import record_restricted_director_economic_response
 from .models import (SyntheticAwardResponseEvent, SyntheticAwardResponseHead, SyntheticAwardResponseOffer,
                      SyntheticPaymentEvent, SyntheticStudentAidDecision, SyntheticStudentAidDecisionAudit)
 from .submitted_aid import _key
@@ -179,3 +180,67 @@ class RestrictedAwardResponseWriteTests(RestrictedAwardResponseFixture, Transact
 
     def test_actual_login_decline_retains_reservation_and_fee(self):
         self.exercise(Action.DECLINE, Status.DECLINED)
+
+
+@skipUnless(connection.vendor == "postgresql", "Actual PostgreSQL restricted customer login required")
+@override_settings(**_SETTINGS)
+class RestrictedAwardResponseEconomicTests(RestrictedAwardResponseFixture, TransactionTestCase):
+    def exercise_economic(self, *, response_action, economic_action, status):
+        from .submitted_aid import record_student_bucket_decision
+
+        self.admit()
+        key = settings.JIREH_SYNTHETIC_QUESTIONNAIRE_KEY
+        payments = tuple(SyntheticPaymentEvent.objects.order_by("pk").values_list())
+        before_count = SyntheticStudentAidDecision.objects.count()
+        before_audits = SyntheticStudentAidDecisionAudit.objects.count()
+        args = dict(user=self.director, identity=self.identity, action_id=uuid4(), action=economic_action,
+                    revision=2 if response_action is None else 3, offer_sha256=self.offer.digest(),
+                    confirmed=True, reason="Authorized fictional economic response")
+        with self.actual_customer(key):
+            if response_action is not None:
+                respond_restricted_award(user=self.family, identity=self.identity, action_id=uuid4(),
+                    action=response_action, revision=2, offer_sha256=self.offer.digest(), confirmed=True)
+            with self.assertRaises((PermissionDenied, Http404)):
+                record_restricted_director_economic_response(**(args | {"user": self.family}))
+            with self.assertRaises(AwardResponseError):
+                record_restricted_director_economic_response(**(args | {"offer_sha256": "d" * 64}))
+            with self.assertRaises(IntegrityError):
+                record_student_bucket_decision(**(self.director_scope | dict(action_id=uuid4(),
+                    assessment_id=self.offer.decision.assessment_id, selection_id=self.offer.decision.selection_id,
+                    bucket=self.offer.decision.bucket, expected_revision=self.offer.decision.revision,
+                    amount_cents=0, reason="Ordinary bypass must fail")))
+            with transaction.atomic():
+                temporary, replay = record_restricted_director_economic_response(**args)
+                self.assertEqual((temporary.reserved_cents, replay), (0, False))
+                transaction.set_rollback(True)
+            self.assertEqual(self.read().readback.state.reserved_cents, self.offer.decision.amount_cents)
+            state, replay = record_restricted_director_economic_response(**args)
+            self.assertEqual((state.status, state.reserved_cents, state.accepted_cents, replay), (status, 0, 0, False))
+            self.assertEqual(record_restricted_director_economic_response(**args), (state, True))
+            with self.assertRaises(AwardResponseError):
+                record_restricted_director_economic_response(**(args | {"reason": "Changed reason"}))
+            with self.assertRaises(AwardResponseError):
+                record_restricted_director_economic_response(**(args | {"action_id": uuid4()}))
+            final = self.read()
+            proof = final.readback.events[-1].release
+            self.assertEqual(final.readback.state, state)
+            self.assertEqual(proof.allocated_before_cents - proof.allocated_after_cents,
+                             self.offer.decision.amount_cents)
+            self.assertEqual(proof.decision.decision_id, state.release_decision_id)
+        self.assertEqual(tuple(SyntheticPaymentEvent.objects.order_by("pk").values_list()), payments)
+        self.assertEqual(SyntheticStudentAidDecision.objects.count(), before_count + 1)
+        self.assertEqual(SyntheticStudentAidDecisionAudit.objects.count(), before_audits + 1)
+        zero = SyntheticStudentAidDecision.objects.get(pk=state.release_decision_id)
+        self.assertEqual((zero.supersedes_id, zero.amount_cents, zero.action_id),
+                         (self.identity.decision_id, 0, args["action_id"]))
+        self.assertEqual(SyntheticAwardResponseEvent.objects.get(action_id=args["action_id"]).successor_id, zero.pk)
+        self.assertEqual(SyntheticAwardResponseHead.objects.get(offer_id=self.identity.offer_id).count, args["revision"])
+
+    def test_actual_login_release_after_decline(self):
+        self.exercise_economic(response_action=Action.DECLINE, economic_action=Action.RELEASE, status=Status.DECLINED)
+
+    def test_actual_login_reverse_accepted(self):
+        self.exercise_economic(response_action=Action.ACCEPT, economic_action=Action.REVERSE, status=Status.REVERSED)
+
+    def test_actual_login_reverse_offered(self):
+        self.exercise_economic(response_action=None, economic_action=Action.REVERSE, status=Status.REVERSED)

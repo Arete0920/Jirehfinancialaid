@@ -259,8 +259,8 @@ class RoleGrantsTests(unittest.TestCase):
     def test_operations_are_exact_and_only_customer_gets_execute(self):
         statements = acl_statements(**ROLES)
         execute = [sql for sql in statements if sql.startswith("GRANT EXECUTE")]
-        self.assertEqual(len(execute), 41)
-        self.assertEqual(len(set(OPERATION_SIGNATURES)), 41)
+        self.assertEqual(len(execute), 42)
+        self.assertEqual(len(set(OPERATION_SIGNATURES)), 42)
         self.assertEqual(set(execute), {
             f'GRANT EXECUTE ON FUNCTION {signature} TO "fixture_customer";'
             for signature in OPERATION_SIGNATURES

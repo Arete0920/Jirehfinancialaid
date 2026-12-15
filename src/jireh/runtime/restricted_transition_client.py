@@ -75,8 +75,10 @@ def _execute(name, values):
                     "PRIVATE_CONTRIBUTOR_REVIEW"))
             elif name == "contributor_decide":
                 _require(type(value) is str and value in ("alternate_evidence_accepted", "contributor_exception_approved"))
-            elif name in ("award_response_read", "award_response_append") and index == 4:
+            elif name in ("award_response_read", "award_response_append", "award_response_economic_append") and index == 4:
                 _require(type(value) is str and value in ("DIRECTOR", "FAMILY"))
+            elif name == "award_response_economic_append" and index == 13:
+                _require(type(value) is str and value in ("RELEASE", "REVERSE"))
             elif name == "award_response_append" and index == 13:
                 _require(type(value) is str and value in ("PUBLISH", "ACCEPT", "DECLINE"))
             elif name.startswith("information_request_") and index == 5:
@@ -367,3 +369,14 @@ def award_response_append(*, actor_id, submission_id, grant_id, epoch, role,
         source_version, action_id, action, revision, amount_cents, offer_sha256,
         offer_ciphertext, previous_sha256, event_ciphertext, previous_authenticator,
         tail_sha256, authenticator))
+
+
+def award_response_economic_append(*, actor_id, submission_id, grant_id, epoch, role,
+                                   school_id, academic_year_id, household_id, application_id,
+                                   offer_id, decision_id, action_id, successor_id, action, revision,
+                                   offer_sha256, previous_sha256, event_ciphertext,
+                                   previous_authenticator, tail_sha256, authenticator):
+    return _execute("award_response_economic_append", (actor_id, submission_id, grant_id, epoch, role,
+        school_id, academic_year_id, household_id, application_id, offer_id, decision_id,
+        action_id, successor_id, action, revision, offer_sha256, previous_sha256, event_ciphertext,
+        previous_authenticator, tail_sha256, authenticator))
