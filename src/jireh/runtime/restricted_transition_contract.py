@@ -206,7 +206,25 @@ DIRECTOR_SESSION_TRIGGER = _trigger(DIRECTOR_SESSION_TABLE, "jireh_director_sess
 INFORMATION_REQUEST_TRIGGER = _trigger(INFORMATION_REQUEST_TABLE, "jireh_information_request_event_guard")
 
 
+# Bind every migration-installed E08 guard, including its deferred history
+# completeness and financial-successor interlocks, to the admission manifest.
+_AWARD_OFFER, _AWARD_HEAD, _AWARD_EVENT = AWARD_RESPONSE_TABLES
+AWARD_RESPONSE_TRIGGERS = (
+    _trigger(_AWARD_OFFER, "jireh_award_response_immutable"),
+    _trigger(_AWARD_EVENT, "jireh_award_response_immutable"),
+    _trigger(_AWARD_EVENT, "jireh_award_response_append", trigger_type=7),
+    _trigger(_AWARD_HEAD, "jireh_award_response_advance"),
+    *(_trigger(table, "jireh_award_response_complete", trigger_type=21, deferred=True)
+      for table in AWARD_RESPONSE_TABLES),
+    _trigger(_AWARD_OFFER, "jireh_award_offer_current", trigger_type=7),
+    _trigger(_AWARD_EVENT, "jireh_award_event_successor", trigger_type=7),
+    _trigger("financial_aid_syntheticstudentaiddecision", "jireh_award_successor_complete",
+             trigger_type=5, deferred=True),
+)
+
+
 CORE_TRIGGERS = (
+    *AWARD_RESPONSE_TRIGGERS,
     INFORMATION_REQUEST_TRIGGER,
     DIRECTOR_SESSION_TRIGGER,
     _trigger("financial_aid_syntheticfinalsubmission", "jireh_final_snapshot_guard"),

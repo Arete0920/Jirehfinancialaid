@@ -274,7 +274,7 @@ JOURNAL_OWNER = {
         purpose="Append authenticated submitted-version assessment."),
     "financial_aid_syntheticstudentaiddecision": _write(
         insert="id created_at updated_at action_id submission_id assessment_id selection_id bucket revision supersedes_id amount_cents actor_user_id actor_grant_id reason_ciphertext",
-        purpose="Append authorized student/bucket decision or explicit zero release."),
+        update="id", purpose="Append authorized decisions; immutable identity-column lock for deferred award interlock."),
     "financial_aid_syntheticstudentaiddecisionaudit": _write(
         insert="id created_at updated_at action_id decision_id actor_user_id metadata",
         purpose="Atomic canonical student decision audit."),

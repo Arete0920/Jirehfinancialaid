@@ -14,7 +14,8 @@ import re
 from django.db import DatabaseError
 
 from .restricted_transition_contract import (
-    APPROVED_BASELINE_TRIGGERS, CONTRACT_VERSION, CORE_OPERATIONS, CORE_TRIGGERS, GUARD_ROUTINES,
+    APPROVED_BASELINE_TRIGGERS, AWARD_RESPONSE_TRIGGERS, CONTRACT_VERSION, CORE_OPERATIONS,
+    CORE_TRIGGERS, GUARD_ROUTINES,
     PROTECTED_TABLES, SEARCH_PATH, GuardRoutine, Operation, RoutinePin, Trigger, source_sha256,
 )
 
@@ -300,7 +301,8 @@ def _manifest(expected_operations, expected_routines, expected_guards, expected_
                 or len(set(trigger.update_columns)) != len(trigger.update_columns)
                 or any(type(name) is not str or _NAME.fullmatch(name) is None for name in trigger.update_columns)
                 or (trigger.update_columns and not trigger.trigger_type & 16)
-                or (trigger.deferred and trigger.trigger_type != 5)):
+                or (trigger.deferred and trigger.trigger_type != 5
+                    and trigger not in AWARD_RESPONSE_TRIGGERS)):
             raise ValueError()
     if {trigger.routine_signature for trigger in triggers} != guard_signatures:
         raise ValueError()

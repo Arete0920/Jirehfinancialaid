@@ -12,6 +12,7 @@ table grants belong to the root-owned installation, not this source generator.
 from dataclasses import asdict, replace
 from hashlib import sha256
 import json
+from importlib import import_module
 from importlib.resources import files
 import re
 
@@ -107,6 +108,31 @@ def _information_request_guard():
                    provenance="src/jireh/financial_aid/information_request_guard.py")
 
 
+def _award_response_guards():
+    from ...financial_aid import award_response_db_guard as storage
+
+    interlock = import_module("jireh.financial_aid.migrations.0047_award_response_interlock")
+    groups = (
+        ((storage.IMMUTABLE, storage.EVENT, storage.HEAD, storage.COMPLETE), storage.SQL,
+         "src/jireh/financial_aid/award_response_db_guard.py"),
+        ((interlock.OFFER_GUARD, interlock.EVENT_GUARD, interlock.DECISION_GUARD), interlock.SQL,
+         "src/jireh/financial_aid/migrations/0047_award_response_interlock.py"),
+    )
+    # Deferred constraint triggers can run after the transition function has
+    # returned to the HTTP login. They need the reviewed NOLOGIN owner's
+    # read/lock context, never direct private-table privileges for that login.
+    deferred = {storage.COMPLETE, interlock.DECISION_GUARD}
+    result = []
+    for names, statements, provenance in groups:
+        for name, statement in zip(names, statements, strict=True):
+            if (not statement.startswith(f"CREATE FUNCTION public.{name}() RETURNS trigger")
+                    or statement.count("$body$") != 2):
+                raise ValueError("Reviewed award response guard source unavailable")
+            result.append(Routine(name, (), "trigger", statement.split("$body$")[1],
+                security_definer=name in deferred, provenance=provenance))
+    return tuple(result)
+
+
 def routines():
     captured = json.loads(_SNAPSHOT_PATH.read_text(encoding="utf-8"))
     guards = []
@@ -127,7 +153,8 @@ def routines():
             body = body.replace("public.jireh_restricted_private_contributor_hold_v1(NEW.actor_user_id,a.id)",
                                 contributor_unresolved("NEW.actor_user_id", "a.id"))
         guards.append(replace(routine, body=body))
-    result = (*guards, _director_session_guard(), _information_request_guard(), *OPERATIONS)
+    result = (*guards, _director_session_guard(), _information_request_guard(),
+              *_award_response_guards(), *OPERATIONS)
     if len({routine.signature for routine in result}) != len(result):
         raise ValueError("Duplicate reviewed routine signature")
     return result
@@ -160,7 +187,8 @@ def installation_statements(*, journal_role):
 
 def manifest():
     """Expected hashes derive from installer source, never pg_proc or a live DB."""
-    from ..restricted_transition_contract import BASELINE_TRIGGER_SOURCES, DIRECTOR_SESSION_TRIGGER, INFORMATION_REQUEST_TRIGGER
+    from ..restricted_transition_contract import (AWARD_RESPONSE_TRIGGERS, BASELINE_TRIGGER_SOURCES,
+        DIRECTOR_SESSION_TRIGGER, INFORMATION_REQUEST_TRIGGER)
 
     captured = json.loads(_SNAPSHOT_PATH.read_text(encoding="utf-8"))
     result = {}
@@ -176,7 +204,7 @@ def manifest():
     return dict(contract_version=CONTRACT_VERSION, source_head=captured["source_head"],
         source_files=captured["source_files"], routines=result,
         triggers=[*captured["triggers"], *(asdict(trigger) | {"update_columns": []}
-                  for trigger in (DIRECTOR_SESSION_TRIGGER, INFORMATION_REQUEST_TRIGGER))],
+                  for trigger in (DIRECTOR_SESSION_TRIGGER, INFORMATION_REQUEST_TRIGGER, *AWARD_RESPONSE_TRIGGERS))],
         baseline_trigger_bindings=[dict(asdict(trigger), update_columns=list(trigger.update_columns),
             source_file=path, source_file_sha256=sha256(files("jireh").joinpath(
                 *path.removeprefix("src/jireh/").split("/")).read_bytes()).hexdigest())

@@ -315,6 +315,31 @@ class PackagedSqlSourceTests(unittest.TestCase):
         self.assertTrue(all(trigger["trigger_type"] == 21 and trigger["update_columns"] == ["is_active"]
                             and trigger["deferred"] is False for trigger in bindings))
 
+    def test_award_response_guard_pins_preserve_exact_migration_bodies(self):
+        from jireh.financial_aid import award_response_db_guard as storage
+        from jireh.runtime.restricted_transition_contract import AWARD_RESPONSE_TABLES, AWARD_RESPONSE_TRIGGERS
+
+        interlock = import_module("jireh.financial_aid.migrations.0047_award_response_interlock")
+        names = (storage.IMMUTABLE, storage.EVENT, storage.HEAD, storage.COMPLETE,
+                 interlock.OFFER_GUARD, interlock.EVENT_GUARD, interlock.DECISION_GUARD)
+        expected_deferred = {storage.COMPLETE, interlock.DECISION_GUARD}
+        routines = {routine.name: routine for routine in restricted_sql.routines()}
+        pins = restricted_sql.routine_pins()
+        self.assertEqual(len(AWARD_RESPONSE_TRIGGERS), 10)
+        for name, statement in zip(names, (*storage.SQL, *interlock.SQL), strict=True):
+            with self.subTest(guard=name):
+                routine = routines[name]
+                self.assertEqual(routine.body, statement.split("$body$")[1])
+                self.assertEqual(pins[routine.signature].source_sha256,
+                    sha256(routine.body.encode("utf-8")).hexdigest())
+                self.assertEqual(routine.security_definer, name in expected_deferred)
+        complete = [trigger for trigger in AWARD_RESPONSE_TRIGGERS if trigger.name == storage.COMPLETE]
+        self.assertEqual({trigger.table for trigger in complete}, set(AWARD_RESPONSE_TABLES))
+        self.assertTrue(all(trigger.deferred and trigger.trigger_type == 21 for trigger in complete))
+        successor = next(trigger for trigger in AWARD_RESPONSE_TRIGGERS if trigger.name == interlock.DECISION_GUARD)
+        self.assertEqual((successor.table, successor.trigger_type, successor.deferred),
+                         ("financial_aid_syntheticstudentaiddecision", 5, True))
+
     def test_baseline_bindings_have_reviewed_migration_provenance_without_live_body_pins(self):
         manifest = restricted_sql.manifest()
         expected = {(trigger.table, trigger.name, trigger.routine_signature, trigger.trigger_type)
@@ -379,6 +404,26 @@ class PackagedManifestAuditTests(unittest.TestCase):
         read["result_type"] = "uuid"
         self.assertFalse(self.audit().candidate_boundary_pass)
 
+
+    def test_award_response_manifest_denies_missing_guard_or_changed_binding(self):
+        from jireh.runtime.restricted_transition_contract import AWARD_RESPONSE_TRIGGERS
+
+        self.assertTrue(self.audit().candidate_boundary_pass)
+        for trigger in AWARD_RESPONSE_TRIGGERS:
+            row = next(value for value in self.fixture.triggers
+                if (value["table"], value["name"]) == (trigger.table, trigger.name))
+            with self.subTest(trigger=trigger.name, table=trigger.table):
+                row["enabled"] = "D"
+                self.assertIn("protected_trigger_invalid:" + trigger.table + ":" + trigger.name,
+                              self.audit().blocking_reasons)
+                row["enabled"] = "O"
+        for name in ("jireh_award_response_complete", "jireh_award_successor_complete"):
+            signature = "public." + name + "()"
+            previous = self.fixture.pins[signature]
+            self.fixture.pins[signature] = replace(previous, security_definer=False)
+            self.assertFalse(self.audit().candidate_boundary_pass)
+            self.fixture.pins[signature] = previous
+        self.assertTrue(self.audit().candidate_boundary_pass)
 
     def test_admitted_tax_operations_do_not_admit_raw_table_reads(self):
         self._assert_admitted_private_receipt("financial_aid_synthetictaxwagereview",
