@@ -1117,6 +1117,9 @@ def _decision_checks(row, key):
     if (row.revision != (prior.revision + 1 if prior else 1)
             or row.supersedes_id != (prior.pk if prior else None)):
         fail("revision_changed")
+    from .award_response_interlock import require_disposable_successor
+
+    require_disposable_successor(row, prior)
     selection = AidApplicationStudent.objects.filter(pk=row.selection_id, application_id=app.pk).first()
     if selection is None or str(selection.pk) not in original.selection_ids:
         fail("selection_mismatch")
