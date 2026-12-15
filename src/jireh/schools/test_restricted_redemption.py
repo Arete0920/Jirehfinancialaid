@@ -194,6 +194,7 @@ class RestrictedRedemptionPostgresTests(RestrictedPostgresLoginMixin, Transactio
             (f"INSERT INTO {table} DEFAULT VALUES", ()),
             (f"UPDATE {table} SET revoked_at=clock_timestamp() WHERE id=%s", (receipt.pk,)),
             (f"UPDATE {table} SET evidence_sha256=%s WHERE id=%s", ("b" * 64, receipt.pk)),
+            (f"UPDATE {table} SET id=%s WHERE id=%s", (uuid4(), receipt.pk)),
             (f"DELETE FROM {table} WHERE id=%s", (receipt.pk,)),
             (f"TRUNCATE {table}", ()),
         ):
@@ -204,32 +205,86 @@ class RestrictedRedemptionPostgresTests(RestrictedPostgresLoginMixin, Transactio
                 self.assertEqual(caught.exception.sqlstate, "42501")
         with connection.cursor() as cursor:
             for role in (self.operator_role, self.journal_role):
-                cursor.execute("SELECT has_table_privilege(%s,%s,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'), "
-                               "has_any_column_privilege(%s,%s,'SELECT'), "
-                               "has_any_column_privilege(%s,%s,'INSERT,UPDATE,REFERENCES'), "
-                               "has_column_privilege(%s,%s,'evidence_sha256','SELECT')",
-                               (role, table, role, table, role, table, role, table))
-                journal = role == self.journal_role
-                self.assertEqual(cursor.fetchone(), (False, journal, journal, False))
-                # PostgreSQL row locking requires UPDATE on at least one column.
-                # Only the immutable primary key may carry that privilege.
+                is_journal = role == self.journal_role
+                cursor.execute("SELECT rolcanlogin, rolinherit, rolsuper, rolcreaterole, rolcreatedb, rolbypassrls "
+                               "FROM pg_roles WHERE rolname=%s", (role,))
+                self.assertEqual(cursor.fetchone(), (False,) * 6)
+                cursor.execute("SELECT pg_has_role(%s,%s,'MEMBER')", (self.customer_role, role))
+                self.assertEqual(cursor.fetchone(), (False,))
+                cursor.execute("SELECT has_table_privilege(%s,%s,"
+                               "'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')", (role, table))
+                self.assertEqual(cursor.fetchone(), (False,))
                 cursor.execute(
-                    "SELECT attname, has_column_privilege(%s,%s,attname,'UPDATE'), "
-                    "has_column_privilege(%s,%s,attname,'INSERT'), "
-                    "has_column_privilege(%s,%s,attname,'REFERENCES') "
-                    "FROM pg_attribute WHERE attrelid=%s::regclass "
-                    "AND attnum>0 AND NOT attisdropped ORDER BY attname",
-                    (role, table, role, table, role, table, table))
-                columns = cursor.fetchall()
-                self.assertTrue(columns)
-                self.assertIn("id", [name for name, *_ in columns])
-                for name, update, insert, references in columns:
-                    self.assertEqual((update, insert, references),
-                                     (journal and name == "id", False, False), name)
+                    "SELECT a.attname::text, has_column_privilege(%s,%s,a.attname::text,'SELECT'), "
+                    "has_column_privilege(%s,%s,a.attname::text,'INSERT'), "
+                    "has_column_privilege(%s,%s,a.attname::text,'UPDATE'), "
+                    "has_column_privilege(%s,%s,a.attname::text,'REFERENCES') "
+                    "FROM pg_attribute a WHERE a.attrelid=to_regclass(%s) "
+                    "AND a.attnum>0 AND NOT a.attisdropped",
+                    (role, table, role, table, role, table, role, table, table))
+                grants = {name: (select, insert, update, references)
+                          for name, select, insert, update, references in cursor.fetchall()}
+                self.assertEqual(set(grants), {
+                    "id", "created_at", "updated_at", "school_id", "household_id",
+                    "academic_year_id", "evidence_sha256", "revoked_at",
+                })
+                allowed_reads = {"id", "school_id", "household_id", "academic_year_id", "revoked_at"}
+                for name, privileges in grants.items():
+                    with self.subTest(role=role, column=name):
+                        self.assertEqual(privileges, (
+                            is_journal and name in allowed_reads, False,
+                            is_journal and name == "id", False,
+                        ))
+            cursor.execute("SELECT pg_has_role(%s,%s,'MEMBER')", (self.operator_role, self.journal_role))
+            self.assertEqual(cursor.fetchone(), (False,))
             cursor.execute("SELECT tgname FROM pg_trigger WHERE tgrelid=%s::regclass "
                            "AND tgname='jireh_synthetic_financial_scope_guard' "
                            "AND tgenabled IN ('O','A') AND NOT tgisinternal", (table,))
             self.assertEqual(cursor.fetchone(), ("jireh_synthetic_financial_scope_guard",))
+
+        # The NOLOGIN function owner may lock the admission row, but cannot
+        # change its immutable identity or the migration-owned revocation.
+        from psycopg import sql
+
+        values = connection.settings_dict
+        # Exercise the NOLOGIN operator's effective privileges in a real DB session.
+        with psycopg.connect(host=values["HOST"], port=values["PORT"], dbname=values["NAME"],
+                             user=values["USER"], password=values["PASSWORD"], connect_timeout=5) as operator:
+            operator.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(self.operator_role)))
+            self.assertEqual(operator.execute("SELECT current_user, session_user").fetchone(),
+                             (self.operator_role, self.migration_role))
+            for statement, parameters in (
+                (f"UPDATE {table} SET id=%s WHERE id=%s", (uuid4(), receipt.pk)),
+                (f"UPDATE {table} SET revoked_at=clock_timestamp() WHERE id=%s", (receipt.pk,)),
+                (f"UPDATE {table} SET evidence_sha256=%s WHERE id=%s", ("b" * 64, receipt.pk)),
+                (f"DELETE FROM {table} WHERE id=%s", (receipt.pk,)),
+            ):
+                with self.subTest(operator_statement=statement):
+                    with self.assertRaises(psycopg.errors.InsufficientPrivilege) as denied, operator.transaction():
+                        operator.execute(statement, parameters)
+                    self.assertEqual(denied.exception.sqlstate, "42501")
+        with psycopg.connect(host=values["HOST"], port=values["PORT"], dbname=values["NAME"],
+                             user=values["USER"], password=values["PASSWORD"], connect_timeout=5) as journal:
+            journal.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(self.journal_role)))
+            self.assertEqual(journal.execute("SELECT current_user, session_user").fetchone(),
+                             (self.journal_role, self.migration_role))
+            self.assertEqual(journal.execute(f"SELECT id FROM {table} WHERE id=%s FOR SHARE",
+                                             (receipt.pk,)).fetchone(), (receipt.pk,))
+            for statement, parameters in (
+                (f"SELECT evidence_sha256 FROM {table} WHERE id=%s", (receipt.pk,)),
+                (f"INSERT INTO {table} DEFAULT VALUES", ()),
+                (f"UPDATE {table} SET revoked_at=clock_timestamp() WHERE id=%s", (receipt.pk,)),
+                (f"UPDATE {table} SET evidence_sha256=%s WHERE id=%s", ("b" * 64, receipt.pk)),
+                (f"DELETE FROM {table} WHERE id=%s", (receipt.pk,)),
+                (f"TRUNCATE {table}", ()),
+            ):
+                with self.subTest(statement=statement):
+                    with self.assertRaises(psycopg.errors.InsufficientPrivilege) as denied, journal.transaction():
+                        journal.execute(statement, parameters)
+                    self.assertEqual(denied.exception.sqlstate, "42501")
+            with self.assertRaises(psycopg.errors.CheckViolation) as denied, journal.transaction():
+                journal.execute(f"UPDATE {table} SET id=%s WHERE id=%s", (uuid4(), receipt.pk))
+            self.assertEqual(denied.exception.sqlstate, "23514")
         receipt.refresh_from_db()
         self.assertIsNone(receipt.revoked_at)
         self.assertEqual(receipt.evidence_sha256, "a" * 64)

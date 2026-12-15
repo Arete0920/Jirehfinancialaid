@@ -461,6 +461,29 @@ class RestrictedInformationRequests(RestrictedPostgresLoginMixin, AmendmentFixtu
             customer.execute(_READ, (*director, "history"))
         self.assert_no_extra_fee()
 
+    def test_durable_revocation_serializes_with_correspondence_read(self):
+        admission = self.admit()
+        director = self.arguments(Role.DIRECTOR)
+        table = "public.schools_syntheticfinancialscopeadmission"
+        # Separate actual customer and migration sessions: the scoped routine
+        # must retain its admission lock until the customer transaction ends.
+        with self.customer_connection() as customer:
+            self.assertEqual(customer.execute(_READ, (*director, "history")).fetchone()[0],
+                             {"receipt": {"events": []}})
+            with self.assertRaises(DatabaseError) as blocked, transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute("SET LOCAL lock_timeout = '500ms'")
+                    cursor.execute(f"UPDATE {table} SET revoked_at=clock_timestamp() WHERE id=%s",
+                                   (admission.pk,))
+            self.assertEqual(blocked.exception.__cause__.sqlstate, "55P03")
+        admission.refresh_from_db()
+        self.assertIsNone(admission.revoked_at)
+        admission.revoked_at = timezone.now()
+        admission.save(update_fields=["revoked_at"])
+        with self.assertRaises(CheckViolation), self.customer_connection() as customer:
+            customer.execute(_READ, (*director, "history"))
+        self.assert_no_extra_fee()
+
     def test_concurrent_restricted_publications_serialize(self):
         self.admit()
         draft, digest = self.correspondence_event(Action.DRAFT, 1, text="One synthetic request")
