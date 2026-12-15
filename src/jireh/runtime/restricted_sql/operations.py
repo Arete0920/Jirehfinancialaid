@@ -2486,6 +2486,69 @@ END;
 """))
 
 
+# Economic history append consumes only a zero successor already written by
+# the existing authorized student-decision operation in this transaction.
+OPERATIONS.append(operation("award_response_economic_append", (
+    ("p_actor_id", "integer"), ("p_submission_id", "uuid"), ("p_grant_id", "uuid"),
+    ("p_epoch", T), ("p_role", "text"), ("p_school_id", "uuid"),
+    ("p_academic_year_id", "uuid"), ("p_household_id", "uuid"), ("p_application_id", "uuid"),
+    ("p_offer_id", "uuid"), ("p_decision_id", "uuid"), ("p_action_id", "uuid"),
+    ("p_successor_id", "uuid"), ("p_action", "text"), ("p_revision", "integer"),
+    ("p_offer_sha256", "text"), ("p_previous_sha256", "text"), ("p_event_ciphertext", "bytea"),
+    ("p_previous_authenticator", "text"), ("p_tail_sha256", "text"), ("p_authenticator", "text")), """
+DECLARE v_head public.financial_aid_syntheticawardresponsehead;
+BEGIN
+    IF NOT COALESCE(p_role='DIRECTOR' AND
+          ((p_action='RELEASE' AND p_revision=3) OR (p_action='REVERSE' AND p_revision IN (2,3)))
+          AND p_action_id IS NOT NULL AND p_successor_id IS NOT NULL
+          AND p_offer_sha256 ~ '^[0-9a-f]{64}$' AND p_previous_sha256 ~ '^[0-9a-f]{64}$'
+          AND p_previous_authenticator ~ '^[0-9a-f]{64}$'
+          AND p_tail_sha256 ~ '^[0-9a-f]{64}$' AND p_authenticator ~ '^[0-9a-f]{64}$'
+          AND pg_catalog.octet_length(p_event_ciphertext) BETWEEN 29 AND 16412, false) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award economic append unavailable';
+    END IF;
+    PERFORM public.jireh_restricted_award_response_read_v1(p_actor_id,p_submission_id,p_grant_id,
+        p_epoch,p_role,p_school_id,p_academic_year_id,p_household_id,p_application_id,p_offer_id,p_decision_id);
+    IF NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticawardresponseoffer
+            WHERE id=p_offer_id AND decision_id=p_decision_id AND offer_sha256=p_offer_sha256) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award economic offer changed';
+    END IF;
+    PERFORM 1 FROM public.financial_aid_syntheticstudentaiddecision p
+        JOIN public.financial_aid_syntheticstudentaiddecision z ON z.supersedes_id=p.id
+        JOIN public.financial_aid_syntheticstudentaiddecisionaudit a ON a.decision_id=z.id
+        WHERE p.id=p_decision_id AND p.submission_id=p_submission_id AND p.amount_cents>0
+          AND z.id=p_successor_id AND z.action_id=p_action_id AND z.amount_cents=0
+          AND z.actor_user_id=p_actor_id AND z.actor_grant_id=p_grant_id
+          AND z.submission_id=p.submission_id AND z.assessment_id=p.assessment_id
+          AND z.selection_id=p.selection_id AND z.bucket=p.bucket AND z.revision=p.revision+1
+          AND a.action_id=z.action_id AND a.actor_user_id=z.actor_user_id
+          AND a.metadata->'release'='true'::jsonb
+          AND NOT EXISTS (SELECT 1 FROM public.financial_aid_syntheticstudentaiddecision n WHERE n.supersedes_id=z.id)
+          FOR UPDATE OF p,z;
+    IF NOT FOUND OR EXISTS (SELECT 1 FROM public.financial_aid_syntheticawardresponseevent
+                            WHERE action_id=p_action_id OR successor_id=p_successor_id) THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award economic successor unavailable';
+    END IF;
+    SELECT * INTO v_head FROM public.financial_aid_syntheticawardresponsehead WHERE offer_id=p_offer_id FOR UPDATE;
+    IF NOT FOUND OR v_head.count<>p_revision-1 OR v_head.tail_sha256 IS DISTINCT FROM p_previous_sha256
+        OR v_head.authenticator IS DISTINCT FROM p_previous_authenticator THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award economic predecessor changed';
+    END IF;
+    INSERT INTO public.financial_aid_syntheticawardresponseevent
+        (action_id,offer_id,revision,previous_sha256,ciphertext,successor_id)
+        VALUES(p_action_id,p_offer_id,p_revision,p_previous_sha256,p_event_ciphertext,p_successor_id);
+    UPDATE public.financial_aid_syntheticawardresponsehead
+        SET count=p_revision,tail_sha256=p_tail_sha256,authenticator=p_authenticator
+        WHERE offer_id=p_offer_id AND count=p_revision-1 AND tail_sha256=p_previous_sha256
+          AND authenticator=p_previous_authenticator;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award economic head changed';
+    END IF;
+    RETURN p_action_id;
+END;
+"""))
+
+
 _DURABLE_APPLICATION_OPERATIONS = frozenset((
     "private_contributor_hold",
     "submit",
@@ -2504,6 +2567,7 @@ _DURABLE_APPLICATION_OPERATIONS = frozenset((
 _DURABLE_SUBMISSION_OPERATIONS = frozenset((
     "award_response_read",
     "award_response_append",
+    "award_response_economic_append",
     "information_request_read",
     "information_request_hold",
     "information_request_recipient",
