@@ -114,7 +114,18 @@ INFORMATION_REQUEST_OPERATIONS = (
         protected_tables=(INFORMATION_REQUEST_TABLE,)),
 )
 
+AWARD_RESPONSE_TABLES = (
+    "financial_aid_syntheticawardresponseoffer",
+    "financial_aid_syntheticawardresponsehead",
+    "financial_aid_syntheticawardresponseevent",
+)
+AWARD_RESPONSE_READ = Operation("jireh_restricted_award_response_read_v1",
+    ("integer", "uuid", "uuid", TIMESTAMP, "text", "uuid", "uuid", "uuid", "uuid", "uuid", "uuid"),
+    "jsonb", protected_tables=AWARD_RESPONSE_TABLES)
+
+
 SUBMITTED_AID_OPERATIONS = (
+    AWARD_RESPONSE_READ,
     *INFORMATION_REQUEST_OPERATIONS,
     Operation("jireh_restricted_director_session_read_v1",
         ("integer", "uuid", "uuid", "uuid", "uuid", "text", "uuid", "integer"), "jsonb",

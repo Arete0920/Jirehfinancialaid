@@ -25,6 +25,9 @@ _TYPES = {"uuid", "integer", "bigint", "text", "bytea", "boolean", "timestamp wi
 _GUARD_TYPES = _TYPES | {"text[]", "numeric", "void", "trigger"}
 # These tables have no HTTP privileges, including read access.
 HTTP_PRIVATE_TABLES = (
+    "financial_aid_syntheticawardresponseoffer",
+    "financial_aid_syntheticawardresponsehead",
+    "financial_aid_syntheticawardresponseevent",
     "financial_aid_syntheticinformationrequestevent",
     "schools_verifiedrecoverycontact",
     "financial_aid_syntheticcontributorevidence",

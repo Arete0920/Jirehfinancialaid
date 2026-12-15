@@ -2327,6 +2327,82 @@ END;
 # Existing fixture logins retain the reviewed legacy transition semantics.
 # Every operation must have an explicit scope classification; additions fail
 # source construction until the new operation has a durable scope boundary.
+# No award-response table is directly accessible to either HTTP role.
+# This read pins the exact case, actor, grant epoch and independent admission.
+OPERATIONS.append(operation("award_response_read", (
+    ("p_actor_id", "integer"), ("p_submission_id", "uuid"), ("p_grant_id", "uuid"),
+    ("p_epoch", T), ("p_role", "text"), ("p_school_id", "uuid"),
+    ("p_academic_year_id", "uuid"), ("p_household_id", "uuid"), ("p_application_id", "uuid"),
+    ("p_offer_id", "uuid"), ("p_decision_id", "uuid")), """
+DECLARE v_app public.financial_aid_aidapplication;
+    v_offer public.financial_aid_syntheticawardresponseoffer;
+    v_head public.financial_aid_syntheticawardresponsehead;
+    v_amount bigint; v_events jsonb;
+BEGIN
+    SELECT a.* INTO v_app FROM public.financial_aid_aidapplication a
+      JOIN public.financial_aid_syntheticfinalsubmission f ON f.application_id=a.id
+      WHERE f.id=p_submission_id AND a.id=p_application_id AND a.school_id=p_school_id
+        AND a.academic_year_id=p_academic_year_id AND a.household_id=p_household_id;
+    IF NOT FOUND OR p_role IS NULL OR p_role NOT IN ('FAMILY','DIRECTOR')
+       OR p_epoch IS NULL OR pg_catalog.current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award response scope unavailable';
+    END IF;
+    PERFORM 1 FROM public.schools_school WHERE id=v_app.school_id AND is_active FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award response school unavailable';
+    END IF;
+""" + _REQUEST_ADMISSION_LOCK + """
+    IF p_role='FAMILY' THEN
+        PERFORM 1 FROM public.schools_householdaccess g JOIN public.auth_user u ON u.id=g.user_id
+          WHERE g.id=p_grant_id AND u.id=p_actor_id FOR UPDATE OF g,u;
+        IF NOT FOUND OR NOT public.jireh_amendment_family(
+            p_submission_id,p_grant_id,p_actor_id,p_epoch,pg_catalog.clock_timestamp()) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award response family unavailable';
+        END IF;
+    ELSE
+        IF NOT public.jireh_sub_aid_authority(p_actor_id,p_grant_id,v_app.school_id,
+                                              'decide_synthetic_student_aid')
+           OR NOT EXISTS (SELECT 1 FROM public.schools_schoolstaffaccess
+                WHERE id=p_grant_id AND updated_at=p_epoch)
+           OR EXISTS (SELECT 1 FROM public.financial_aid_syntheticfinalsubmission
+                WHERE id=p_submission_id AND actor_user_id=p_actor_id)
+           OR EXISTS (SELECT 1 FROM public.schools_householdaccess
+                WHERE household_id=v_app.household_id AND user_id=p_actor_id AND is_active) THEN
+            RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award response director unavailable';
+        END IF;
+    END IF;
+    -- Historical readback survives a superseded decision or approved correction.
+    PERFORM public.jireh_amendment_scope(p_submission_id,false);
+    SELECT d.amount_cents INTO v_amount FROM public.financial_aid_syntheticstudentaiddecision d
+      JOIN public.financial_aid_syntheticstudentaiddecisionaudit audit ON audit.decision_id=d.id
+      WHERE d.id=p_decision_id AND d.submission_id=p_submission_id AND d.amount_cents>0;
+    IF NOT FOUND THEN
+        RETURN pg_catalog.jsonb_build_object('receipt',NULL);
+    END IF;
+    SELECT * INTO v_offer FROM public.financial_aid_syntheticawardresponseoffer
+      WHERE id=p_offer_id AND decision_id=p_decision_id;
+    IF NOT FOUND THEN
+        RETURN pg_catalog.jsonb_build_object('receipt',NULL);
+    END IF;
+    SELECT * INTO v_head FROM public.financial_aid_syntheticawardresponsehead WHERE offer_id=v_offer.id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='Award response head unavailable';
+    END IF;
+    SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('revision',e.revision,
+        'action_id',e.action_id,'previous_sha256',e.previous_sha256,
+        'ciphertext',pg_catalog.encode(e.ciphertext,'hex'),'successor_id',e.successor_id)
+        ORDER BY e.revision) INTO v_events
+    FROM (SELECT * FROM public.financial_aid_syntheticawardresponseevent
+          WHERE offer_id=v_offer.id ORDER BY revision LIMIT 4) e;
+    RETURN pg_catalog.jsonb_build_object('receipt',pg_catalog.jsonb_build_object(
+        'amount_cents',v_amount,'offer_sha256',v_offer.offer_sha256,
+        'ciphertext',pg_catalog.encode(v_offer.ciphertext,'hex'),
+        'count',v_head.count,'tail_sha256',v_head.tail_sha256,'authenticator',v_head.authenticator,
+        'events',COALESCE(v_events,'[]'::jsonb)));
+END;
+""", "jsonb"))
+
+
 _DURABLE_APPLICATION_OPERATIONS = frozenset((
     "private_contributor_hold",
     "submit",
@@ -2343,6 +2419,7 @@ _DURABLE_APPLICATION_OPERATIONS = frozenset((
     "private_contributor_reconciliation_current",
 ))
 _DURABLE_SUBMISSION_OPERATIONS = frozenset((
+    "award_response_read",
     "information_request_read",
     "information_request_hold",
     "information_request_recipient",
