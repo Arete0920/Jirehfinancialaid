@@ -1988,3 +1988,11 @@ class SyntheticInformationRequestEvent(UUIDStampedModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Information request history is immutable.")
+
+
+# Register the isolated E08 storage models with Django model discovery.
+from .award_response_db_models import (  # noqa: E402, F401
+    SyntheticAwardResponseEvent,
+    SyntheticAwardResponseHead,
+    SyntheticAwardResponseOffer,
+)
