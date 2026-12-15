@@ -23,7 +23,7 @@ class PriorYearReusePreflightTests(unittest.TestCase):
         self.source_access = ScopedAccessEvidence(self.source, self.actor, True)
         self.target_access = ScopedAccessEvidence(self.target, self.actor, True)
         self.consent = ReuseConsentEvidence(
-            self.source, self.actor, "SAME_SCHOOL_PRIOR_YEAR_REUSE", "fictional-v1",
+            self.source, self.target, self.actor, "SAME_SCHOOL_PRIOR_YEAR_REUSE", "fictional-v1",
             True, False,
         )
         self.inputs = {
@@ -83,19 +83,32 @@ class PriorYearReusePreflightTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.denied("reuse_access_denied", **changes)
 
-    def test_consent_requires_matching_actor_source_purpose_version(self):
+    def test_consent_requires_matching_actor_source_target_purpose_version(self):
         for consent in (
             None,
             replace(self.consent, accepted=False),
             replace(self.consent, withdrawn=True),
             replace(self.consent, actor_id=uid()),
             replace(self.consent, source_scope=self.target),
+            replace(self.consent, target_scope=None),
+            replace(self.consent, target_scope=self.source),
+            replace(self.consent, target_scope={"application_id": self.target.application_id}),
             replace(self.consent, purpose="UNRELATED"),
             replace(self.consent, version="other-version"),
             replace(self.consent, accepted=1),
         ):
             with self.subTest(consent=consent):
                 self.denied("reuse_consent_denied", consent=consent)
+
+    def test_consent_cannot_be_replayed_for_another_target_year(self):
+        target = replace(self.target, academic_year_id=uid(), application_id=uid())
+        self.denied("reuse_consent_denied", target=target,
+                    target_access=ScopedAccessEvidence(target, self.actor, True))
+
+    def test_consent_cannot_be_replayed_for_another_target_application(self):
+        target = replace(self.target, application_id=uid())
+        self.denied("reuse_consent_denied", target=target,
+                    target_access=ScopedAccessEvidence(target, self.actor, True))
 
     def test_missing_approved_purpose_or_version_denied(self):
         for value in ("", None, " ", "\n", True):

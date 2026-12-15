@@ -3,7 +3,7 @@
 CROWN profile_service.py at 46b56609fe18360299b08eabaa8bccdffb356a0e
 checks a reuse preference but does not verify destination-school alignment
 inside carry_forward_profile. This standalone contract checks explicit scopes,
-actor-bound access and purpose/version-bound consent from a *trusted caller*.
+actor-bound access and source/target/purpose/version-bound consent from a *trusted caller*.
 It cannot authenticate grants, validate legal consent, authorize a migration,
 read/copy financial answers, or enable reuse in a customer application.
 Q01-Q10 policy and release gates remain unresolved.
@@ -35,6 +35,7 @@ class ScopedAccessEvidence:
 @dataclass(frozen=True, slots=True, repr=False)
 class ReuseConsentEvidence:
     source_scope: AnnualScope
+    target_scope: AnnualScope
     actor_id: str
     purpose: str
     version: str
@@ -91,7 +92,8 @@ def preview_prior_year_reuse(
     """Check caller-supplied *trusted* evidence for synthetic design only.
 
     The eventual server adapter must independently load and validate both
-    grants, the approved version/purpose, chronology, and the consent record.
+    grants, the approved version/purpose, chronology, and the fresh consent
+    record bound to the exact source and destination applications.
     None may be accepted from client JSON. This returns no row/permission data.
     """
     source = _scope(source)
@@ -119,6 +121,7 @@ def preview_prior_year_reuse(
     if (
         type(consent) is not ReuseConsentEvidence
         or consent.source_scope != source
+        or consent.target_scope != target
         or consent.actor_id != actor
         or consent.accepted is not True
         or consent.withdrawn is not False
