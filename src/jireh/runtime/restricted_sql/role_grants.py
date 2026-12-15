@@ -9,7 +9,7 @@ import json
 from importlib.resources import files
 import re
 
-from ..restricted_transition_contract import INFORMATION_REQUEST_OPERATIONS
+from ..restricted_transition_contract import AWARD_RESPONSE_READ, AWARD_RESPONSE_TABLES, INFORMATION_REQUEST_OPERATIONS
 
 
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}\Z")
@@ -163,6 +163,8 @@ OPERATOR = {
 }
 
 JOURNAL_OWNER = {
+    **{table: TableGrant(purpose="Scoped award-response read; no journal mutation in this increment.")
+       for table in AWARD_RESPONSE_TABLES},
     "schools_verifiedrecoverycontact": TableGrant(
         select=_columns("id user_id proof_id email superseded_at"),
         purpose="Resolve the current synthetic mailbox from a scoped correspondence operation."),
@@ -272,7 +274,7 @@ JOURNAL_OWNER = {
         purpose="Append authenticated submitted-version assessment."),
     "financial_aid_syntheticstudentaiddecision": _write(
         insert="id created_at updated_at action_id submission_id assessment_id selection_id bucket revision supersedes_id amount_cents actor_user_id actor_grant_id reason_ciphertext",
-        purpose="Append authorized student/bucket decision or explicit zero release."),
+        update="id", purpose="Append authorized decisions; immutable identity-column lock for deferred award interlock."),
     "financial_aid_syntheticstudentaiddecisionaudit": _write(
         insert="id created_at updated_at action_id decision_id actor_user_id metadata",
         purpose="Atomic canonical student decision audit."),
@@ -292,6 +294,7 @@ JOURNAL_OWNER = {
 ROLE_GRANTS = {"customer": CUSTOMER, "operator": OPERATOR, "journal_owner": JOURNAL_OWNER}
 
 OPERATION_SIGNATURES = (
+    AWARD_RESPONSE_READ.signature,
     *(operation.signature for operation in INFORMATION_REQUEST_OPERATIONS),
     "public.jireh_restricted_director_session_read_v1(integer,uuid,uuid,uuid,uuid,text,uuid,integer)",
     "public.jireh_restricted_director_session_append_v1(integer,uuid,uuid,uuid,uuid,uuid,uuid,integer,text,bytea)",

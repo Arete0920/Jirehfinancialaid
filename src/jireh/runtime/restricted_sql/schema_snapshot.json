@@ -1079,6 +1079,91 @@
     ],
     "model": "financial_aid.SyntheticApplicationReview"
   },
+  "financial_aid_syntheticawardresponseevent": {
+    "columns": [
+      {
+        "name": "action_id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "offer_id",
+        "primary_key": false,
+        "type": "ForeignKey"
+      },
+      {
+        "name": "successor_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "revision",
+        "primary_key": false,
+        "type": "PositiveSmallIntegerField"
+      },
+      {
+        "name": "previous_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      }
+    ],
+    "model": "financial_aid.SyntheticAwardResponseEvent"
+  },
+  "financial_aid_syntheticawardresponsehead": {
+    "columns": [
+      {
+        "name": "offer_id",
+        "primary_key": true,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "count",
+        "primary_key": false,
+        "type": "PositiveSmallIntegerField"
+      },
+      {
+        "name": "tail_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "authenticator",
+        "primary_key": false,
+        "type": "CharField"
+      }
+    ],
+    "model": "financial_aid.SyntheticAwardResponseHead"
+  },
+  "financial_aid_syntheticawardresponseoffer": {
+    "columns": [
+      {
+        "name": "id",
+        "primary_key": true,
+        "type": "UUIDField"
+      },
+      {
+        "name": "decision_id",
+        "primary_key": false,
+        "type": "OneToOneField"
+      },
+      {
+        "name": "offer_sha256",
+        "primary_key": false,
+        "type": "CharField"
+      },
+      {
+        "name": "ciphertext",
+        "primary_key": false,
+        "type": "BinaryField"
+      }
+    ],
+    "model": "financial_aid.SyntheticAwardResponseOffer"
+  },
   "financial_aid_syntheticconsentreceipt": {
     "columns": [
       {

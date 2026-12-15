@@ -114,7 +114,18 @@ INFORMATION_REQUEST_OPERATIONS = (
         protected_tables=(INFORMATION_REQUEST_TABLE,)),
 )
 
+AWARD_RESPONSE_TABLES = (
+    "financial_aid_syntheticawardresponseoffer",
+    "financial_aid_syntheticawardresponsehead",
+    "financial_aid_syntheticawardresponseevent",
+)
+AWARD_RESPONSE_READ = Operation("jireh_restricted_award_response_read_v1",
+    ("integer", "uuid", "uuid", TIMESTAMP, "text", "uuid", "uuid", "uuid", "uuid", "uuid", "uuid"),
+    "jsonb", protected_tables=AWARD_RESPONSE_TABLES)
+
+
 SUBMITTED_AID_OPERATIONS = (
+    AWARD_RESPONSE_READ,
     *INFORMATION_REQUEST_OPERATIONS,
     Operation("jireh_restricted_director_session_read_v1",
         ("integer", "uuid", "uuid", "uuid", "uuid", "text", "uuid", "integer"), "jsonb",
@@ -195,7 +206,25 @@ DIRECTOR_SESSION_TRIGGER = _trigger(DIRECTOR_SESSION_TABLE, "jireh_director_sess
 INFORMATION_REQUEST_TRIGGER = _trigger(INFORMATION_REQUEST_TABLE, "jireh_information_request_event_guard")
 
 
+# Bind every migration-installed E08 guard, including its deferred history
+# completeness and financial-successor interlocks, to the admission manifest.
+_AWARD_OFFER, _AWARD_HEAD, _AWARD_EVENT = AWARD_RESPONSE_TABLES
+AWARD_RESPONSE_TRIGGERS = (
+    _trigger(_AWARD_OFFER, "jireh_award_response_immutable"),
+    _trigger(_AWARD_EVENT, "jireh_award_response_immutable"),
+    _trigger(_AWARD_EVENT, "jireh_award_response_append", trigger_type=7),
+    _trigger(_AWARD_HEAD, "jireh_award_response_advance"),
+    *(_trigger(table, "jireh_award_response_complete", trigger_type=21, deferred=True)
+      for table in AWARD_RESPONSE_TABLES),
+    _trigger(_AWARD_OFFER, "jireh_award_offer_current", trigger_type=7),
+    _trigger(_AWARD_EVENT, "jireh_award_event_successor", trigger_type=7),
+    _trigger("financial_aid_syntheticstudentaiddecision", "jireh_award_successor_complete",
+             trigger_type=5, deferred=True),
+)
+
+
 CORE_TRIGGERS = (
+    *AWARD_RESPONSE_TRIGGERS,
     INFORMATION_REQUEST_TRIGGER,
     DIRECTOR_SESSION_TRIGGER,
     _trigger("financial_aid_syntheticfinalsubmission", "jireh_final_snapshot_guard"),

@@ -74,6 +74,8 @@ def _execute(name, values):
                     "PRIVATE_CONTRIBUTOR_REVIEW"))
             elif name == "contributor_decide":
                 _require(type(value) is str and value in ("alternate_evidence_accepted", "contributor_exception_approved"))
+            elif name == "award_response_read" and index == 4:
+                _require(type(value) is str and value in ("DIRECTOR", "FAMILY"))
             elif name.startswith("information_request_") and index == 5:
                 _require(type(value) is str and value in ("DIRECTOR", "FAMILY"))
             elif name == "information_request_read" and index == 6:
@@ -344,3 +346,9 @@ def information_request_recipient(*, submission_id, actor_id, grant_id, epoch, r
 
 def information_request_hold(*, submission_id, actor_id):
     return _execute("information_request_hold", (submission_id, actor_id))
+
+
+def award_response_read(*, actor_id, submission_id, grant_id, epoch, role,
+                        school_id, academic_year_id, household_id, application_id, offer_id, decision_id):
+    return _execute("award_response_read", (actor_id, submission_id, grant_id, epoch, role,
+        school_id, academic_year_id, household_id, application_id, offer_id, decision_id))

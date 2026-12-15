@@ -331,6 +331,9 @@ class RestrictedRedemptionPostgresTests(RestrictedPostgresLoginMixin, Transactio
 
     def test_restricted_customer_login_has_no_private_evidence_access(self):
         self.assertEqual(set(HTTP_PRIVATE_TABLES), {
+            "financial_aid_syntheticawardresponseoffer",
+            "financial_aid_syntheticawardresponsehead",
+            "financial_aid_syntheticawardresponseevent",
             "financial_aid_syntheticinformationrequestevent",
             "schools_verifiedrecoverycontact",
             "financial_aid_syntheticcontributorevidence",
@@ -341,10 +344,54 @@ class RestrictedRedemptionPostgresTests(RestrictedPostgresLoginMixin, Transactio
         })
         for name in HTTP_PRIVATE_TABLES:
             table = "public." + name
-            for statement in (f"SELECT id FROM {table}", f"INSERT INTO {table} DEFAULT VALUES",
+            for statement in (f"SELECT * FROM {table}", f"INSERT INTO {table} DEFAULT VALUES",
                               f"DELETE FROM {table}"):
                 with self.subTest(statement=statement):
                     self.assert_acl_denied(statement, ())
+
+    def test_actual_login_award_response_guard_catalog_matches_reviewed_source(self):
+        from hashlib import sha256
+
+        from jireh.runtime.restricted_transition_audit import _ROUTINE_SQL, _TRIGGER_SQL
+        from jireh.runtime.restricted_transition_contract import AWARD_RESPONSE_TRIGGERS
+
+        expected = {(item.table, item.name): item for item in AWARD_RESPONSE_TRIGGERS}
+        signatures = sorted({item.routine_signature for item in expected.values()})
+        tables = sorted({item.table for item in expected.values()})
+        pins = restricted_sql.routine_pins()
+        with self.customer_connection() as customer:
+            rows = [row[0] for row in customer.execute(_TRIGGER_SQL, (tables,)).fetchall()]
+            observed = {(row["table"], row["name"]): row for row in rows
+                        if row["name"].startswith("jireh_award_")}
+            self.assertEqual(set(observed), set(expected))
+            for identity, trigger in expected.items():
+                row = observed[identity]
+                self.assertEqual((row["routine"], row["trigger_type"], row["deferrable"],
+                    row["initially_deferred"], row["constraint"], row["enabled"]),
+                    (trigger.routine_signature, trigger.trigger_type, trigger.deferred,
+                     trigger.deferred, trigger.deferred, "O"))
+                self.assertEqual((row["condition"], row["arguments"], row["columns"], row["internal"]),
+                                 (None, 0, [], False))
+            routines = [row[0] for row in customer.execute(_ROUTINE_SQL, (signatures,)).fetchall()]
+            self.assertEqual({row["signature"] for row in routines}, set(signatures))
+            for row in routines:
+                pin = pins[row["signature"]]
+                self.assertEqual(row["owner"], self.journal_role)
+                self.assertEqual(sha256(row["source"].encode("utf-8")).hexdigest(), pin.source_sha256)
+                self.assertEqual(row["security_definer"], pin.security_definer)
+                self.assertFalse(row["public_execute"])
+                self.assertFalse(row["runtime_execute"])
+                self.assertFalse(row["reachable_execute"])
+        # Only the NOLOGIN function owner can take the identity-column lock;
+        # the existing append-only decision trigger still rejects UPDATE.
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT has_column_privilege(%s,%s,'id','UPDATE'), "
+                           "has_column_privilege(%s,%s,'amount_cents','UPDATE'), "
+                           "has_column_privilege(%s,%s,'id','UPDATE')", (
+                self.journal_role, "public.financial_aid_syntheticstudentaiddecision",
+                self.journal_role, "public.financial_aid_syntheticstudentaiddecision",
+                self.customer_role, "public.financial_aid_syntheticstudentaiddecision"))
+            self.assertEqual(cursor.fetchone(), (True, False, False))
 
     def test_unadmitted_residence_acl_is_reset_and_derived_view_reads_are_detected(self):
         from psycopg import sql
